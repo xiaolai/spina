@@ -1,5 +1,6 @@
 /**
- * Deterministic SHA-256 helpers, contract bundle hashing, and `@generated` banners.
+ * Deterministic SHA-256 helpers, contract bundle hashing, symlink safety checks,
+ * and `@generated` banners.
  */
 
 import crypto from 'node:crypto';
@@ -15,16 +16,60 @@ export function sha256File(absPath) {
   return crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
 }
 
-/** Walk a directory deterministically (sorted POSIX relative paths). */
-export function listFilesSorted(dirPath, { ignore = new Set(['.git', 'node_modules', 'target', 'build', 'dist']) } = {}) {
+/** Locale-independent ASCII/UTF-16 code-unit sort. */
+export function cmpCodeUnit(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Reject any symlink component from `repoRoot` down to `targetPath` (inclusive).
+ * Prevents writes or contract reads from escaping `repoRoot` via symlinks.
+ */
+export function assertNoSymlinkEscape(repoRoot, targetPath) {
+  const rootResolved = path.resolve(repoRoot);
+  const resolved = path.resolve(rootResolved, targetPath);
+  if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
+    throw new Error(`Path escapes repository root: ${targetPath}`);
+  }
+  const rel = path.relative(rootResolved, resolved);
+  if (!rel) return resolved;
+  let cur = rootResolved;
+  for (const part of rel.split(path.sep)) {
+    cur = path.join(cur, part);
+    let st;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return resolved;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`Symlink rejected inside repository boundary: ${path.relative(rootResolved, cur).split(path.sep).join('/')}`);
+    }
+  }
+  return resolved;
+}
+
+/** Walk a directory deterministically (code-unit sorted POSIX paths). */
+export function listFilesSorted(
+  dirPath,
+  {
+    ignore = new Set(['.git', 'node_modules', 'target', 'build', 'dist']),
+    includeSymlinks = false,
+  } = {},
+) {
   const results = [];
   if (!fs.existsSync(dirPath)) return results;
 
   function walk(cur) {
-    const entries = fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => cmpCodeUnit(a.name, b.name));
     for (const ent of entries) {
       if (ignore.has(ent.name)) continue;
       const full = path.join(cur, ent.name);
+      if (ent.isSymbolicLink()) {
+        if (includeSymlinks) results.push(full);
+        continue;
+      }
       if (ent.isDirectory()) {
         walk(full);
       } else if (ent.isFile()) {
@@ -39,10 +84,14 @@ export function listFilesSorted(dirPath, { ignore = new Set(['.git', 'node_modul
 /** Compute per-file SHA-256 map and combined bundle digest for `contracts/`. */
 export function hashContractsDir(repoRoot) {
   const contractsDir = path.join(repoRoot, 'contracts');
-  const files = listFilesSorted(contractsDir);
+  if (fs.existsSync(contractsDir)) {
+    assertNoSymlinkEscape(repoRoot, contractsDir);
+  }
+  const files = listFilesSorted(contractsDir, { includeSymlinks: true });
   const fileHashes = {};
   const bundle = crypto.createHash('sha256');
   for (const abs of files) {
+    assertNoSymlinkEscape(repoRoot, abs);
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     const digest = sha256File(abs);
     fileHashes[rel] = digest;

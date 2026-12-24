@@ -15,12 +15,20 @@ function mkTmp(prefix = 'spina-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+function cleanGitEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) {
+    delete env[k];
+  }
+  return env;
+}
+
 function runCli(args, { cwd = REPO_ROOT, env = {} } = {}) {
   try {
     const stdout = execFileSync('node', [BIN, ...args], {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, ...env },
+      env: cleanGitEnv(env),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: 0, stdout, stderr: '' };
@@ -251,15 +259,15 @@ test('NEGATIVE CONTROL 3 — INV_ONE_OWNER_RATCHET fails on multi-owner, >500 fi
     // 3d-git: committed ratchet raise caught via SPINA_RATCHET_BASE_REF and HEAD~1 (plus committed .prev rejected)
     fs.rmSync(path.join(appDir, 'spina.ratchet.json.prev'));
     fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 600 }, store_aggregates: {}, go_files: {} }));
-    execFileSync('git', ['init', '-q'], { cwd: appDir });
-    execFileSync('git', ['config', 'user.email', 'test@spina.local'], { cwd: appDir });
-    execFileSync('git', ['config', 'user.name', 'Spina Test'], { cwd: appDir });
-    execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir });
-    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'base ratchet'], { cwd: appDir });
-    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: appDir, encoding: 'utf8' }).trim();
+    execFileSync('git', ['init', '-q'], { cwd: appDir, env: cleanGitEnv() });
+    execFileSync('git', ['config', 'user.email', 'test@spina.local'], { cwd: appDir, env: cleanGitEnv() });
+    execFileSync('git', ['config', 'user.name', 'Spina Test'], { cwd: appDir, env: cleanGitEnv() });
+    execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir, env: cleanGitEnv() });
+    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'base ratchet'], { cwd: appDir, env: cleanGitEnv() });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: appDir, env: cleanGitEnv(), encoding: 'utf8' }).trim();
     fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 650 }, store_aggregates: {}, go_files: {} }));
-    execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir });
-    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'raise ratchet'], { cwd: appDir });
+    execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir, env: cleanGitEnv() });
+    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'raise ratchet'], { cwd: appDir, env: cleanGitEnv() });
     const rGitReg = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
     assert.equal(rGitReg.status, 1);
     assert.match(JSON.parse(rGitReg.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /600 -> 650/i);
@@ -447,7 +455,7 @@ test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, dupli
       env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' },
     });
     assert.equal(rTrav.status, 1);
-    assert.match(rTrav.stdout, /escapes repo root/i);
+    assert.match(rTrav.stdout, /escapes repository root/i);
 
     // Directory named spina.toml returns structured read error (non-ENOENT)
     const dirToml = path.join(root, 'dir-toml');
@@ -455,6 +463,41 @@ test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, dupli
     const rDirErr = runCli(['check', '--json', '--dir', dirToml]);
     assert.equal(rDirErr.status, 1);
     assert.match(JSON.parse(rDirErr.stdout).errors.join('\n'), /Failed to read spina\.toml/i);
+
+    // P0 regression: symlink write escape blocked on init & gen
+    const outside = path.join(root, 'outside.txt');
+    fs.writeFileSync(outside, 'SAFE');
+    const symDir = path.join(root, 'sym-app');
+    fs.mkdirSync(path.join(symDir, 'core/include'), { recursive: true });
+    assert.equal(runCli(['init', 'sym-app', '--dir', symDir]).status, 0);
+    fs.rmSync(path.join(symDir, 'core/include/spina_kernel.h'));
+    fs.symlinkSync(outside, path.join(symDir, 'core/include/spina_kernel.h'));
+    assert.equal(runCli(['gen', '--dir', symDir]).status, 1);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'SAFE');
+
+    // P0 regression: token name injection rejected
+    fs.rmSync(path.join(symDir, 'core/include/spina_kernel.h'));
+    assert.equal(runCli(['gen', '--dir', symDir]).status, 0);
+    const tPath = path.join(symDir, 'contracts/tokens.json');
+    const tokDoc = JSON.parse(fs.readFileSync(tPath, 'utf8'));
+    tokDoc.space['gap: CGFloat = 0 //'] = { $value: '4px', $type: 'dimension' };
+    fs.writeFileSync(tPath, JSON.stringify(tokDoc, null, 2) + '\n');
+    assert.match(runCli(['gen', '--dir', symDir]).stderr, /Invalid token key/i);
+
+    // P0 regression: conflicting owner + owners rejected
+    const sPath = path.join(symDir, 'contracts/schema_v1.json');
+    fs.writeFileSync(sPath, JSON.stringify({ schema_version: 1, settings: { x: { owner: 'core', owners: ['shell'], type: 'bool', default: true } } }) + '\n');
+    const rConfOwner = runCli(['check', '--json', '--dir', symDir]);
+    assert.equal(rConfOwner.status, 1);
+    assert.match(JSON.parse(rConfOwner.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /both "owner" and "owners"/i);
+
+    // P0 regression: missing secret_patterns.json fails closed in release mode
+    assert.equal(runCli(['check', '--mode', 'release', '--json', '--dir', appDir], {
+      env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web', LEGION13_ROOT: path.join(root, 'missing-legion') },
+    }).status, 1);
+
+    // P1 regression: --dir refuses flag value (--check cannot be swallowed)
+    assert.equal(runCli(['gen', '--dir', '--check']).status, 2);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

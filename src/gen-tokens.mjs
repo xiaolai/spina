@@ -24,26 +24,8 @@ export const camelToKebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLo
 export const camelToSnake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 export const camelToPascal = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
-export function resolveTokenRef(root, rawValue, seen = new Set()) {
-  if (typeof rawValue !== 'string') return rawValue;
-  const m = rawValue.match(/^\{([^}]+)\}$/);
-  if (!m) return rawValue;
-  if (seen.has(m[1])) {
-    throw new Error(`Circular token reference: ${rawValue}`);
-  }
-  seen.add(m[1]);
-  let cur = root;
-  for (const p of m[1].split('.')) {
-    if (cur == null || typeof cur !== 'object' || !Object.hasOwn(cur, p)) {
-      throw new Error(`Unresolved token reference: ${rawValue}`);
-    }
-    cur = cur[p];
-  }
-  if (cur && typeof cur === 'object' && '$value' in cur) {
-    return resolveTokenRef(root, cur.$value, seen);
-  }
-  throw new Error(`Token reference ${rawValue} did not resolve to a token with $value`);
-}
+const SAFE_TOKEN_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const MAX_INT32_MS = 2147483647;
 
 function assertNotTier2(groupName, key) {
   const normalized = `${groupName}${key}`.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
@@ -57,14 +39,45 @@ function assertNotTier2(groupName, key) {
   }
 }
 
+export function resolveTokenRef(root, rawValue, seen = new Set()) {
+  if (typeof rawValue !== 'string') return rawValue;
+  const m = rawValue.match(/^\{([^}]+)\}$/);
+  if (!m) return rawValue;
+  if (seen.has(m[1])) {
+    throw new Error(`Circular token reference: ${rawValue}`);
+  }
+  seen.add(m[1]);
+  let cur = root;
+  for (const p of m[1].split('.')) {
+    assertNotTier2('ref', p);
+    if (cur == null || typeof cur !== 'object' || !Object.hasOwn(cur, p)) {
+      throw new Error(`Unresolved token reference: ${rawValue}`);
+    }
+    cur = cur[p];
+  }
+  if (cur && typeof cur === 'object' && '$value' in cur) {
+    return resolveTokenRef(root, cur.$value, seen);
+  }
+  throw new Error(`Token reference ${rawValue} did not resolve to a token with $value`);
+}
+
 export function extractGroup(root, groupObj, groupName) {
   if (!groupObj || typeof groupObj !== 'object' || Array.isArray(groupObj)) {
     throw new Error(`Missing or invalid token group "${groupName}"`);
   }
   const entries = [];
+  const normSeen = new Map();
   for (const key of Object.keys(groupObj).sort()) {
     if (key.startsWith('$')) continue;
+    if (!SAFE_TOKEN_KEY_RE.test(key)) {
+      throw new Error(`Invalid token key "${groupName}.${key}": expected /^[a-zA-Z_][a-zA-Z0-9_]*$/`);
+    }
     assertNotTier2(groupName, key);
+    const norm = key.toLowerCase();
+    if (normSeen.has(norm)) {
+      throw new Error(`Token key collision in "${groupName}": "${normSeen.get(norm)}" and "${key}" collide after normalization`);
+    }
+    normSeen.set(norm, key);
     const val = groupObj[key];
     if (!val || typeof val !== 'object' || !('$value' in val)) {
       throw new Error(`Invalid token "${groupName}.${key}": expected DTCG object with $value`);
@@ -82,19 +95,27 @@ export function parsePxNumber(val, name) {
 }
 
 export function parseDurationMs(val, name) {
-  if (typeof val === 'number') return Math.round(val);
-  if (typeof val === 'string') {
+  let num = NaN;
+  if (typeof val === 'number') {
+    num = Math.round(val);
+  } else if (typeof val === 'string') {
     const ms = val.match(/^(\d+(?:\.\d+)?)ms$/);
-    if (ms) return Math.round(Number(ms[1]));
+    if (ms) num = Math.round(Number(ms[1]));
     const sec = val.match(/^(\d+(?:\.\d+)?)s$/);
-    if (sec) return Math.round(Number(sec[1]) * 1000);
+    if (sec) num = Math.round(Number(sec[1]) * 1000);
   }
-  throw new Error(`Invalid duration for ${name}: ${JSON.stringify(val)}`);
+  if (!Number.isFinite(num) || num < 0 || num > MAX_INT32_MS) {
+    throw new Error(`Invalid duration for ${name}: ${JSON.stringify(val)} (expected 0..${MAX_INT32_MS}ms)`);
+  }
+  return num;
 }
 
 export function parseHexColor(val, name) {
   if (typeof val === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val)) return val.toUpperCase();
   if (val && typeof val === 'object' && typeof val.hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val.hex)) {
+    if (val.alpha !== undefined && val.alpha !== 1) {
+      throw new Error(`Non-opaque alpha unsupported for ${name}: ${JSON.stringify(val.alpha)}`);
+    }
     return val.hex.toUpperCase();
   }
   throw new Error(`Invalid 6-digit hex color for ${name}: ${JSON.stringify(val)}`);
@@ -138,7 +159,7 @@ function validateTokensDoc(tokens) {
 function highContrastSystemColorFor(key) {
   if (/^onPrimary|^onSecondary|^onTertiary|^onError/.test(key)) return 'SystemColorHighlightTextColor';
   if (/^primary|^secondary|^tertiary|^error/.test(key)) return 'SystemColorHighlightColor';
-  if (/^onBackground|^onSurface/.test(key)) return 'SystemColorWindowTextColor';
+  if (/^onBackground|^onSurface|^foreground/.test(key)) return 'SystemColorWindowTextColor';
   if (/^outline/.test(key)) return 'SystemColorGrayTextColor';
   return 'SystemColorWindowColor';
 }
@@ -149,6 +170,7 @@ function renderWebCss(parsed, appPrefix, banner) {
     ':root {',
     ...parsed.space.map(([k, v]) => `  --${appPrefix}-space-${camelToKebab(k)}: ${parsePxNumber(v, `space.${k}`)}px;`),
     ...parsed.radius.map(([k, v]) => `  --${appPrefix}-radius-${camelToKebab(k)}: ${parsePxNumber(v, `radius.${k}`)}px;`),
+    ...parsed.shadow.map(([k, v]) => `  --${appPrefix}-shadow-${camelToKebab(k)}: ${parsePxNumber(v, `shadow.${k}`)}px;`),
     ...parsed.shadow.map(([k, v]) => `  --${appPrefix}-shadow-${camelToKebab(k)}: ${parsePxNumber(v, `shadow.${k}`)}px;`),
     ...parsed.fontSize.map(([k, v]) => `  --${appPrefix}-font-size-${camelToKebab(k)}: ${parsePxNumber(v, `fontSize.${k}`)}px;`),
     ...parsed.motion.map(([k, v]) => `  --${appPrefix}-motion-${camelToKebab(k)}: ${parseDurationMs(v, `motion.${k}`)}ms;`),
@@ -248,6 +270,9 @@ function renderHarmony(parsed, typeName, banner) {
     `export class ${typeName}RadiusTokens {`,
     ...parsed.radius.map(([k, v]) => `  static readonly ${k}: number = ${parsePxNumber(v, `radius.${k}`)};`),
     '}',
+    `export class ${typeName}ShadowTokens {`,
+    ...parsed.shadow.map(([k, v]) => `  static readonly ${k}: number = ${parsePxNumber(v, `shadow.${k}`)};`),
+    '}',
     `export class ${typeName}FontTokens {`,
     ...parsed.fontSize.map(([k, v]) => `  static readonly ${k}: number = ${parsePxNumber(v, `fontSize.${k}`)};`),
     '}',
@@ -293,11 +318,13 @@ function renderWinUIXaml(parsed, typeName, banner) {
     ...dict('Light', parsed.lightColors, 'color.light'),
     ...dict('Dark', parsed.darkColors, 'color.dark'),
     '        <ResourceDictionary x:Key="HighContrast">',
+    ...parsed.lightColors.map(([k]) => `            <Color x:Key="${typeName}Color${camelToPascal(k)}">{ThemeResource ${highContrastSystemColorFor(k)}}</Color>`),
     ...parsed.lightColors.map(([k]) => `            <SolidColorBrush x:Key="${typeName}Brush${camelToPascal(k)}" Color="{ThemeResource ${highContrastSystemColorFor(k)}}" />`),
     '        </ResourceDictionary>',
     '    </ResourceDictionary.ThemeDictionaries>',
     ...parsed.space.map(([k, v]) => `    <x:Double x:Key="${typeName}Space${camelToPascal(k)}">${parsePxNumber(v, `space.${k}`)}</x:Double>`),
     ...parsed.radius.map(([k, v]) => `    <x:Double x:Key="${typeName}Radius${camelToPascal(k)}">${parsePxNumber(v, `radius.${k}`)}</x:Double>`),
+    ...parsed.shadow.map(([k, v]) => `    <x:Double x:Key="${typeName}Shadow${camelToPascal(k)}">${parsePxNumber(v, `shadow.${k}`)}</x:Double>`),
     ...parsed.fontSize.map(([k, v]) => `    <x:Double x:Key="${typeName}FontSize${camelToPascal(k)}">${parsePxNumber(v, `fontSize.${k}`)}</x:Double>`),
     ...parsed.motion.map(([k, v]) => `    <x:Int32 x:Key="${typeName}MotionMs${camelToPascal(k)}">${parseDurationMs(v, `motion.${k}`)}</x:Int32>`),
     '</ResourceDictionary>',
@@ -313,6 +340,7 @@ function renderGtkCss(parsed, appPrefix, banner) {
     ':root {',
     ...parsed.space.map(([k, v]) => `  --${appPrefix}-space-${camelToKebab(k)}: ${parsePxNumber(v, `space.${k}`)}px;`),
     ...parsed.radius.map(([k, v]) => `  --${appPrefix}-radius-${camelToKebab(k)}: ${parsePxNumber(v, `radius.${k}`)}px;`),
+    ...parsed.shadow.map(([k, v]) => `  --${appPrefix}-shadow-${camelToKebab(k)}: ${parsePxNumber(v, `shadow.${k}`)}px;`),
     ...parsed.fontSize.map(([k, v]) => `  --${appPrefix}-font-size-${camelToKebab(k)}: ${parsePxNumber(v, `fontSize.${k}`)}px;`),
     ...parsed.motion.map(([k, v]) => `  --${appPrefix}-motion-${camelToKebab(k)}: ${parseDurationMs(v, `motion.${k}`)}ms;`),
     ...parsed.lightColors.map(([k, v]) => `  --${appPrefix}-color-${camelToKebab(k)}: ${parseHexColor(v, `color.light.${k}`)};`),

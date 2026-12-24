@@ -22,13 +22,28 @@ function extractPlaceholders(str) {
 }
 
 function normalizeEntry(entry, loc, key) {
+  if (/[\r\n]/.test(key)) {
+    throw new Error(`${loc}.json key must not contain newlines: ${JSON.stringify(key)}`);
+  }
   if (typeof entry === 'string') {
     if (entry.trim().length === 0) throw new Error(`${loc}.json key "${key}" must be non-empty`);
     return { value: entry, description: '', plural: null };
   }
   if (entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.value === 'string') {
     if (entry.value.trim().length === 0) throw new Error(`${loc}.json key "${key}.value" must be non-empty`);
-    const plural = entry.plural && typeof entry.plural === 'object' && !Array.isArray(entry.plural) ? entry.plural : null;
+    let plural = null;
+    if (entry.plural !== undefined && entry.plural !== null) {
+      if (typeof entry.plural !== 'object' || Array.isArray(entry.plural)) {
+        throw new Error(`${loc}.json key "${key}.plural" must be an object`);
+      }
+      plural = Object.create(null);
+      for (const [pk, pv] of Object.entries(entry.plural)) {
+        if (typeof pv !== 'string' || pv.trim().length === 0) {
+          throw new Error(`${loc}.json key "${key}.plural.${pk}" must be a non-empty string`);
+        }
+        plural[pk] = pv;
+      }
+    }
     return { value: entry.value, description: typeof entry.description === 'string' ? entry.description : '', plural };
   }
   throw new Error(`${loc}.json key "${key}" must be a non-empty string or { value, plural?, description? } object`);
@@ -73,10 +88,24 @@ export function loadI18nCatalogs(repoRoot) {
     if (JSON.stringify(rawKeys) !== JSON.stringify(sorted)) {
       throw new Error(`contracts/i18n/${loc}.json keys must be sorted alphabetically`);
     }
-    dicts[loc] = Object.fromEntries(sorted.map((k) => [k, normalizeEntry(raw[k], loc, k)]));
+    dicts[loc] = Object.create(null);
+    for (const k of sorted) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+        throw new Error(`contracts/i18n/${loc}.json forbids reserved key "${k}"`);
+      }
+      dicts[loc][k] = normalizeEntry(raw[k], loc, k);
+    }
   }
 
   const baseKeys = Object.keys(dicts[SOURCE_LOCALE]).sort();
+  const normRes = new Map();
+  for (const k of baseKeys) {
+    const r = k.replace(/[^a-zA-Z0-9]+/g, '_');
+    if (normRes.has(r)) {
+      throw new Error(`i18n resource identifier collision: "${normRes.get(r)}" and "${k}" both normalize to "${r}"`);
+    }
+    normRes.set(r, k);
+  }
   const baseSet = new Set(baseKeys);
   const errors = [];
   for (const loc of locales) {
@@ -109,9 +138,9 @@ export function loadI18nCatalogs(repoRoot) {
 }
 
 function renderXcstrings(locales, keys, dicts, contractSha256) {
-  const strings = {};
+  const strings = Object.create(null);
   for (const k of keys) {
-    const localizations = {};
+    const localizations = Object.create(null);
     for (const loc of locales) {
       localizations[loc] = {
         stringUnit: { state: 'translated', value: dicts[loc][k].value },
@@ -133,7 +162,7 @@ function renderAndroidStringsXml(dict, keys, banner) {
 
 function renderResw(dict, keys, banner) {
   const rows = keys.map(
-    (k) => `  <data name="${k.replace(/\./g, '_')}" xml:space="preserve">\n    <value>${xmlEscape(dict[k].value)}</value>\n  </data>`,
+    (k) => `  <data name="${xmlEscape(k.replace(/\./g, '_'))}" xml:space="preserve">\n    <value>${xmlEscape(dict[k].value)}</value>\n  </data>`,
   );
   return `<?xml version="1.0" encoding="utf-8"?>\n${banner}\n<root>\n  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>\n  <resheader name="version"><value>2.0</value></resheader>\n${rows.join('\n')}\n</root>\n`;
 }
@@ -163,6 +192,7 @@ function renderGettextPo(loc, baseDict, dict, keys, banner) {
   ];
   for (const k of keys) {
     lines.push(`#. key: ${k}`);
+    lines.push(`msgctxt "${poEscape(k)}"`);
     lines.push(`msgid "${poEscape(baseDict[k].value)}"`);
     lines.push(`msgstr "${poEscape(dict[k].value)}"`);
     lines.push('');
@@ -203,7 +233,8 @@ export function generateI18n(config, repoRoot, contractSha256) {
   }
   if (platforms.has('android')) {
     for (const loc of locales) {
-      const folder = loc === SOURCE_LOCALE ? 'values' : `values-${loc}`;
+      const m = loc.match(/^([a-z]{2})-([A-Z]{2})$/);
+      const folder = loc === SOURCE_LOCALE ? 'values' : m ? `values-${m[1]}-r${m[2]}` : `values-${loc}`;
       outputs.push({
         relPath: `android/generated/res/${folder}/strings.xml`,
         content: renderAndroidStringsXml(dicts[loc], keys, xmlBanner),
@@ -211,8 +242,13 @@ export function generateI18n(config, repoRoot, contractSha256) {
     }
   }
   if (platforms.has('windows')) {
+    const winSeen = new Set();
     for (const loc of locales) {
       const winLoc = loc === 'en' ? 'en-US' : loc === 'ja' ? 'ja-JP' : loc;
+      if (winSeen.has(winLoc)) {
+        throw new Error(`Windows locale alias collision: "${loc}" maps to duplicate folder "${winLoc}"`);
+      }
+      winSeen.add(winLoc);
       outputs.push({
         relPath: `windows/Generated/Strings/${winLoc}/Resources.resw`,
         content: renderResw(dicts[loc], keys, xmlBanner),

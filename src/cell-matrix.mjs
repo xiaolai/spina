@@ -56,8 +56,8 @@ export function detectToolchains() {
     map: {
       macos: isMac && hasBinary('swiftc'),
       ios: isMac && hasBinary('xcrun'),
-      android: hasBinary('gradle') || hasBinary('javac') || Boolean(process.env.ANDROID_HOME),
-      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(process.env.DEVECO_SDK_HOME),
+      android: hasBinary('gradle') || (Boolean(process.env.ANDROID_HOME) && fs.existsSync(process.env.ANDROID_HOME)),
+      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || (Boolean(process.env.DEVECO_SDK_HOME) && fs.existsSync(process.env.DEVECO_SDK_HOME)),
       windows: hasBinary('dotnet'),
       linux: hasBinary('cargo'),
       web: hasBinary('node'),
@@ -138,7 +138,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         const rel = bridgeFiles[platform];
         const abs = rel ? path.join(repoRoot, rel) : null;
         const stubText = abs && fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-        const bound = headerText.includes(sym) && stubText.includes(sym);
+        const stripC = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+        const symRe = new RegExp(`\\b${sym}\\b`);
+        const bound = symRe.test(stripC(headerText)) && symRe.test(stripC(stubText));
         const available = Boolean(tc[platform]);
         cells.push(
           makeCell(

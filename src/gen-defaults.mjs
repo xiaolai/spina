@@ -9,6 +9,8 @@ import { generatedBanner } from './hash.mjs';
 const VALID_TYPES = new Set(['bool', 'int', 'float', 'string']);
 const VALID_OWNERS = new Set(['core', 'shell']);
 
+const SAFE_SETTING_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
+
 export function validateSchemaDoc(schemaDoc) {
   if (!schemaDoc || typeof schemaDoc !== 'object' || Array.isArray(schemaDoc)) {
     throw new Error('contracts/schema_v1.json must be a JSON object');
@@ -18,12 +20,24 @@ export function validateSchemaDoc(schemaDoc) {
     throw new Error('contracts/schema_v1.json must contain a "settings" object');
   }
   const entries = [];
+  const normSeen = new Map();
   for (const key of Object.keys(settings).sort()) {
+    if (!SAFE_SETTING_KEY_RE.test(key)) {
+      throw new Error(`schema_v1.json setting key "${key}" is invalid (expected /^[a-zA-Z_][a-zA-Z0-9_-]*$/)`);
+    }
+    const norm = key.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
+    if (normSeen.has(norm)) {
+      throw new Error(`schema_v1.json setting collision: "${normSeen.get(norm)}" and "${key}"`);
+    }
+    normSeen.set(norm, key);
     const spec = settings[key];
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
       throw new Error(`schema_v1.json setting "${key}" must be an object`);
     }
-    const owners = Array.isArray(spec.owners) ? spec.owners : spec.owner !== undefined ? [spec.owner] : [];
+    if (Object.hasOwn(spec, 'owner') && Object.hasOwn(spec, 'owners')) {
+      throw new Error(`INV_ONE_OWNER_RATCHET: setting "${key}" declares both "owner" and "owners"`);
+    }
+    const owners = Array.isArray(spec.owners) ? spec.owners : Object.hasOwn(spec, 'owner') ? [spec.owner] : [];
     if (owners.length !== 1 || !VALID_OWNERS.has(owners[0])) {
       throw new Error(`INV_ONE_OWNER_RATCHET: setting "${key}" must declare exactly one owner ("core"|"shell")`);
     }
@@ -37,11 +51,11 @@ export function validateSchemaDoc(schemaDoc) {
     if (spec.type === 'bool' && typeof d !== 'boolean') {
       throw new Error(`schema_v1.json setting "${key}" default must be bool`);
     }
-    if (spec.type === 'int' && (!Number.isInteger(d))) {
-      throw new Error(`schema_v1.json setting "${key}" default must be int`);
+    if (spec.type === 'int' && (!Number.isSafeInteger(d))) {
+      throw new Error(`schema_v1.json setting "${key}" default must be safe integer`);
     }
-    if (spec.type === 'float' && typeof d !== 'number') {
-      throw new Error(`schema_v1.json setting "${key}" default must be float`);
+    if (spec.type === 'float' && (typeof d !== 'number' || !Number.isFinite(d))) {
+      throw new Error(`schema_v1.json setting "${key}" default must be finite float`);
     }
     if (spec.type === 'string' && typeof d !== 'string') {
       throw new Error(`schema_v1.json setting "${key}" default must be string`);
@@ -59,11 +73,38 @@ const toCamel = (k) => {
 const toSnakeUpper = (k) => k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase();
 const toSnake = (k) => toSnakeUpper(k).toLowerCase();
 
+function escapeBracedUnicode(s) {
+  let out = '"';
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '"') out += '\\"';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (cp < 0x20 || cp === 0x7f) out += `\\u{${cp.toString(16)}}`;
+    else out += ch;
+  }
+  return out + '"';
+}
+
+function fmtFloat(val) {
+  const s = String(val);
+  return s.includes('.') || s.includes('e') || s.includes('E') ? s : `${s}.0`;
+}
+
+function fmtKotlinVal(type, val) {
+  if (type === 'int') return `${val}L`;
+  if (type === 'float') return fmtFloat(val);
+  if (type === 'string') return escapeBracedUnicode(val).replace(/\$/g, '\\$');
+  return JSON.stringify(val);
+}
+
 function fmtRustVal(type, val) {
   if (type === 'bool') return val ? 'true' : 'false';
   if (type === 'int') return String(val);
-  if (type === 'float') return Number.isInteger(val) ? `${val}.0` : String(val);
-  return JSON.stringify(val);
+  if (type === 'float') return fmtFloat(val);
+  return escapeBracedUnicode(val);
 }
 
 function fmtRustType(type) {
@@ -126,7 +167,7 @@ export function generateDefaults(config, schemaDoc, contractSha256) {
       content: [
         banner,
         'public enum SpinaDefaults {',
-        ...entries.map((e) => `    public static let ${toCamel(e.key)}: ${fmtSwiftType(e.type)} = ${JSON.stringify(e.defaultValue)} // owner: ${e.owner}`),
+        ...entries.map((e) => `    public static let ${toCamel(e.key)}: ${fmtSwiftType(e.type)} = ${e.type === 'string' ? escapeBracedUnicode(e.defaultValue) : e.type === 'float' ? fmtFloat(e.defaultValue) : JSON.stringify(e.defaultValue)} // owner: ${e.owner}`),
         '}',
         '',
       ].join('\n'),
@@ -141,7 +182,7 @@ export function generateDefaults(config, schemaDoc, contractSha256) {
         `package com.spina.${pkgSlug}.generated`,
         '',
         'object SpinaDefaults {',
-        ...entries.map((e) => `    const val ${toSnakeUpper(e.key)}: ${fmtKotlinType(e.type)} = ${JSON.stringify(e.defaultValue)}${e.type === 'int' ? 'L' : ''} // owner: ${e.owner}`),
+        ...entries.map((e) => `    const val ${toSnakeUpper(e.key)}: ${fmtKotlinType(e.type)} = ${fmtKotlinVal(e.type, e.defaultValue)} // owner: ${e.owner}`),
         '}',
         '',
       ].join('\n'),

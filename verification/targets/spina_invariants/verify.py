@@ -96,13 +96,17 @@ def run_mutants(vec_path: Path) -> tuple[int, int, list[dict]]:
         with tempfile.TemporaryDirectory(prefix=f"spina_mut_{m['id']}_") as td:
             troot = Path(td)
             shutil.copytree(REPO_ROOT / "src", troot / "src")
-            target = troot / m["file"]
+            target = (troot / m["file"]).resolve()
+            if not str(target).startswith(str(troot.resolve()) + "/"):
+                raise RuntimeError(f"Mutant {m['id']}: path escapes temp root: {m['file']}")
             src = target.read_text(encoding="utf-8")
             if src.count(m["old"]) != 1:
                 raise RuntimeError(f"Mutant {m['id']}: expected exactly 1 match in {m['file']}")
             target.write_text(src.replace(m["old"], m["new"], 1), encoding="utf-8")
             ok, data = run_replay(troot, vec_path)
-            was_killed = not ok
+            if "divergences" not in data:
+                raise RuntimeError(f"Mutant {m['id']}: replay crashed instead of diverging: {data}")
+            was_killed = not ok and len(data["divergences"]) > 0
             if was_killed:
                 killed += 1
             results.append({
@@ -121,18 +125,27 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
+    if not args.mutants_only and not args.no_mutate:
+        pass
+    if args.mutants_only and args.no_mutate:
+        raise SystemExit("ERROR: --no-mutate and --mutants-only are mutually exclusive")
+
     vec_path = verify_vectors_sha()
     report: dict = {"target": "spina_invariants", "replay_target": "REAL_IMPL"}
     ok = True
 
-    if not args.mutants_only:
-        rep_ok, rep_data = run_replay(REPO_ROOT, vec_path)
-        report["replay"] = rep_data
-        report["replay_ok"] = rep_ok
-        ok = ok and rep_ok
+    # Always run baseline replay first so pre-existing divergence never scores as mutant kills.
+    rep_ok, rep_data = run_replay(REPO_ROOT, vec_path)
+    report["replay"] = rep_data
+    report["replay_ok"] = rep_ok
+    ok = ok and rep_ok
 
     if not args.no_mutate:
+        if not rep_ok:
+            raise SystemExit("ERROR: baseline replay failed; refusing to score mutants")
         killed, total, m_results = run_mutants(vec_path)
+        if total == 0:
+            raise SystemExit("ERROR: mutations.json is empty")
         report["mutants_killed"] = killed
         report["mutants_total"] = total
         report["mutants"] = m_results

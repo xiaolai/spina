@@ -52,7 +52,7 @@ function countLoc(absPath) {
 /** Map `FooStore+Connection.swift` -> `FooStore` for aggregate store budget checks. */
 function storeBaseName(filePath) {
   const base = path.basename(filePath);
-  const extMatch = base.match(/^([A-Za-z0-9_]*Store)(?:[+._-][A-Za-z0-9_.-]*)?\.(swift|kt|ets|cs|ts)$/);
+  const extMatch = base.match(/^([A-Za-z0-9_]*Store)(?:[+._-][A-Za-z0-9_+.-]*)?\.(swift|kt|ets|cs|ts)$/);
   if (!extMatch) return null;
   if (/\.(test|spec)\.(ts|kt|swift)$/.test(base) || base.endsWith('Tests.swift') || base.endsWith('Test.kt')) {
     return null;
@@ -86,7 +86,7 @@ function readGitRatchetBaseline(repoRoot, ratchetFile) {
   if (explicitRef) {
     candidates.push(explicitRef);
   } else {
-    // Prefer merge-base against default remote/local branch so multi-commit raises cannot bypass.
+    // Prefer merge-base against default remote/local branch, else HEAD (if dirty) before HEAD~1.
     for (const base of ['origin/main', 'origin/master', 'main', 'master']) {
       try {
         const mb = execFileSync('git', ['-C', repoRoot, 'merge-base', 'HEAD', base], {
@@ -102,7 +102,16 @@ function readGitRatchetBaseline(repoRoot, ratchetFile) {
         // Branch not present.
       }
     }
-    candidates.push('HEAD~1', 'HEAD');
+    try {
+      const dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', relPosix], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (dirty.length > 0) candidates.push('HEAD');
+      else candidates.push('HEAD~1');
+    } catch {
+      candidates.push('HEAD~1');
+    }
   }
 
   for (const ref of candidates) {
@@ -180,7 +189,10 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
     } catch (err) {
       return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: invalid baseline JSON in git ${gitBase.ref}:${ratchetFile}: ${err.message}`], warnings: [] };
     }
-  } else if (gitBase.inGit) {
+    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) {
+      return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ratchet baseline in git ${gitBase.ref}:${ratchetFile} must be a JSON object`], warnings: [] };
+    }
+  } else {
     const msg = `INV_ONE_OWNER_RATCHET: no git baseline found for ${ratchetFile} (set SPINA_RATCHET_BASE_REF)`;
     if (mode === 'release') {
       return { data, prev: null, errors: [msg], warnings: [] };
@@ -188,8 +200,17 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
     warnings.push(msg);
   }
 
-  if (prev !== null && (!prev || typeof prev !== 'object' || Array.isArray(prev))) {
-    return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ratchet baseline must be a JSON object`], warnings };
+  for (const section of ['store_files', 'store_aggregates', 'go_files']) {
+    const map = data[section];
+    if (map === undefined) continue;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) {
+      return { data, prev, errors: [`INV_ONE_OWNER_RATCHET: ${ratchetFile}.${section} must be an object`], warnings };
+    }
+    for (const [k, v] of Object.entries(map)) {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+        return { data, prev, errors: [`INV_ONE_OWNER_RATCHET: ${ratchetFile}.${section}.${k} must be a non-negative finite number`], warnings };
+      }
+    }
   }
   return { data, prev, errors: [], warnings };
 }
@@ -209,14 +230,15 @@ function verifyRatchetMonotonic(prev, curr, errors) {
   }
 }
 
-function parseGoModuleName(repoRoot) {
+function parseGoModules(repoRoot) {
+  const mods = [];
   for (const candidate of [path.join(repoRoot, 'go.mod'), path.join(repoRoot, 'daemon', 'go.mod')]) {
     if (fs.existsSync(candidate)) {
       const m = fs.readFileSync(candidate, 'utf8').match(/^module\s+(\S+)/m);
-      if (m) return { mod: m[1].replace(/\/$/, '') + '/', baseDir: path.dirname(candidate) };
+      if (m) mods.push({ modRoot: m[1].replace(/\/$/, ''), mod: m[1].replace(/\/$/, '') + '/', baseDir: path.dirname(candidate) });
     }
   }
-  return null;
+  return mods;
 }
 
 function stripGoComments(src) {
@@ -261,12 +283,11 @@ function extractGoImports(goSource) {
   const blockRe = /import\s*\(([\s\S]*?)\)/g;
   let m;
   while ((m = blockRe.exec(cleaned)) !== null) {
-    for (const line of m[1].split('\n')) {
-      const sm = line.match(/"([^"]+)"/);
-      if (sm) imports.push(sm[1]);
+    for (const sm of m[1].matchAll(/["`]([^"`]+)["`]/g)) {
+      imports.push(sm[1]);
     }
   }
-  const singleRe = /^import\s+(?:[a-zA-Z0-9_.]+\s+)?"([^"]+)"/gm;
+  const singleRe = /^import\s+(?:[a-zA-Z0-9_.]+\s+)?["`]([^"`]+)["`]/gm;
   while ((m = singleRe.exec(cleaned)) !== null) {
     imports.push(m[1]);
   }
@@ -307,43 +328,49 @@ function findImportCycle(graph) {
 }
 
 function checkGoArchDag(repoRoot, errors) {
-  const modInfo = parseGoModuleName(repoRoot);
-  if (!modInfo) return 0;
-  const graph = {};
+  const modules = parseGoModules(repoRoot);
+  if (modules.length === 0) return 0;
   let checked = 0;
+  for (const modInfo of modules) {
+    const graph = {};
+    for (const abs of listFilesSorted(modInfo.baseDir)) {
+      if (!abs.endsWith('.go') || abs.endsWith('_test.go')) continue;
+      const rel = path.relative(modInfo.baseDir, abs).split(path.sep).join('/');
+      const relDir = path.dirname(rel) === '.' ? '' : path.dirname(rel);
+      const pkg = relDir ? `${modInfo.mod}${relDir}` : modInfo.modRoot;
+      const src = fs.readFileSync(abs, 'utf8');
+      const allImports = extractGoImports(src);
+      for (const imp of allImports) {
+        if (relDir.startsWith('pkg/brand') && imp.includes('.') && !imp.startsWith('internal/')) {
+          errors.push(`Go ArchDAG Layer 0 violation: ${rel} must be stdlib-only (imported ${imp})`);
+        }
+      }
+      const localImports = allImports.filter((imp) => imp === modInfo.modRoot || imp.startsWith(modInfo.mod));
+      graph[pkg] = [...new Set([...(graph[pkg] ?? []), ...localImports])];
+      checked++;
 
-  for (const abs of listFilesSorted(modInfo.baseDir)) {
-    if (!abs.endsWith('.go') || abs.endsWith('_test.go')) continue;
-    const rel = path.relative(modInfo.baseDir, abs).split(path.sep).join('/');
-    const relDir = path.dirname(rel) === '.' ? '' : path.dirname(rel);
-    const pkg = `${modInfo.mod}${relDir}`;
-    const src = fs.readFileSync(abs, 'utf8');
-    const localImports = extractGoImports(src).filter((imp) => imp.startsWith(modInfo.mod));
-    graph[pkg] = [...new Set([...(graph[pkg] ?? []), ...localImports])];
-    checked++;
-
-    for (const imp of localImports) {
-      if (relDir.startsWith('pkg/brand')) {
-        errors.push(`Go ArchDAG Layer 0 violation: ${rel} must be stdlib-only (imported ${imp})`);
-      }
-      if (
-        (relDir.startsWith('internal/service') || relDir.startsWith('internal/gateway')) &&
-        (imp.startsWith(`${modInfo.mod}internal/server`) || imp.startsWith(`${modInfo.mod}internal/extensions`))
-      ) {
-        errors.push(`Go ArchDAG layer violation: ${rel} must not import ${imp}`);
-      }
-      if (relDir.startsWith('internal/service') && imp.startsWith(`${modInfo.mod}internal/gateway`)) {
-        errors.push(`Go ArchDAG Layer 2 violation: ${rel} must not import transport ${imp}`);
-      }
-      if (relDir.startsWith('internal/service') && imp.startsWith(`${modInfo.mod}internal/service/`) && imp !== pkg) {
-        errors.push(`Go ArchDAG sibling isolation violation: ${rel} must not import sibling ${imp}`);
+      for (const imp of localImports) {
+        if (relDir.startsWith('pkg/brand')) {
+          errors.push(`Go ArchDAG Layer 0 violation: ${rel} must be stdlib-only (imported ${imp})`);
+        }
+        if (
+          (relDir.startsWith('internal/service') || relDir.startsWith('internal/gateway')) &&
+          (imp.startsWith(`${modInfo.mod}internal/server`) || imp.startsWith(`${modInfo.mod}internal/extensions`))
+        ) {
+          errors.push(`Go ArchDAG layer violation: ${rel} must not import ${imp}`);
+        }
+        if (relDir.startsWith('internal/service') && imp.startsWith(`${modInfo.mod}internal/gateway`)) {
+          errors.push(`Go ArchDAG Layer 2 violation: ${rel} must not import transport ${imp}`);
+        }
+        if (relDir.startsWith('internal/service') && imp.startsWith(`${modInfo.mod}internal/service/`) && imp !== pkg) {
+          errors.push(`Go ArchDAG sibling isolation violation: ${rel} must not import sibling ${imp}`);
+        }
       }
     }
-  }
-
-  const cycle = findImportCycle(graph);
-  if (cycle) {
-    errors.push(`Go ArchDAG cycle detected: ${cycle.join(' -> ')}`);
+    const cycle = findImportCycle(graph);
+    if (cycle) {
+      errors.push(`Go ArchDAG cycle detected: ${cycle.join(' -> ')}`);
+    }
   }
   return checked;
 }

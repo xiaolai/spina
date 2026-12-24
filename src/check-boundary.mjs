@@ -10,10 +10,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { listFilesSorted, sha256File } from './hash.mjs';
+import { assertNoSymlinkEscape, listFilesSorted, sha256File } from './hash.mjs';
 
-const NON_MACOS_DIRS = ['ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/'];
-const HARMONY_ANY_RE = /(?::\s*(?:any|unknown)\b|\bas\s+(?:any|unknown)\b|<\s*(?:any|unknown)\s*>)/;
+const NON_MACOS_DIRS = ['ios/', 'apple/ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/'];
+const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|type\s+\w+\s*=\s*(?:[^;\n]*\b(?:any|unknown)\b))/;
 const HARMONY_HEX_RE = /['"]#[0-9A-Fa-f]{6,8}['"]/;
 const HARMONY_OHOS_RE = /\bohos_id_[a-zA-Z0-9_]+\b/;
 
@@ -64,16 +64,23 @@ function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
   const prebuilt = lock.prebuilt_artifacts ?? {};
   const rootResolved = path.resolve(repoRoot);
   for (const [rel, expectedSha] of Object.entries(prebuilt)) {
-    const abs = path.resolve(rootResolved, rel);
-    if (!abs.startsWith(rootResolved + path.sep)) {
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: prebuilt artifact path escapes repo root: ${rel}`);
+    let abs;
+    try {
+      abs = assertNoSymlinkEscape(rootResolved, path.join(rootResolved, rel));
+    } catch (err) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: ${err.message}`);
       continue;
     }
     if (!fs.existsSync(abs)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: pinned prebuilt artifact missing: ${rel}`);
       continue;
     }
-    const actualSha = sha256File(abs);
+    const realAbs = fs.realpathSync(abs);
+    if (!realAbs.startsWith(fs.realpathSync(rootResolved) + path.sep)) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: prebuilt artifact resolves outside repo root: ${rel}`);
+      continue;
+    }
+    const actualSha = sha256File(realAbs);
     if (actualSha !== expectedSha) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: prebuilt artifact digest mismatch for ${rel}: expected ${expectedSha}, got ${actualSha}`);
     }
@@ -95,8 +102,13 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" contains legacy ohos_id_* reference`);
     }
     if (rel.includes('/dto/') || /DTO\.ets$/.test(rel)) {
-      if (/(?:export\s+)?(?:class|interface)\s+/.test(text) && !/@Sendable\b/.test(text)) {
-        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS DTO "${rel}" must declare @Sendable closed nominal type`);
+      const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      const declRe = /(?:@Sendable\s+)?(?:export\s+)?(?:class|interface)\s+([A-Za-z0-9_]+)/g;
+      let dm;
+      while ((dm = declRe.exec(stripped)) !== null) {
+        if (!dm[0].startsWith('@Sendable')) {
+          errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS DTO "${dm[1]}" in "${rel}" must declare @Sendable closed nominal type`);
+        }
       }
     }
   }
@@ -122,7 +134,13 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
   const forbidden = Array.isArray(brand.forbidden_terms) ? brand.forbidden_terms : [];
   if (forbidden.length === 0) return;
 
-  const masks = (Array.isArray(brand.allow_masks) ? brand.allow_masks : []).map((p) => new RegExp(p, 'gi'));
+  let masks = [];
+  try {
+    masks = (Array.isArray(brand.allow_masks) ? brand.allow_masks : []).map((p) => new RegExp(p, 'gi'));
+  } catch (err) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): invalid allow_masks regex in contracts/brand.json: ${err.message}`);
+    return;
+  }
   const allowPaths = Array.isArray(brand.allow_paths) ? brand.allow_paths : [];
 
   for (const abs of allFiles) {
@@ -142,7 +160,7 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
   }
 }
 
-function checkExternalSecretPatterns(repoRoot, config, allFiles, errors) {
+function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, mode = 'dev') {
   const ref = config.guards.leak_patterns_ref;
   if (!ref || !ref.includes('secret_patterns.json')) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: guards.leak_patterns_ref must reference external secret_patterns.json');
@@ -157,26 +175,44 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors) {
   }
   const legionRoot = process.env.LEGION13_ROOT || path.join(process.env.HOME || '', 'Legion-13');
   const resolved = ref.replace('$LEGION13_ROOT', legionRoot);
-  if (!fs.existsSync(resolved)) return;
+  if (!fs.existsSync(resolved)) {
+    if (mode === 'release') {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): external leak_patterns_ref missing in release mode: ${resolved}`);
+    }
+    return;
+  }
 
   try {
     const catalog = JSON.parse(fs.readFileSync(resolved, 'utf8'));
     const rawPatterns = Array.isArray(catalog)
       ? catalog
-      : Array.isArray(catalog.patterns)
+      : (catalog && typeof catalog === 'object' && Array.isArray(catalog.patterns))
         ? catalog.patterns
-        : [];
+        : null;
+    if (!rawPatterns || rawPatterns.length === 0) {
+      errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): unrecognized or empty secret_patterns.json catalog');
+      return;
+    }
     const compiled = [];
     for (const p of rawPatterns) {
       const pat = typeof p === 'string' ? p : p?.pattern || p?.regex;
       const name = typeof p === 'string' ? 'secret' : p?.name || p?.id || 'secret';
-      if (typeof pat === 'string' && pat.length > 0) {
-        try {
-          compiled.push({ name, rx: new RegExp(pat) });
-        } catch {
-          // Ignore non-JS regex flavors safely without crashing.
-        }
+      if (typeof pat !== 'string' || pat.length === 0) {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): invalid entry "${name}" in secret_patterns.json`);
+        continue;
       }
+      // Translate leading Python inline flag (?i) into JS RegExp flag.
+      const flags = pat.startsWith('(?i)') ? 'i' : '';
+      const cleaned = pat.startsWith('(?i)') ? pat.slice(4) : pat;
+      try {
+        compiled.push({ name, rx: new RegExp(cleaned, flags) });
+      } catch (err) {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): failed to compile pattern "${name}": ${err.message}`);
+      }
+    }
+    if (compiled.length === 0) {
+      errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): zero compiled patterns in secret_patterns.json');
+      return;
     }
     for (const abs of allFiles) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
@@ -201,7 +237,7 @@ export function checkPlatformBoundary(repoRoot, config, { mode = 'dev' } = {}) {
   checkPrebuiltAndFastLoop(repoRoot, mode, errors);
   checkHarmonyDtos(repoRoot, allFiles, errors);
   checkBrandGuard(repoRoot, allFiles, errors);
-  checkExternalSecretPatterns(repoRoot, config, allFiles, errors);
+  checkExternalSecretPatterns(repoRoot, config, allFiles, errors, mode);
 
   return {
     invariant: 'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',

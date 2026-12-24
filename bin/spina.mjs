@@ -33,17 +33,27 @@ function rejectSkipFlags(args) {
   }
 }
 
+function requireOptVal(argv, i, flag) {
+  const val = argv[i + 1];
+  if (!val || val.startsWith('-')) {
+    console.error(`ERR ${flag} requires a value`);
+    process.exitCode = 2;
+    return null;
+  }
+  return val;
+}
+
 function main() {
   const argv = process.argv.slice(2);
   rejectSkipFlags(argv);
   const cmd = argv[0];
   if (!cmd || cmd === '--help' || cmd === '-h') {
     usage();
-    process.exit(0);
+    return;
   }
   if (cmd === '--version' || cmd === '-v') {
     console.log(SPINA_VERSION);
-    process.exit(0);
+    return;
   }
 
   const rest = argv.slice(1);
@@ -51,37 +61,50 @@ function main() {
     const opts = { name: null, dir: null, all: false, platforms: [] };
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i];
-      if (a === '--dir' && rest[i + 1]) opts.dir = path.resolve(rest[++i]);
-      else if (a === '--archetype' && rest[i + 1]) opts.archetype = rest[++i];
-      else if (a === '--bridge' && rest[i + 1]) opts.bridge = rest[++i];
-      else if (a === '--audio-rt') opts.audioRt = true;
-      else if (a === '--transport' && rest[i + 1]) opts.transport = rest[++i];
-      else if (a === '--timeline-diff' && rest[i + 1]) opts.timelineDiff = rest[++i];
-      else if (a === '--tokens' && rest[i + 1]) opts.tokens = rest[++i];
-      else if (a === '--i18n' && rest[i + 1]) opts.i18n = rest[++i];
-      else if (a === '--schema' && rest[i + 1]) opts.schema = rest[++i];
-      else if (a === '--all') opts.all = true;
-      else if (a === '--platforms' && rest[i + 1]) {
-        opts.platforms = rest[++i].split(',').map((s) => s.trim()).filter(Boolean);
+      if (a === '--dir') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.dir = path.resolve(v); i++;
+      } else if (a === '--archetype') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.archetype = v; i++;
+      } else if (a === '--bridge') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.bridge = v; i++;
+      } else if (a === '--audio-rt') opts.audioRt = true;
+      else if (a === '--transport') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.transport = v; i++;
+      } else if (a === '--timeline-diff') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.timelineDiff = v; i++;
+      } else if (a === '--tokens') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.tokens = v; i++;
+      } else if (a === '--i18n') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.i18n = v; i++;
+      } else if (a === '--schema') {
+        const v = requireOptVal(rest, i, a); if (v === null) return; opts.schema = v; i++;
+      } else if (a === '--all') opts.all = true;
+      else if (a === '--platforms') {
+        const v = requireOptVal(rest, i, a); if (v === null) return;
+        opts.platforms = v.split(',').map((s) => s.trim()).filter(Boolean); i++;
       } else if (a.startsWith('-')) {
         console.error(`ERR unknown option: ${a}`);
-        process.exit(2);
+        process.exitCode = 2;
+        return;
       } else if (!opts.name) {
         opts.name = a;
       } else {
         console.error(`ERR unexpected positional arg: ${a}`);
-        process.exit(2);
+        process.exitCode = 2;
+        return;
       }
     }
     if (!opts.name) {
       console.error('ERR spina init requires <name>');
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     const targetDir = opts.dir ?? path.resolve(process.cwd(), opts.name);
     const res = initProject(targetDir, opts);
     if (!res.ok) {
       for (const e of res.errors) console.error(`ERR ${e}`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log(`OK init ${res.config.app_name} (${res.config.archetype}) -> ${targetDir} [${res.config.platforms.join(', ')}] (${res.generated_count} generated)`);
     return;
@@ -91,10 +114,12 @@ function main() {
     let dir = process.cwd();
     const platforms = [];
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === '--dir' && rest[i + 1]) dir = path.resolve(rest[++i]);
-      else if (rest[i].startsWith('-')) {
+      if (rest[i] === '--dir') {
+        const v = requireOptVal(rest, i, '--dir'); if (v === null) return; dir = path.resolve(v); i++;
+      } else if (rest[i].startsWith('-')) {
         console.error(`ERR unknown option: ${rest[i]}`);
-        process.exit(2);
+        process.exitCode = 2;
+        return;
       } else {
         platforms.push(rest[i]);
       }
@@ -102,7 +127,8 @@ function main() {
     const res = addPlatforms(dir, platforms);
     if (!res.ok) {
       for (const e of res.errors) console.error(`ERR ${e}`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log(`OK platforms -> [${res.platforms.join(', ')}] (${res.generated_count} generated)`);
     return;
@@ -112,17 +138,20 @@ function main() {
     let dir = process.cwd();
     let check = false;
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === '--dir' && rest[i + 1]) dir = path.resolve(rest[++i]);
-      else if (rest[i] === '--check') check = true;
+      if (rest[i] === '--dir') {
+        const v = requireOptVal(rest, i, '--dir'); if (v === null) return; dir = path.resolve(v); i++;
+      } else if (rest[i] === '--check') check = true;
       else {
         console.error(`ERR unknown option: ${rest[i]}`);
-        process.exit(2);
+        process.exitCode = 2;
+        return;
       }
     }
     const res = runGen(dir, { check });
     if (!res.ok) {
       for (const e of res.errors) console.error(`ERR ${e}`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     if (check) {
       console.log(`OK gen --check clean (contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`);
@@ -137,12 +166,15 @@ function main() {
     let mode = 'dev';
     let asJson = false;
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === '--dir' && rest[i + 1]) dir = path.resolve(rest[++i]);
-      else if (rest[i] === '--mode' && rest[i + 1]) mode = rest[++i];
-      else if (rest[i] === '--json') asJson = true;
+      if (rest[i] === '--dir') {
+        const v = requireOptVal(rest, i, '--dir'); if (v === null) return; dir = path.resolve(v); i++;
+      } else if (rest[i] === '--mode') {
+        const v = requireOptVal(rest, i, '--mode'); if (v === null) return; mode = v; i++;
+      } else if (rest[i] === '--json') asJson = true;
       else {
         console.error(`ERR unknown option: ${rest[i]}`);
-        process.exit(2);
+        process.exitCode = 2;
+        return;
       }
     }
     const res = runCheck(dir, { mode });
@@ -158,12 +190,13 @@ function main() {
       for (const w of res.cell_matrix?.warnings ?? []) console.log(`  WARN ${w}`);
       for (const e of res.errors) console.error(`  ERR ${e}`);
     }
-    process.exit(res.ok ? 0 : 1);
+    process.exitCode = res.ok ? 0 : 1;
+    return;
   }
 
   console.error(`ERR unknown command: ${cmd}`);
   usage();
-  process.exit(2);
+  process.exitCode = 2;
 }
 
 main();

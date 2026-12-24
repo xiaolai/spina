@@ -188,6 +188,7 @@ def main() -> int:
     ev = make_binary_eval(args.binary) if args.binary else make_impl_eval()
     passed = 0
     failures = []
+    exit_code = 0
     try:
         for name, tag, inp, expected in SCENARIOS:
             got = ev(tag, inp)
@@ -196,7 +197,10 @@ def main() -> int:
             else:
                 failures.append({"scenario": name, "tag": tag, "inputs": inp, "expected": expected, "got": got})
     finally:
-        ev._close()  # type: ignore[attr-defined]
+        res = ev._close()  # type: ignore[attr-defined]
+        exit_code = res[1] if isinstance(res, tuple) and len(res) > 1 else 0
+    if exit_code != 0:
+        failures.append({"scenario": "evaluator_exit_code", "tag": -1, "inputs": [], "expected": 0, "got": exit_code})
 
     report = {
         "target": "spina_invariants",
