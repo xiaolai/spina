@@ -361,6 +361,12 @@ test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, dupli
     assert.equal(rDupSec.status, 1);
     assert.match(rDupSec.stdout, /Duplicate or colliding TOML section header/i);
 
+    // [schema_version] null-prototype table header returns structured error (no TypeError crash)
+    fs.writeFileSync(tomlPath, baseToml.replace(/^schema_version = 1\n/, '') + '\n[schema_version]\nx = 1\n');
+    const rSchemaSec = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rSchemaSec.status, 1);
+    assert.match(JSON.parse(rSchemaSec.stdout).errors.join('\n'), /Unsupported schema_version/i);
+
     // Prebuilt path traversal blocked
     fs.writeFileSync(tomlPath, baseToml);
     const lockPath = path.join(appDir, 'spina.lock');
@@ -372,6 +378,13 @@ test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, dupli
     });
     assert.equal(rTrav.status, 1);
     assert.match(rTrav.stdout, /escapes repo root/i);
+
+    // Directory named spina.toml returns structured read error (non-ENOENT)
+    const dirToml = path.join(root, 'dir-toml');
+    fs.mkdirSync(path.join(dirToml, 'spina.toml'), { recursive: true });
+    const rDirErr = runCli(['check', '--json', '--dir', dirToml]);
+    assert.equal(rDirErr.status, 1);
+    assert.match(JSON.parse(rDirErr.stdout).errors.join('\n'), /Failed to read spina\.toml/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

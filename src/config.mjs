@@ -140,7 +140,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   }
 
   if (raw.schema_version !== undefined && raw.schema_version !== SPINA_SCHEMA_VERSION) {
-    errors.push(`Unsupported schema_version: ${String(raw.schema_version)} (expected ${SPINA_SCHEMA_VERSION})`);
+    errors.push(`Unsupported schema_version: ${JSON.stringify(raw.schema_version)} (expected ${SPINA_SCHEMA_VERSION})`);
   }
 
   const appName = raw.app_name;
@@ -159,7 +159,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const platforms = Array.isArray(platformsInput) ? [...new Set(platformsInput)] : [];
   for (const p of platforms) {
     if (!ALL_PLATFORMS.includes(p)) {
-      errors.push(`Unknown platform "${String(p)}" (allowed: ${ALL_PLATFORMS.join(', ')})`);
+      errors.push(`Unknown platform ${JSON.stringify(p)} (allowed: ${ALL_PLATFORMS.join(', ')})`);
     }
   }
 
