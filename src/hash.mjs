@@ -27,7 +27,7 @@ export function cmpCodeUnit(a, b) {
  */
 export function assertNoSymlinkEscape(repoRoot, targetPath) {
   const rootResolved = path.resolve(repoRoot);
-  const resolved = path.resolve(rootResolved, targetPath);
+  const resolved = path.resolve(targetPath);
   if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
     throw new Error(`Path escapes repository root: ${targetPath}`);
   }

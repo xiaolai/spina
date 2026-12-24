@@ -198,17 +198,26 @@ function scaffoldPlatformExtras(targetDir, config) {
   }
 }
 
+function writeFileAtomic(repoRoot, absPath, content) {
+  const safe = assertNoSymlinkEscape(repoRoot, absPath);
+  const tmp = path.join(path.dirname(safe), `.spina-tmp-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, safe);
+}
+
 export function initProject(targetDir, opts) {
   if (opts.all && opts.platforms && opts.platforms.length > 0) {
     return { ok: false, errors: ['--all and --platforms are mutually exclusive'] };
   }
   const existingToml = path.join(targetDir, 'spina.toml');
+  let reuseConfig = null;
   if (fs.existsSync(existingToml)) {
     const existing = loadSpinaConfig(targetDir);
     if (!existing.ok) return { ok: false, errors: existing.errors };
     if (existing.config.app_name !== opts.name || (opts.archetype && existing.config.archetype !== opts.archetype)) {
       return { ok: false, errors: [`Directory already initialized with different app_name/archetype (${existing.config.app_name}/${existing.config.archetype})`] };
     }
+    reuseConfig = existing.config;
   }
   const name = opts.name;
   const archetype = opts.archetype ?? 'inproc';
@@ -243,7 +252,7 @@ export function initProject(targetDir, opts) {
   if (!validated.ok) {
     return { ok: false, errors: validated.errors };
   }
-  const config = validated.config;
+  const config = reuseConfig ?? validated.config;
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
@@ -301,19 +310,25 @@ export function addPlatforms(repoRoot, newPlatforms) {
   }
   const merged = ALL_PLATFORMS.filter((p) => cfgResult.config.platforms.includes(p) || newPlatforms.includes(p));
   const updated = { ...cfgResult.config, platforms: merged };
-  const tomlPath = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, 'spina.toml'));
-  const prevToml = fs.readFileSync(tomlPath, 'utf8');
+  const tomlPath = path.join(repoRoot, 'spina.toml');
+  let prevToml;
   try {
-    fs.writeFileSync(tomlPath, formatSpinaToml(updated), 'utf8');
+    assertNoSymlinkEscape(repoRoot, tomlPath);
+    prevToml = fs.readFileSync(tomlPath, 'utf8');
+  } catch (err) {
+    return { ok: false, errors: [err.message] };
+  }
+  try {
+    writeFileAtomic(repoRoot, tomlPath, formatSpinaToml(updated));
     scaffoldPlatformExtras(repoRoot, updated);
     const gen = runGen(repoRoot);
     if (!gen.ok) {
-      fs.writeFileSync(tomlPath, prevToml, 'utf8');
+      try { writeFileAtomic(repoRoot, tomlPath, prevToml); } catch {}
       return { ok: false, errors: gen.errors };
     }
     return { ok: true, platforms: merged, generated_count: gen.count };
   } catch (err) {
-    fs.writeFileSync(tomlPath, prevToml, 'utf8');
+    try { writeFileAtomic(repoRoot, tomlPath, prevToml); } catch {}
     return { ok: false, errors: [err.message] };
   }
 }

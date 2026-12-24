@@ -20,6 +20,7 @@ import {
   SPINA_SCHEMA_VERSION,
 } from './constants.mjs';
 import { parseToml } from './toml.mjs';
+import { assertNoSymlinkEscape } from './hash.mjs';
 
 const TOP_LEVEL_KEYS = new Set([
   'schema_version',
@@ -277,6 +278,7 @@ export function loadSpinaConfig(repoRoot, options = {}) {
   const tomlPath = path.join(repoRoot, 'spina.toml');
   let rawText;
   try {
+    assertNoSymlinkEscape(repoRoot, tomlPath);
     rawText = fs.readFileSync(tomlPath, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') {

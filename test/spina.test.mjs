@@ -491,10 +491,15 @@ test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, dupli
     assert.equal(rConfOwner.status, 1);
     assert.match(JSON.parse(rConfOwner.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /both "owner" and "owners"/i);
 
-    // P0 regression: missing secret_patterns.json fails closed in release mode
-    assert.equal(runCli(['check', '--mode', 'release', '--json', '--dir', appDir], {
+    // P0 regression: missing secret_patterns.json fails closed in release mode (with clean lockfile)
+    const validLock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    validLock.prebuilt_artifacts = {};
+    fs.writeFileSync(lockPath, JSON.stringify(validLock, null, 2) + '\n');
+    const rMissSec = runCli(['check', '--mode', 'release', '--json', '--dir', appDir], {
       env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web', LEGION13_ROOT: path.join(root, 'missing-legion') },
-    }).status, 1);
+    });
+    assert.equal(rMissSec.status, 1);
+    assert.match(JSON.parse(rMissSec.stdout).invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors.join('\n'), /leak_patterns_ref missing in release mode/i);
 
     // P1 regression: --dir refuses flag value (--check cannot be swallowed)
     assert.equal(runCli(['gen', '--dir', '--check']).status, 2);
