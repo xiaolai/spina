@@ -11,16 +11,84 @@ const VALID_OWNERS = new Set(['core', 'shell']);
 
 const SAFE_SETTING_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
 
+const JSON_SCHEMA_TYPE_MAP = Object.freeze({
+  boolean: 'bool',
+  integer: 'int',
+  number: 'float',
+  string: 'string',
+});
+
+function validateTypedDefault(key, type, d) {
+  if (type === 'bool' && typeof d !== 'boolean') {
+    throw new Error(`schema_v1.json setting "${key}" default must be bool`);
+  }
+  if (type === 'int' && !Number.isSafeInteger(d)) {
+    throw new Error(`schema_v1.json setting "${key}" default must be safe integer`);
+  }
+  if (type === 'float' && (typeof d !== 'number' || !Number.isFinite(d))) {
+    throw new Error(`schema_v1.json setting "${key}" default must be finite float`);
+  }
+  if (type === 'string' && typeof d !== 'string') {
+    throw new Error(`schema_v1.json setting "${key}" default must be string`);
+  }
+}
+
+function collectDraft2020Entries(props, prefix, inheritedOwner, entries, normSeen) {
+  for (const seg of Object.keys(props).sort()) {
+    if (!SAFE_SETTING_KEY_RE.test(seg)) {
+      throw new Error(`schema_v1.json property key "${prefix}${seg}" is invalid (expected /^[a-zA-Z_][a-zA-Z0-9_-]*$/)`);
+    }
+    const node = props[seg];
+    if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
+    const owner = Object.hasOwn(node, 'x-spina-owner') ? node['x-spina-owner'] : inheritedOwner;
+    if (Object.hasOwn(node, 'x-spina-owner') && !VALID_OWNERS.has(owner)) {
+      throw new Error(`INV_ONE_OWNER_RATCHET: property "${prefix}${seg}" has invalid x-spina-owner ${JSON.stringify(owner)}`);
+    }
+    const fullKey = `${prefix}${seg}`;
+    if (node.properties && typeof node.properties === 'object' && !Array.isArray(node.properties)) {
+      collectDraft2020Entries(node.properties, `${fullKey}.`, owner, entries, normSeen);
+      continue;
+    }
+    if (!Object.hasOwn(node, 'default') || node.default === null) continue;
+    const mapped = typeof node.type === 'string' && Object.hasOwn(JSON_SCHEMA_TYPE_MAP, node.type)
+      ? JSON_SCHEMA_TYPE_MAP[node.type]
+      : null;
+    if (!mapped) continue;
+    if (!VALID_OWNERS.has(owner)) {
+      throw new Error(`INV_ONE_OWNER_RATCHET: property "${fullKey}" with default must declare x-spina-owner ("core"|"shell")`);
+    }
+    const norm = fullKey.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
+    if (normSeen.has(norm)) {
+      throw new Error(`schema_v1.json setting collision: "${normSeen.get(norm)}" and "${fullKey}"`);
+    }
+    normSeen.set(norm, fullKey);
+    validateTypedDefault(fullKey, mapped, node.default);
+    entries.push({ key: fullKey, type: mapped, owner, defaultValue: node.default });
+  }
+}
+
 export function validateSchemaDoc(schemaDoc) {
   if (!schemaDoc || typeof schemaDoc !== 'object' || Array.isArray(schemaDoc)) {
     throw new Error('contracts/schema_v1.json must be a JSON object');
   }
-  const settings = schemaDoc.settings;
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-    throw new Error('contracts/schema_v1.json must contain a "settings" object');
-  }
   const entries = [];
   const normSeen = new Map();
+  // Backward-compatible Draft 2020-12 JSON Schema reader (`properties` + `x-spina-owner`).
+  if (!Object.hasOwn(schemaDoc, 'settings') && schemaDoc.properties && typeof schemaDoc.properties === 'object' && !Array.isArray(schemaDoc.properties)) {
+    const rootOwner = Object.hasOwn(schemaDoc, 'x-spina-owner') ? schemaDoc['x-spina-owner'] : undefined;
+    if (rootOwner !== undefined && !VALID_OWNERS.has(rootOwner)) {
+      throw new Error(`INV_ONE_OWNER_RATCHET: root x-spina-owner must be "core" or "shell", got ${JSON.stringify(rootOwner)}`);
+    }
+    collectDraft2020Entries(schemaDoc.properties, '', rootOwner, entries, normSeen);
+    if (entries.length === 0) {
+      throw new Error('contracts/schema_v1.json Draft 2020-12 schema declares zero typed leaf properties with defaults');
+    }
+    return entries;
+  }
+  const settings = schemaDoc.settings;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    throw new Error('contracts/schema_v1.json must contain a "settings" object (or Draft 2020-12 "properties")');
+  }
   for (const key of Object.keys(settings).sort()) {
     if (!SAFE_SETTING_KEY_RE.test(key)) {
       throw new Error(`schema_v1.json setting key "${key}" is invalid (expected /^[a-zA-Z_][a-zA-Z0-9_-]*$/)`);
@@ -42,25 +110,13 @@ export function validateSchemaDoc(schemaDoc) {
       throw new Error(`INV_ONE_OWNER_RATCHET: setting "${key}" must declare exactly one owner ("core"|"shell")`);
     }
     if (!VALID_TYPES.has(spec.type)) {
-      throw new Error(`schema_v1.json setting "${key}" has invalid type "${String(spec.type)}"`);
+      throw new Error(`schema_v1.json setting "${key}" has invalid type ${JSON.stringify(spec.type)}`);
     }
     if (!Object.hasOwn(spec, 'default')) {
       throw new Error(`schema_v1.json setting "${key}" is missing canonical default`);
     }
-    const d = spec.default;
-    if (spec.type === 'bool' && typeof d !== 'boolean') {
-      throw new Error(`schema_v1.json setting "${key}" default must be bool`);
-    }
-    if (spec.type === 'int' && (!Number.isSafeInteger(d))) {
-      throw new Error(`schema_v1.json setting "${key}" default must be safe integer`);
-    }
-    if (spec.type === 'float' && (typeof d !== 'number' || !Number.isFinite(d))) {
-      throw new Error(`schema_v1.json setting "${key}" default must be finite float`);
-    }
-    if (spec.type === 'string' && typeof d !== 'string') {
-      throw new Error(`schema_v1.json setting "${key}" default must be string`);
-    }
-    entries.push({ key, type: spec.type, owner: owners[0], defaultValue: d });
+    validateTypedDefault(key, spec.type, spec.default);
+    entries.push({ key, type: spec.type, owner: owners[0], defaultValue: spec.default });
   }
   return entries;
 }

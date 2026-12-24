@@ -61,6 +61,51 @@ function poEscape(s) {
   return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 }
 
+const STRUCTURED_LEAF_KEYS = new Set(['value', 'plural', 'description']);
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isStructuredLeaf(obj) {
+  return (
+    obj !== null &&
+    typeof obj === 'object' &&
+    !Array.isArray(obj) &&
+    typeof obj.value === 'string' &&
+    Object.keys(obj).every((k) => STRUCTURED_LEAF_KEYS.has(k))
+  );
+}
+
+/**
+ * Flatten nested plain-object locale trees (e.g., `{ nav: { tuner: "Tuner" } }`)
+ * into dot-delimited keys (`nav.tuner`) while leaving structured leaf objects
+ * (`{ value, plural?, description? }`) untouched.
+ */
+function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null)) {
+  const keys = Object.keys(obj);
+  for (const k of keys) {
+    if (RESERVED_KEYS.has(k)) {
+      throw new Error(`contracts/i18n/${loc}.json forbids reserved key "${k}"`);
+    }
+    if (/[\r\n]/.test(k)) {
+      throw new Error(`${loc}.json key must not contain newlines: ${JSON.stringify(k)}`);
+    }
+    const fullKey = prefix ? `${prefix}.${k}` : k;
+    const val = obj[k];
+    if (val !== null && typeof val === 'object' && !Array.isArray(val) && !isStructuredLeaf(val)) {
+      const subKeys = Object.keys(val);
+      if (subKeys.length === 0) {
+        throw new Error(`contracts/i18n/${loc}.json nested group "${fullKey}" must not be empty`);
+      }
+      flattenI18nTree(val, loc, fullKey, out);
+    } else {
+      if (Object.hasOwn(out, fullKey)) {
+        throw new Error(`contracts/i18n/${loc}.json duplicate flattened key "${fullKey}"`);
+      }
+      out[fullKey] = val;
+    }
+  }
+  return out;
+}
+
 export function loadI18nCatalogs(repoRoot) {
   const dir = path.join(repoRoot, 'contracts', 'i18n');
   if (!fs.existsSync(dir)) {
@@ -83,17 +128,21 @@ export function loadI18nCatalogs(repoRoot) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error(`contracts/i18n/${loc}.json must be a JSON object`);
     }
-    const rawKeys = Object.keys(raw);
-    const sorted = [...rawKeys].sort();
-    if (JSON.stringify(rawKeys) !== JSON.stringify(sorted)) {
-      throw new Error(`contracts/i18n/${loc}.json keys must be sorted alphabetically`);
+    const hasNested = Object.values(raw).some(
+      (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && !isStructuredLeaf(v),
+    );
+    if (!hasNested) {
+      const rawKeys = Object.keys(raw);
+      const sortedRaw = [...rawKeys].sort();
+      if (JSON.stringify(rawKeys) !== JSON.stringify(sortedRaw)) {
+        throw new Error(`contracts/i18n/${loc}.json keys must be sorted alphabetically`);
+      }
     }
+    const flat = flattenI18nTree(raw, loc);
+    const sorted = Object.keys(flat).sort();
     dicts[loc] = Object.create(null);
     for (const k of sorted) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
-        throw new Error(`contracts/i18n/${loc}.json forbids reserved key "${k}"`);
-      }
-      dicts[loc][k] = normalizeEntry(raw[k], loc, k);
+      dicts[loc][k] = normalizeEntry(flat[k], loc, k);
     }
   }
 

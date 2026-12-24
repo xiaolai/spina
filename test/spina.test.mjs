@@ -507,3 +507,87 @@ test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, dupli
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Wave 1.0 — Draft 2020-12 schema, nested i18n flattening, obsolete isFile guard, dev UNPROVISIONED secret catalog, ERR_VALIDATION', () => {
+  const root = mkTmp();
+  const appDir = path.join(root, 'w10');
+  try {
+    assert.equal(runCli(['init', 'w10', '--dir', appDir]).status, 0);
+
+    // 1. Draft 2020-12 JSON Schema (properties recursion + x-spina-owner)
+    const schemaPath = path.join(appDir, 'contracts/schema_v1.json');
+    fs.writeFileSync(schemaPath, JSON.stringify({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: {
+        schema_version: { const: 1 },
+        left_handed: { type: 'boolean', default: false, 'x-spina-owner': 'shell' },
+        tuner: {
+          type: 'object',
+          'x-spina-owner': 'core',
+          properties: {
+            noise_gate_rms: { type: 'number', default: 0.015 },
+            a4_hz: { type: 'integer', default: 440 },
+          },
+        },
+        untyped_nullable: { type: ['string', 'null'] },
+      },
+    }, null, 2) + '\n');
+
+    // 2. Nested plain-object i18n tree + structured leaf untouched
+    fs.writeFileSync(path.join(appDir, 'contracts/i18n/en.json'), JSON.stringify({
+      appName: 'Tonus',
+      nav: { tuner: 'Tuner', settings: 'Settings' },
+      greet: { value: 'Hi {name}', description: 'Greeting' },
+    }, null, 2) + '\n');
+    fs.writeFileSync(path.join(appDir, 'contracts/i18n/zh-Hans.json'), JSON.stringify({
+      appName: 'Tonus',
+      nav: { tuner: '调音', settings: '设置' },
+      greet: { value: '你好 {name}', description: 'Greeting' },
+    }, null, 2) + '\n');
+
+    const gen = runCli(['gen', '--dir', appDir]);
+    assert.equal(gen.status, 0, gen.stderr);
+    const rsDefs = fs.readFileSync(path.join(appDir, 'core/generated/spina_defaults.rs'), 'utf8');
+    assert.match(rsDefs, /DEFAULT_TUNER_NOISE_GATE_RMS: f64 = 0\.015; \/\/ owner: core/);
+    assert.match(rsDefs, /DEFAULT_LEFT_HANDED: bool = false; \/\/ owner: shell/);
+    const webI18n = JSON.parse(fs.readFileSync(path.join(appDir, 'web/generated/i18n.generated.json'), 'utf8'));
+    assert.equal(webI18n.messages.en['nav.tuner'], 'Tuner');
+    assert.equal(webI18n.messages['zh-Hans']['nav.tuner'], '调音');
+    assert.equal(webI18n.messages.en.greet, 'Hi {name}');
+
+    // 3. Draft 2020-12 leaf with default missing x-spina-owner fails closed
+    fs.writeFileSync(schemaPath, JSON.stringify({
+      type: 'object',
+      properties: { bad_leaf: { type: 'boolean', default: true } },
+    }) + '\n');
+    assert.match(runCli(['gen', '--dir', appDir]).stderr, /x-spina-owner/i);
+    // Restore valid Draft 2020-12 schema
+    fs.writeFileSync(schemaPath, JSON.stringify({
+      type: 'object',
+      properties: { ok_leaf: { type: 'boolean', default: true, 'x-spina-owner': 'core' } },
+    }) + '\n');
+    assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
+
+    // 4. Obsolete entry pointing to a directory does not crash sha256File
+    const lockPath = path.join(appDir, 'spina.lock');
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    fs.mkdirSync(path.join(appDir, 'stale_dir'), { recursive: true });
+    lock.generated['stale_dir'] = '0'.repeat(64);
+    fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+    assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
+    assert.ok(fs.existsSync(path.join(appDir, 'stale_dir')));
+
+    // 5. Dev mode surfaces UNPROVISIONED cell & warning when external secret_patterns.json is absent
+    const devMiss = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], {
+      env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web', LEGION13_ROOT: path.join(root, 'no-legion') },
+    });
+    assert.equal(devMiss.status, 0, devMiss.stdout + devMiss.stderr);
+    const devJson = JSON.parse(devMiss.stdout);
+    assert.equal(devJson.invariants.INV_NO_SILENT_SKIP.verdict, 'UNPROVISIONED');
+    assert.ok(devJson.cell_matrix.cells.some((c) => c.col === 'secret-scan' && c.status === 'UNPROVISIONED'));
+    assert.match(devJson.cell_matrix.warnings.join('\n'), /secret-scan.*UNPROVISIONED/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

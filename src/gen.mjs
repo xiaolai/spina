@@ -121,7 +121,14 @@ export function runGen(repoRoot, { check = false } = {}) {
       const normOld = path.posix.normalize(oldRel.split(path.sep).join('/'));
       if (!normOld || normOld.startsWith('..') || path.isAbsolute(normOld) || currentSet.has(normOld)) continue;
       const oldAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, normOld));
-      if (!fs.existsSync(oldAbs)) continue;
+      let oldStat;
+      try {
+        oldStat = fs.lstatSync(oldAbs);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') continue;
+        throw err;
+      }
+      if (!oldStat.isFile()) continue;
       const expectedSha = bundle.previousGeneratedMap[oldRel];
       if (typeof expectedSha !== 'string' || sha256File(oldAbs) !== expectedSha) continue;
       const txt = fs.readFileSync(oldAbs, 'utf8');

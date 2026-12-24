@@ -85,6 +85,7 @@ export const ERROR_CODES = Object.freeze({
   ERR_MACOS_TCC_REQUIRES_MACOS: 8,
   ERR_MACOS_TCC_NON_MACOS_LINK: 9,
   ERR_BAD_ENUM: 10,
+  ERR_VALIDATION: 11,
 });
 
 export const CELL_STATUS = Object.freeze({

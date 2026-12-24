@@ -270,7 +270,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   };
 
   const rawCode = archCode || shapeCode;
-  const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_BAD_ENUM : rawCode;
+  const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_VALIDATION : rawCode;
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
 

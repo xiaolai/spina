@@ -158,6 +158,13 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     }
   }
 
+  // 3. Guard-level UNPROVISIONED dependencies (e.g., absent external secret_patterns.json).
+  for (const res of Object.values(invariantResults)) {
+    for (const u of res?.unprovisioned_checks ?? []) {
+      cells.push(makeCell(u.axis, u.row, u.col, true, u.missing_toolchain, false, false));
+    }
+  }
+
   let failCount = 0;
   let unprovisionedCount = 0;
   let missingReasonCount = 0;
@@ -180,6 +187,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     errors.push(`INV_NO_SILENT_SKIP (release mode): ${unprovisionedCount} UNPROVISIONED cell(s) fail closed`);
   }
   const warnings = [];
+  for (const res of Object.values(invariantResults)) {
+    for (const w of res?.warnings ?? []) warnings.push(w);
+  }
   if (detected.overrideActive) {
     warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden by environment)');
   }

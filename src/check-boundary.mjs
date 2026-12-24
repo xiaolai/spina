@@ -160,7 +160,7 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
   }
 }
 
-function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, mode = 'dev') {
+function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warnings, unprovisionedChecks, mode = 'dev') {
   const ref = config.guards.leak_patterns_ref;
   if (!ref || !ref.includes('secret_patterns.json')) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: guards.leak_patterns_ref must reference external secret_patterns.json');
@@ -178,6 +178,9 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, mode = 
   if (!fs.existsSync(resolved)) {
     if (mode === 'release') {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): external leak_patterns_ref missing in release mode: ${resolved}`);
+    } else {
+      warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): UNPROVISIONED — external leak_patterns_ref missing: ${resolved}`);
+      unprovisionedChecks.push({ axis: 'guard_dependency', row: 'secret_patterns_json', col: 'secret-scan', missing_toolchain: resolved });
     }
     return;
   }
@@ -232,16 +235,20 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, mode = 
 
 export function checkPlatformBoundary(repoRoot, config, { mode = 'dev' } = {}) {
   const errors = [];
+  const warnings = [];
+  const unprovisionedChecks = [];
   const allFiles = listFilesSorted(repoRoot);
   checkMacosTccBoundary(repoRoot, config, allFiles, errors);
   checkPrebuiltAndFastLoop(repoRoot, mode, errors);
   checkHarmonyDtos(repoRoot, allFiles, errors);
   checkBrandGuard(repoRoot, allFiles, errors);
-  checkExternalSecretPatterns(repoRoot, config, allFiles, errors, mode);
+  checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warnings, unprovisionedChecks, mode);
 
   return {
     invariant: 'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
     ok: errors.length === 0,
     errors,
+    warnings,
+    unprovisioned_checks: unprovisionedChecks,
   };
 }
