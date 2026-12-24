@@ -1,0 +1,24 @@
+# AI tool state (bare names match at any depth)
+.cc-suite/
+.cc-suite.md
+.codex/
+CLAUDE.md
+.claude/settings.local.json
+
+# Local environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Build & package artifacts
+target/
+dist/
+build/
+node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
