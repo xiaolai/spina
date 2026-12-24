@@ -44,19 +44,25 @@ export function detectToolchains() {
     const allowed = new Set(
       process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean),
     );
-    return Object.fromEntries(
-      ['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'].map((p) => [p, allowed.has(p)]),
-    );
+    return {
+      map: Object.fromEntries(
+        ['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'].map((p) => [p, allowed.has(p)]),
+      ),
+      overrideActive: true,
+    };
   }
   const isMac = process.platform === 'darwin';
   return {
-    macos: isMac && hasBinary('swiftc'),
-    ios: isMac && hasBinary('xcrun'),
-    android: hasBinary('gradle') || hasBinary('javac') || Boolean(process.env.ANDROID_HOME),
-    harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(process.env.DEVECO_SDK_HOME),
-    windows: hasBinary('dotnet'),
-    linux: hasBinary('cargo'),
-    web: hasBinary('node'),
+    map: {
+      macos: isMac && hasBinary('swiftc'),
+      ios: isMac && hasBinary('xcrun'),
+      android: hasBinary('gradle') || hasBinary('javac') || Boolean(process.env.ANDROID_HOME),
+      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(process.env.DEVECO_SDK_HOME),
+      windows: hasBinary('dotnet'),
+      linux: hasBinary('cargo'),
+      web: hasBinary('node'),
+    },
+    overrideActive: false,
   };
 }
 
@@ -80,7 +86,8 @@ function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed
  * Evaluate total `(platform × verifier)` and `(c_abi_symbol × platform)` cell matrix.
  */
 export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null } = {}) {
-  const tc = toolchains ?? detectToolchains();
+  const detected = toolchains ? { map: toolchains, overrideActive: false } : detectToolchains();
+  const tc = detected.map;
   const cells = [];
   const verifierNames = [
     'INV_SPINA_CLEAN_GEN',
@@ -92,10 +99,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   // 1. (platform × verifier)
   for (const platform of config.platforms) {
     for (const v of verifierNames) {
-      const res = invariantResults[v];
-      const passed = res ? Boolean(res.ok) : true;
-      const available = tc[platform] !== undefined ? Boolean(tc[platform]) : true;
-      // Contract/static checks run via node, while native toolchain availability is honestly surfaced.
+      const res = Object.hasOwn(invariantResults, v) ? invariantResults[v] : null;
+      const passed = res ? Boolean(res.ok) : false;
+      const available = Object.hasOwn(tc, platform) ? Boolean(tc[platform]) : false;
       cells.push(
         makeCell(
           'platform_x_verifier',
@@ -105,7 +111,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
           available ? '' : `${platform}-toolchain`,
           available,
           passed,
-          passed ? '' : (res?.errors?.[0] ?? 'invariant failed'),
+          passed ? '' : (res?.errors?.[0] ?? `missing verifier result for ${v}`),
         ),
       );
     }
@@ -132,7 +138,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         const rel = bridgeFiles[platform];
         const abs = rel ? path.join(repoRoot, rel) : null;
         const stubText = abs && fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-        const bound = headerText.includes(sym) && (stubText.includes(sym) || stubText.includes('SYMBOLS'));
+        const bound = headerText.includes(sym) && stubText.includes(sym);
         const available = Boolean(tc[platform]);
         cells.push(
           makeCell(
@@ -172,6 +178,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     errors.push(`INV_NO_SILENT_SKIP (release mode): ${unprovisionedCount} UNPROVISIONED cell(s) fail closed`);
   }
   const warnings = [];
+  if (detected.overrideActive) {
+    warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden by environment)');
+  }
   if (unprovisionedCount > 0 && mode === 'dev') {
     warnings.push(`INV_NO_SILENT_SKIP (dev mode): ${unprovisionedCount} UNPROVISIONED cell(s) surfaced (not PASS)`);
   }
@@ -185,6 +194,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         : 'FAIL',
     verdictCode,
     mode,
+    toolchains_override_active: detected.overrideActive,
     counts: {
       total: cells.length,
       pass: cells.filter((c) => c.status === 'PASS').length,

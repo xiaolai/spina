@@ -119,7 +119,13 @@ function checkCoreRt(repoRoot, config, errors) {
 function checkWiringReachability(repoRoot, allFiles, errors) {
   const surfacesPath = path.join(repoRoot, 'contracts', 'surfaces.json');
   if (!fs.existsSync(surfacesPath)) return;
-  const doc = JSON.parse(fs.readFileSync(surfacesPath, 'utf8'));
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(surfacesPath, 'utf8'));
+  } catch (err) {
+    errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): invalid JSON in contracts/surfaces.json: ${err.message}`);
+    return;
+  }
   const commands = Array.isArray(doc.commands) ? doc.commands : [];
   if (commands.length === 0) return;
 

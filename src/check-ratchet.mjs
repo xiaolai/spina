@@ -60,26 +60,81 @@ function storeBaseName(filePath) {
   return extMatch[1];
 }
 
-function loadRatchet(repoRoot, ratchetFile) {
-  if (!ratchetFile) return { data: null, prev: null, errors: [] };
-  const abs = path.join(repoRoot, ratchetFile);
-  if (!fs.existsSync(abs)) {
-    return { data: null, prev: null, errors: [`Configured ratchet_file not found: ${ratchetFile}`] };
+function readGitRatchetBaseline(repoRoot, ratchetFile) {
+  const relPosix = ratchetFile.split(path.sep).join('/');
+  const explicitRef = process.env.SPINA_RATCHET_BASE_REF?.trim();
+  const candidates = explicitRef ? [explicitRef] : [];
+  try {
+    // Detect uncommitted edits vs HEAD first, otherwise compare against HEAD~1 when HEAD touches the file.
+    const statusOut = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', relPosix], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!explicitRef) {
+      if (statusOut.length > 0) {
+        candidates.push('HEAD');
+      } else {
+        candidates.push('HEAD~1', 'HEAD');
+      }
+    }
+  } catch {
+    return { inGit: false, text: null };
   }
-  const data = JSON.parse(fs.readFileSync(abs, 'utf8'));
-  let prev = null;
-  const prevPath = path.join(repoRoot, `${ratchetFile}.prev`);
-  if (fs.existsSync(prevPath)) {
-    prev = JSON.parse(fs.readFileSync(prevPath, 'utf8'));
-  } else {
+  for (const ref of candidates) {
     try {
-      const gitPrev = execFileSync('git', ['-C', repoRoot, 'show', `HEAD:${ratchetFile}`], {
+      const text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${relPosix}`], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
       });
-      prev = JSON.parse(gitPrev);
+      return { inGit: true, text, ref };
     } catch {
-      prev = null;
+      // Try next candidate ref.
+    }
+  }
+  return { inGit: true, text: null, ref: null };
+}
+
+function loadRatchet(repoRoot, ratchetFile) {
+  if (!ratchetFile) return { data: null, prev: null, errors: [] };
+  const abs = path.join(repoRoot, ratchetFile);
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { data: null, prev: null, errors: [`Configured ratchet_file not found: ${ratchetFile}`] };
+    }
+    return { data: null, prev: null, errors: [`INV_ONE_OWNER_RATCHET: invalid JSON in ${ratchetFile}: ${err.message}`] };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { data: null, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${ratchetFile} must be a JSON object`] };
+  }
+
+  let prev = null;
+  const prevPath = path.join(repoRoot, `${ratchetFile}.prev`);
+  if (fs.existsSync(prevPath)) {
+    try {
+      prev = JSON.parse(fs.readFileSync(prevPath, 'utf8'));
+    } catch (err) {
+      return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: invalid JSON in ${ratchetFile}.prev: ${err.message}`] };
+    }
+    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) {
+      return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${ratchetFile}.prev must be a JSON object`] };
+    }
+  } else {
+    const gitBase = readGitRatchetBaseline(repoRoot, ratchetFile);
+    if (gitBase.text !== null) {
+      try {
+        prev = JSON.parse(gitBase.text);
+      } catch (err) {
+        return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: invalid baseline JSON in git ${gitBase.ref}:${ratchetFile}: ${err.message}`] };
+      }
+    } else if (gitBase.inGit && process.env.SPINA_RATCHET_BASE_REF?.trim()) {
+      return {
+        data,
+        prev: null,
+        errors: [`INV_ONE_OWNER_RATCHET: ratchet baseline ${process.env.SPINA_RATCHET_BASE_REF}:${ratchetFile} not found`],
+      };
     }
   }
   return { data, prev, errors: [] };
@@ -110,18 +165,23 @@ function parseGoModuleName(repoRoot) {
   return null;
 }
 
+function stripGoComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
 function extractGoImports(goSource) {
+  const cleaned = stripGoComments(goSource);
   const imports = [];
   const blockRe = /import\s*\(([\s\S]*?)\)/g;
   let m;
-  while ((m = blockRe.exec(goSource)) !== null) {
+  while ((m = blockRe.exec(cleaned)) !== null) {
     for (const line of m[1].split('\n')) {
       const sm = line.match(/"([^"]+)"/);
       if (sm) imports.push(sm[1]);
     }
   }
   const singleRe = /^import\s+(?:[a-zA-Z0-9_.]+\s+)?"([^"]+)"/gm;
-  while ((m = singleRe.exec(goSource)) !== null) {
+  while ((m = singleRe.exec(cleaned)) !== null) {
     imports.push(m[1]);
   }
   return [...new Set(imports)];
@@ -244,7 +304,8 @@ export function checkOneOwnerRatchet(repoRoot, config) {
       } else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) {
         errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds ratchet cap ${storeFileCaps[rel]})`);
       }
-      const groupKey = `${path.dirname(rel).split('/')[0] || 'root'}:${baseStore}`;
+      const dirKey = path.posix.dirname(rel);
+      const groupKey = `${dirKey === '.' ? 'root' : dirKey}:${baseStore}`;
       const grp = storeGroups.get(groupKey) ?? { total: 0, files: [] };
       grp.total += loc;
       grp.files.push(rel);

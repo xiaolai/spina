@@ -214,11 +214,65 @@ test('NEGATIVE CONTROL 3 — INV_ONE_OWNER_RATCHET fails on multi-owner, >500 fi
     assert.equal(rAgg.status, 1);
     assert.match(rAgg.stdout, /aggregate LOC/i);
 
-    // 3c: Go ArchDAG cycle
+    // 3c: single native store file > 500 LOC & Go file > 1,000 LOC
     fs.rmSync(path.join(appDir, 'apple/Sources'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(appDir, 'apple/Sources'), { recursive: true });
+    fs.writeFileSync(
+      path.join(appDir, 'apple/Sources/SoloStore.swift'),
+      Array.from({ length: 501 }, (_, i) => `let s${i} = ${i}`).join('\n') + '\n',
+    );
+    fs.writeFileSync(
+      path.join(appDir, 'daemon/internal/service/ping/huge.go'),
+      'package ping\n' + Array.from({ length: 1001 }, (_, i) => `var G${i} = ${i}`).join('\n') + '\n',
+    );
+    const rCeil = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
+    assert.equal(rCeil.status, 1);
+    const ceilErrs = JSON.parse(rCeil.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n');
+    assert.match(ceilErrs, /SoloStore\.swift.*501 LOC/);
+    assert.match(ceilErrs, /huge\.go.*1002 LOC/);
+
+    // 3d: ratchet cap regression, new exemption, and malformed JSON (structured error, no crash)
+    fs.rmSync(path.join(appDir, 'apple/Sources/SoloStore.swift'));
+    fs.rmSync(path.join(appDir, 'daemon/internal/service/ping/huge.go'));
+    const tomlPath = path.join(appDir, 'spina.toml');
+    const origToml = fs.readFileSync(tomlPath, 'utf8');
+    fs.writeFileSync(tomlPath, origToml.replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), '{bad json');
+    const rBadJson = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
+    assert.equal(rBadJson.status, 1);
+    assert.match(JSON.parse(rBadJson.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /invalid JSON/i);
+
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json.prev'), JSON.stringify({ store_files: { 'a.swift': 600 }, store_aggregates: {}, go_files: {} }));
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 601, 'b.swift': 550 }, store_aggregates: {}, go_files: {} }));
+    const rReg = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
+    assert.equal(rReg.status, 1);
+    const regErrs = JSON.parse(rReg.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n');
+    assert.match(regErrs, /ratchet regression.*600 -> 601/i);
+    assert.match(regErrs, /new legacy exemption.*b\.swift/i);
+
+    // 3d-git: committed ratchet raise caught via HEAD~1 baseline (no .prev file)
+    fs.rmSync(path.join(appDir, 'spina.ratchet.json.prev'));
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 600 }, store_aggregates: {}, go_files: {} }));
+    execFileSync('git', ['init', '-q'], { cwd: appDir });
+    execFileSync('git', ['config', 'user.email', 'test@spina.local'], { cwd: appDir });
+    execFileSync('git', ['config', 'user.name', 'Spina Test'], { cwd: appDir });
+    execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir });
+    execFileSync('git', ['commit', '-q', '-m', 'base ratchet'], { cwd: appDir });
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 650 }, store_aggregates: {}, go_files: {} }));
+    execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir });
+    execFileSync('git', ['commit', '-q', '-m', 'raise ratchet'], { cwd: appDir });
+    const rGitReg = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
+    assert.equal(rGitReg.status, 1);
+    assert.match(JSON.parse(rGitReg.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /600 -> 650/i);
+    fs.rmSync(path.join(appDir, '.git'), { recursive: true, force: true });
+
+    fs.rmSync(path.join(appDir, 'spina.ratchet.json'));
+    fs.writeFileSync(tomlPath, origToml);
+
+    // 3e: Go ArchDAG cycle (including comment containing ')' inside import block)
     fs.writeFileSync(
       path.join(appDir, 'daemon/internal/service/ping/ping.go'),
-      'package ping\n\nimport "example.com/nc3/daemon/internal/gateway"\n\nconst Command = "spina.ping"\nfunc X() string { return gateway.PingCommand() }\n',
+      'package ping\n\nimport (\n  // (legacy note)\n  "example.com/nc3/daemon/internal/gateway"\n)\n\nconst Command = "spina.ping"\nfunc X() string { return gateway.PingCommand() }\n',
     );
     const rDag = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
     assert.equal(rDag.status, 1);

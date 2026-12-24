@@ -50,7 +50,13 @@ function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
   }
   const lockPath = path.join(repoRoot, 'spina.lock');
   if (!fs.existsSync(lockPath)) return;
-  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  let lock;
+  try {
+    lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  } catch (err) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: invalid JSON in spina.lock: ${err.message}`);
+    return;
+  }
   const prebuilt = lock.prebuilt_artifacts ?? {};
   const rootResolved = path.resolve(repoRoot);
   for (const [rel, expectedSha] of Object.entries(prebuilt)) {
@@ -98,7 +104,13 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
 function checkBrandGuard(repoRoot, allFiles, errors) {
   const brandPath = path.join(repoRoot, 'contracts', 'brand.json');
   if (!fs.existsSync(brandPath)) return;
-  const brand = JSON.parse(fs.readFileSync(brandPath, 'utf8'));
+  let brand;
+  try {
+    brand = JSON.parse(fs.readFileSync(brandPath, 'utf8'));
+  } catch (err) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): invalid JSON in contracts/brand.json: ${err.message}`);
+    return;
+  }
   const forbidden = Array.isArray(brand.forbidden_terms) ? brand.forbidden_terms : [];
   if (forbidden.length === 0) return;
 
