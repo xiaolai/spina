@@ -202,17 +202,15 @@ test('NEGATIVE CONTROL 3 — INV_ONE_OWNER_RATCHET fails on multi-owner, >500 fi
     fs.writeFileSync(schemaPath, JSON.stringify({ schema_version: 1, settings: { foo: { owner: 'core', type: 'bool', default: true } } }, null, 2) + '\n');
     assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
 
-    // 3b: aggregate native store > 1,200 LOC across 3 files each <= 450 LOC
-    fs.mkdirSync(path.join(appDir, 'apple/Sources'), { recursive: true });
-    for (const part of ['Core', 'Net', 'UI']) {
-      fs.writeFileSync(
-        path.join(appDir, `apple/Sources/BigStore+${part}.swift`),
-        Array.from({ length: 420 }, (_, i) => `let v${i} = ${i}`).join('\n') + '\n',
-      );
-    }
+    // 3b: aggregate native store > 1,200 LOC across subfolders (apple:BigStore ceiling cannot be evaded)
+    fs.mkdirSync(path.join(appDir, 'apple/Sources/Net'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'apple/Sources/UI'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'apple/Sources/BigStore+Core.swift'), Array.from({ length: 420 }, (_, i) => `let v${i} = ${i}`).join('\n') + '\n');
+    fs.writeFileSync(path.join(appDir, 'apple/Sources/Net/BigStore+Net.swift'), Array.from({ length: 420 }, (_, i) => `let n${i} = ${i}`).join('\n') + '\n');
+    fs.writeFileSync(path.join(appDir, 'apple/Sources/UI/BigStore+UI.swift'), Array.from({ length: 420 }, (_, i) => `let u${i} = ${i}`).join('\n') + '\n');
     const rAgg = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
     assert.equal(rAgg.status, 1);
-    assert.match(rAgg.stdout, /aggregate LOC/i);
+    assert.match(rAgg.stdout, /apple:BigStore.*aggregate LOC/i);
 
     // 3c: single native store file > 500 LOC & Go file > 1,000 LOC
     fs.rmSync(path.join(appDir, 'apple/Sources'), { recursive: true, force: true });
@@ -250,29 +248,47 @@ test('NEGATIVE CONTROL 3 — INV_ONE_OWNER_RATCHET fails on multi-owner, >500 fi
     assert.match(regErrs, /ratchet regression.*600 -> 601/i);
     assert.match(regErrs, /new legacy exemption.*b\.swift/i);
 
-    // 3d-git: committed ratchet raise caught via HEAD~1 baseline (no .prev file)
+    // 3d-git: committed ratchet raise caught via SPINA_RATCHET_BASE_REF and HEAD~1 (plus committed .prev rejected)
     fs.rmSync(path.join(appDir, 'spina.ratchet.json.prev'));
     fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 600 }, store_aggregates: {}, go_files: {} }));
     execFileSync('git', ['init', '-q'], { cwd: appDir });
     execFileSync('git', ['config', 'user.email', 'test@spina.local'], { cwd: appDir });
     execFileSync('git', ['config', 'user.name', 'Spina Test'], { cwd: appDir });
     execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir });
-    execFileSync('git', ['commit', '-q', '-m', 'base ratchet'], { cwd: appDir });
+    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'base ratchet'], { cwd: appDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: appDir, encoding: 'utf8' }).trim();
     fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'a.swift': 650 }, store_aggregates: {}, go_files: {} }));
     execFileSync('git', ['add', 'spina.ratchet.json'], { cwd: appDir });
-    execFileSync('git', ['commit', '-q', '-m', 'raise ratchet'], { cwd: appDir });
+    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'raise ratchet'], { cwd: appDir });
     const rGitReg = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
     assert.equal(rGitReg.status, 1);
     assert.match(JSON.parse(rGitReg.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /600 -> 650/i);
+    const rBaseRef = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web', SPINA_RATCHET_BASE_REF: baseSha } });
+    assert.equal(rBaseRef.status, 1);
+    assert.match(JSON.parse(rBaseRef.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /600 -> 650/i);
+    const rBadRef = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web', SPINA_RATCHET_BASE_REF: 'nonexistent-ref' } });
+    assert.equal(rBadRef.status, 1);
+    assert.match(JSON.parse(rBadRef.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /not found/i);
     fs.rmSync(path.join(appDir, '.git'), { recursive: true, force: true });
+
+    // 3d-cap: real store file within cap passes, above cap fails with "exceeds ratchet cap"
+    fs.writeFileSync(path.join(appDir, 'apple/Sources/SoloStore.swift'), Array.from({ length: 520 }, (_, i) => `let s${i} = ${i}`).join('\n') + '\n');
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'apple/Sources/SoloStore.swift': 520 }, store_aggregates: {}, go_files: {} }));
+    const rCapOk = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
+    assert.equal(rCapOk.status, 0, rCapOk.stdout);
+    fs.writeFileSync(path.join(appDir, 'apple/Sources/SoloStore.swift'), Array.from({ length: 521 }, (_, i) => `let s${i} = ${i}`).join('\n') + '\n');
+    const rCapOver = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
+    assert.equal(rCapOver.status, 1);
+    assert.match(JSON.parse(rCapOver.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /exceeds ratchet cap 520/i);
+    fs.rmSync(path.join(appDir, 'apple/Sources/SoloStore.swift'));
 
     fs.rmSync(path.join(appDir, 'spina.ratchet.json'));
     fs.writeFileSync(tomlPath, origToml);
 
-    // 3e: Go ArchDAG cycle (including comment containing ')' inside import block)
+    // 3e: Go ArchDAG cycle (including '// glob pkg/*' and ')' inside comments)
     fs.writeFileSync(
       path.join(appDir, 'daemon/internal/service/ping/ping.go'),
-      'package ping\n\nimport (\n  // (legacy note)\n  "example.com/nc3/daemon/internal/gateway"\n)\n\nconst Command = "spina.ping"\nfunc X() string { return gateway.PingCommand() }\n',
+      'package ping\n// glob pkg/*\nimport (\n  // (legacy note)\n  "example.com/nc3/daemon/internal/gateway"\n)\n/* end */\nconst Command = "spina.ping"\nfunc X() string { return gateway.PingCommand() }\n',
     );
     const rDag = runCli(['check', '--json', '--dir', appDir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' } });
     assert.equal(rDag.status, 1);

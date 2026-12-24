@@ -57,6 +57,10 @@ function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
     errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: invalid JSON in spina.lock: ${err.message}`);
     return;
   }
+  if (!lock || typeof lock !== 'object' || Array.isArray(lock)) {
+    errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: spina.lock must be a JSON object');
+    return;
+  }
   const prebuilt = lock.prebuilt_artifacts ?? {};
   const rootResolved = path.resolve(repoRoot);
   for (const [rel, expectedSha] of Object.entries(prebuilt)) {
@@ -109,6 +113,10 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
     brand = JSON.parse(fs.readFileSync(brandPath, 'utf8'));
   } catch (err) {
     errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): invalid JSON in contracts/brand.json: ${err.message}`);
+    return;
+  }
+  if (!brand || typeof brand !== 'object' || Array.isArray(brand)) {
+    errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): contracts/brand.json must be a JSON object');
     return;
   }
   const forbidden = Array.isArray(brand.forbidden_terms) ? brand.forbidden_terms : [];

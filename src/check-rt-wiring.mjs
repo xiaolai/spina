@@ -126,6 +126,10 @@ function checkWiringReachability(repoRoot, allFiles, errors) {
     errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): invalid JSON in contracts/surfaces.json: ${err.message}`);
     return;
   }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    errors.push('INV_RT_AND_WIRING_ISOLATION (wiring): contracts/surfaces.json must be a JSON object');
+    return;
+  }
   const commands = Array.isArray(doc.commands) ? doc.commands : [];
   if (commands.length === 0) return;
 

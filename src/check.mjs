@@ -36,7 +36,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
 
   const config = cfgResult.config;
   const cleanGen = checkCleanGen(repoRoot, config);
-  const oneOwner = checkOneOwnerRatchet(repoRoot, config);
+  const oneOwner = checkOneOwnerRatchet(repoRoot, config, { mode });
   const rtWiring = checkRtAndWiringIsolation(repoRoot, config);
   const boundary = checkPlatformBoundary(repoRoot, config, { mode });
 
