@@ -324,3 +324,55 @@ test('Token Tier-2 OS chrome rejection, i18n .ftl rejection, and mutually exclus
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Audit P1/P2 regressions — [guards] type checks, __proto__ defense, duplicate sections, prebuilt traversal', () => {
+  const root = mkTmp();
+  const appDir = path.join(root, 'sec');
+  try {
+    assert.equal(runCli(['init', 'sec', '--dir', appDir]).status, 0);
+    const tomlPath = path.join(appDir, 'spina.toml');
+    const baseToml = fs.readFileSync(tomlPath, 'utf8');
+
+    // Non-string ratchet_file & leak_patterns_ref rejected cleanly (no crash, no silent disable)
+    fs.writeFileSync(tomlPath, baseToml + 'ratchet_file = true\n');
+    const rBadRatchet = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rBadRatchet.status, 1);
+    assert.match(rBadRatchet.stdout, /ratchet_file must be a non-empty string/i);
+
+    fs.writeFileSync(tomlPath, baseToml.replace(/leak_patterns_ref = .*/, 'leak_patterns_ref = 5'));
+    const rBadLeak = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rBadLeak.status, 1);
+    assert.match(rBadLeak.stdout, /leak_patterns_ref must be a non-empty string/i);
+
+    // __proto__ section & key rejected
+    fs.writeFileSync(tomlPath, baseToml + '\n[__proto__]\nbogus = 1\n');
+    const rProtoSec = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rProtoSec.status, 1);
+    assert.match(rProtoSec.stdout, /Invalid TOML section header/i);
+
+    fs.writeFileSync(tomlPath, baseToml + '\n__proto__ = "x"\n');
+    const rProtoKey = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rProtoKey.status, 1);
+    assert.match(rProtoKey.stdout, /Invalid TOML key/i);
+
+    // Duplicate [core] section rejected
+    fs.writeFileSync(tomlPath, baseToml + '\n[core]\ntimeline_diff = "none"\n');
+    const rDupSec = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rDupSec.status, 1);
+    assert.match(rDupSec.stdout, /Duplicate or colliding TOML section header/i);
+
+    // Prebuilt path traversal blocked
+    fs.writeFileSync(tomlPath, baseToml);
+    const lockPath = path.join(appDir, 'spina.lock');
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    lock.prebuilt_artifacts = { '../../escape.zip': '0'.repeat(64) };
+    fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+    const rTrav = runCli(['check', '--json', '--dir', appDir], {
+      env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' },
+    });
+    assert.equal(rTrav.status, 1);
+    assert.match(rTrav.stdout, /escapes repo root/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

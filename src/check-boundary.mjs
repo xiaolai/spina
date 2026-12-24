@@ -52,8 +52,13 @@ function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
   if (!fs.existsSync(lockPath)) return;
   const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
   const prebuilt = lock.prebuilt_artifacts ?? {};
+  const rootResolved = path.resolve(repoRoot);
   for (const [rel, expectedSha] of Object.entries(prebuilt)) {
-    const abs = path.join(repoRoot, rel);
+    const abs = path.resolve(rootResolved, rel);
+    if (!abs.startsWith(rootResolved + path.sep)) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: prebuilt artifact path escapes repo root: ${rel}`);
+      continue;
+    }
     if (!fs.existsSync(abs)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: pinned prebuilt artifact missing: ${rel}`);
       continue;

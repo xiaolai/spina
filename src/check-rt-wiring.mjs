@@ -16,6 +16,7 @@ const REQUIRED_RT_LINTS = [
   'clippy::unwrap_used',
   'clippy::expect_used',
   'clippy::indexing_slicing',
+  'clippy::integer_division',
 ];
 
 const DOM_FORBIDDEN_RE = /\b(?:document|window|navigator|localStorage|sessionStorage|HTMLElement)\s*(?:\.|\b)/;

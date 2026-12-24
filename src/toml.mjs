@@ -84,8 +84,10 @@ function parseValue(raw, lineNo) {
   throw new Error(`Invalid TOML value on line ${lineNo}: ${val}`);
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parseToml(text) {
-  const root = {};
+  const root = Object.create(null);
   let section = null;
   const lines = text.split(/\r?\n/);
 
@@ -96,15 +98,13 @@ export function parseToml(text) {
 
     if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
       const name = cleaned.slice(1, -1).trim();
-      if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(name) || FORBIDDEN_KEYS.has(name)) {
         throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
       }
-      if (Object.hasOwn(root, name) && (typeof root[name] !== 'object' || Array.isArray(root[name]))) {
-        throw new Error(`Section [${name}] collides with scalar key on line ${lineNo}`);
+      if (Object.hasOwn(root, name)) {
+        throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
       }
-      if (!Object.hasOwn(root, name)) {
-        root[name] = {};
-      }
+      root[name] = Object.create(null);
       section = name;
       continue;
     }
@@ -115,7 +115,7 @@ export function parseToml(text) {
     }
     const key = cleaned.slice(0, eqIdx).trim();
     const rawVal = cleaned.slice(eqIdx + 1).trim();
-    if (!/^[a-zA-Z0-9_-]+$/.test(key)) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(key) || FORBIDDEN_KEYS.has(key)) {
       throw new Error(`Invalid TOML key on line ${lineNo}: ${key}`);
     }
     if (rawVal === '') {

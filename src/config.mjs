@@ -176,6 +176,12 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   if (core.timeline_diff !== undefined && !ALLOWED_TIMELINE_DIFFS.includes(core.timeline_diff)) {
     errors.push(`Invalid core.timeline_diff: ${JSON.stringify(core.timeline_diff)}`);
   }
+  if (Object.hasOwn(guards, 'ratchet_file') && (typeof guards.ratchet_file !== 'string' || guards.ratchet_file.trim() === '')) {
+    errors.push('guards.ratchet_file must be a non-empty string');
+  }
+  if (Object.hasOwn(guards, 'leak_patterns_ref') && (typeof guards.leak_patterns_ref !== 'string' || guards.leak_patterns_ref.trim() === '')) {
+    errors.push('guards.leak_patterns_ref must be a non-empty string');
+  }
 
   const shapeCode = validateConfigModel({
     kind: 'shape',
@@ -255,20 +261,29 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       schema: contracts.schema ?? 'json-lossless',
     },
     guards: {
-      ratchet_file: typeof guards.ratchet_file === 'string' ? guards.ratchet_file : null,
-      leak_patterns_ref: guards.leak_patterns_ref ?? DEFAULT_LEAK_PATTERNS_REF,
+      ratchet_file: typeof guards.ratchet_file === 'string' && guards.ratchet_file.trim() !== '' ? guards.ratchet_file : null,
+      leak_patterns_ref: typeof guards.leak_patterns_ref === 'string' && guards.leak_patterns_ref.trim() !== ''
+        ? guards.leak_patterns_ref
+        : DEFAULT_LEAK_PATTERNS_REF,
     },
   };
 
-  return { ok: errors.length === 0, errors, errorCode: archCode || shapeCode, config: expanded };
+  const rawCode = archCode || shapeCode;
+  const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_BAD_ENUM : rawCode;
+  return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
 
 export function loadSpinaConfig(repoRoot, options = {}) {
   const tomlPath = path.join(repoRoot, 'spina.toml');
-  if (!fs.existsSync(tomlPath)) {
-    return { ok: false, errors: [`Missing spina.toml at ${tomlPath}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+  let rawText;
+  try {
+    rawText = fs.readFileSync(tomlPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, errors: [`Missing spina.toml at ${tomlPath}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+    }
+    return { ok: false, errors: [`Failed to read spina.toml: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
   }
-  const rawText = fs.readFileSync(tomlPath, 'utf8');
   let parsed;
   try {
     parsed = parseToml(rawText);
