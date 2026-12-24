@@ -1,0 +1,58 @@
+version: 1
+always_required:
+  - spina_unit_and_negative_controls
+  - spina_rattle_differential
+  - spina_rattle_oracle
+verifiers:
+  spina_unit_and_negative_controls:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "node --test test/*.test.mjs"
+    timeout_sec: 120
+    nightly: true
+    spec_version: "1"
+  spina_rattle_differential:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "python3 verification/targets/spina_invariants/verify.py --no-mutate"
+    timeout_sec: 120
+    nightly: true
+    spec_version: "1"
+  spina_rattle_mutants:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "python3 verification/targets/spina_invariants/verify.py --mutants-only"
+    timeout_sec: 120
+    nightly: true
+    spec_version: "1"
+  spina_rattle_oracle:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "python3 verification/targets/spina_invariants/oracle.py --impl"
+    timeout_sec: 60
+    nightly: true
+    spec_version: "1"
+rules:
+  - name: spina-core-invariants
+    match:
+      - "src/config.mjs"
+      - "src/cell-matrix.mjs"
+      - "src/check-ratchet.mjs"
+      - "verification/**"
+    verifiers:
+      - spina_unit_and_negative_controls
+      - spina_rattle_differential
+      - spina_rattle_mutants
+      - spina_rattle_oracle
+  - name: spina-cli-and-generators
+    match:
+      - "bin/**"
+      - "src/**"
+      - "test/**"
+      - "package.json"
+    verifiers:
+      - spina_unit_and_negative_controls

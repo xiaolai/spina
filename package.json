@@ -1,0 +1,16 @@
+{
+  "name": "spina",
+  "version": "0.1.0",
+  "description": "Day-1 multi-platform pure-native Contract, Codegen & Guard Kit (zero runtime dependency in shipped apps).",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "spina": "./bin/spina.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -1,0 +1,1987 @@
+{
+  "target": "spina_invariants",
+  "vectors": [
+    {
+      "id": "si-0001",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0002",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0003",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0004",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0005",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 6
+    },
+    {
+      "id": "si-0006",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 7
+    },
+    {
+      "id": "si-0007",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 7
+    },
+    {
+      "id": "si-0008",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 7
+    },
+    {
+      "id": "si-0009",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 9
+    },
+    {
+      "id": "si-0010",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        0,
+        1,
+        1,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 9
+    },
+    {
+      "id": "si-0011",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0012",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 5
+    },
+    {
+      "id": "si-0013",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "si-0014",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "si-0015",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0016",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0017",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0018",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 8
+    },
+    {
+      "id": "si-0019",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 9
+    },
+    {
+      "id": "si-0020",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 9
+    },
+    {
+      "id": "si-0021",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0022",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0023",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0024",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0025",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0026",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0027",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0028",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0029",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0030",
+      "tag": 1,
+      "action": "config_validate_archetype",
+      "inputs": [
+        2,
+        1,
+        1,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0031",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0032",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0033",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0034",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0035",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0036",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0037",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0038",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0039",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0040",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 10
+    },
+    {
+      "id": "si-0041",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "expected": 10
+    },
+    {
+      "id": "si-0042",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      "expected": 10
+    },
+    {
+      "id": "si-0043",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "expected": 10
+    },
+    {
+      "id": "si-0044",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "expected": 10
+    },
+    {
+      "id": "si-0045",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0046",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0047",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0048",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0049",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0050",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0051",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0052",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0053",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0054",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0055",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0056",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0057",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0058",
+      "tag": 2,
+      "action": "config_validate_shape",
+      "inputs": [
+        1,
+        4,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0059",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0060",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        0,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0061",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0062",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        0,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0063",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0064",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0065",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0066",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0067",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0068",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0069",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        1,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0070",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        0,
+        1,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0071",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        1,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0072",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        1,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0073",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        1,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0074",
+      "tag": 3,
+      "action": "config_expand_default_bridge",
+      "inputs": [
+        1,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0075",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0076",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0077",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0078",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        0,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0079",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0080",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0081",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0082",
+      "tag": 4,
+      "action": "config_expand_default_macos_tcc",
+      "inputs": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0083",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0084",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0085",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0086",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0087",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0088",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0089",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        1,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0090",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        0,
+        1,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0091",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0092",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0093",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0094",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        0,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0095",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0096",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0097",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0098",
+      "tag": 5,
+      "action": "cell_resolve",
+      "inputs": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0099",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0100",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0101",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0102",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0103",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        0,
+        2,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0104",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        0,
+        2,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0105",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0106",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0107",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        1,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0108",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        1,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0109",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        1,
+        2,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0110",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        0,
+        1,
+        2,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0111",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0112",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0113",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0114",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        0,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0115",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        0,
+        2,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0116",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        0,
+        2,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0117",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0118",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0119",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0120",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0121",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        1,
+        2,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0122",
+      "tag": 6,
+      "action": "matrix_gate_verdict",
+      "inputs": [
+        1,
+        1,
+        2,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0123",
+      "tag": 7,
+      "action": "owner_valid",
+      "inputs": [
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0124",
+      "tag": 7,
+      "action": "owner_valid",
+      "inputs": [
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0125",
+      "tag": 7,
+      "action": "owner_valid",
+      "inputs": [
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0126",
+      "tag": 7,
+      "action": "owner_valid",
+      "inputs": [
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0127",
+      "tag": 7,
+      "action": "owner_valid",
+      "inputs": [
+        2,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0128",
+      "tag": 7,
+      "action": "owner_valid",
+      "inputs": [
+        2,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0129",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0130",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        500,
+        1200,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0131",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        501,
+        1200,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0132",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        500,
+        1201,
+        0,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "si-0133",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        501,
+        1201,
+        0,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0134",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        900,
+        3200,
+        1,
+        900,
+        3200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0135",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        901,
+        3200,
+        1,
+        900,
+        3200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0136",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        900,
+        3201,
+        1,
+        900,
+        3200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0137",
+      "tag": 8,
+      "action": "store_budget_check",
+      "inputs": [
+        400,
+        800,
+        1,
+        500,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0138",
+      "tag": 9,
+      "action": "go_daemon_file_check",
+      "inputs": [
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0139",
+      "tag": 9,
+      "action": "go_daemon_file_check",
+      "inputs": [
+        1000,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0140",
+      "tag": 9,
+      "action": "go_daemon_file_check",
+      "inputs": [
+        1001,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0141",
+      "tag": 9,
+      "action": "go_daemon_file_check",
+      "inputs": [
+        1200,
+        1,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0142",
+      "tag": 9,
+      "action": "go_daemon_file_check",
+      "inputs": [
+        1201,
+        1,
+        1200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0143",
+      "tag": 10,
+      "action": "ratchet_monotonic_ok",
+      "inputs": [
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0144",
+      "tag": 10,
+      "action": "ratchet_monotonic_ok",
+      "inputs": [
+        100,
+        99
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0145",
+      "tag": 10,
+      "action": "ratchet_monotonic_ok",
+      "inputs": [
+        100,
+        100
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0146",
+      "tag": 10,
+      "action": "ratchet_monotonic_ok",
+      "inputs": [
+        100,
+        101
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0147",
+      "tag": 10,
+      "action": "ratchet_monotonic_ok",
+      "inputs": [
+        1200,
+        500
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0148",
+      "tag": 10,
+      "action": "ratchet_monotonic_ok",
+      "inputs": [
+        500,
+        1200
+      ],
+      "expected": 0
+    }
+  ]
+}

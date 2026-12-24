@@ -1,0 +1,101 @@
+{
+  "target": "spina_invariants",
+  "crate": "spina_invariants",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 10,
+  "ensures_clauses": 59,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_scenarios_total": 57,
+  "oracle_scenarios_passed": 57,
+  "binary_sha256": "83edd91cdd53e27d3b628c239d3f03482e34c1cfaf1ca3ed7fea002e918a4359",
+  "vectors_sha256": "9007956d356eae9f45b3ebefcadc7700e1477a45cfcea20b52aa47494247c61f",
+  "vector_count": 148,
+  "inputs": {
+    "BUILD.bazel": "c6abcb332d4bd58bfaa377016e12c76e8ade7af19e373873c1686e84a37031e0",
+    "src/main.rt": "9a2d9462b5e61f7b5a3e218e874b2f4760d79b85aafa1ac223a0bbffd94627a2",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_daemon_audio_rt",
+      "invariant": "SPINA_SCHEMA_ORTHOGONAL",
+      "fn": "config_validate_archetype",
+      "old": "if (0 < has_audio_rt) | (0 < audio_rt) {\n            4",
+      "new": "if 9 < has_audio_rt {\n            4",
+      "title": "Daemon silently permits audio_rt=true",
+      "caught_by_antt": true,
+      "diagnostic": "error: `config_validate_archetype` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_daemon_bridge",
+      "invariant": "SPINA_SCHEMA_ORTHOGONAL",
+      "fn": "config_validate_archetype",
+      "old": "} else if 0 < has_bridge {\n            5",
+      "new": "} else if 9 < has_bridge {\n            5",
+      "title": "Daemon silently permits bridge key",
+      "caught_by_antt": true,
+      "diagnostic": "error: `config_validate_archetype` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_inproc_transport",
+      "invariant": "SPINA_SCHEMA_ORTHOGONAL",
+      "fn": "config_validate_archetype",
+      "old": "if 0 < has_transport {\n            6",
+      "new": "if 9 < has_transport {\n            6",
+      "title": "Inproc silently permits transport key",
+      "caught_by_antt": true,
+      "diagnostic": "error: `config_validate_archetype` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_macos_tcc_boundary",
+      "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP",
+      "fn": "config_validate_archetype",
+      "old": "} else if macos_tcc_linked_non_macos == 1 {\n        9",
+      "new": "} else if macos_tcc_linked_non_macos == 9 {\n        9",
+      "title": "macOS unified TCC allowed to link into non-macOS target",
+      "caught_by_antt": true,
+      "diagnostic": "error: `config_validate_archetype` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_unknown_key_rejected",
+      "invariant": "SPINA_SCHEMA_ORTHOGONAL",
+      "fn": "config_validate_shape",
+      "old": "if 0 < unknown_key_count {\n        1",
+      "new": "if 99 < unknown_key_count {\n        1",
+      "title": "Unknown keys in spina.toml silently ignored",
+      "caught_by_antt": true,
+      "diagnostic": "error: `config_validate_shape` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_no_silent_skip_cell",
+      "invariant": "INV_NO_SILENT_SKIP",
+      "fn": "cell_resolve",
+      "old": "} else if toolchain_available == 0 {\n        3",
+      "new": "} else if toolchain_available == 0 {\n        0",
+      "title": "Missing toolchain reported as PASS instead of UNPROVISIONED",
+      "caught_by_antt": true,
+      "diagnostic": "error: `cell_resolve` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_no_silent_skip_release",
+      "invariant": "INV_NO_SILENT_SKIP",
+      "fn": "matrix_gate_verdict",
+      "old": "if mode == 1 { 1 } else { 2 }",
+      "new": "if mode == 1 { 0 } else { 2 }",
+      "title": "Release gate passes with UNPROVISIONED cells",
+      "caught_by_antt": true,
+      "diagnostic": "error: `matrix_gate_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_store_ceiling_and_ratchet",
+      "invariant": "INV_ONE_OWNER_RATCHET",
+      "fn": "store_budget_check",
+      "old": "} else if 500 < file_loc {\n        1",
+      "new": "} else if 5000 < file_loc {\n        1",
+      "title": "New native shell store exceeds 500 LOC ceiling silently",
+      "caught_by_antt": true,
+      "diagnostic": "error: `store_budget_check` has goals that its tactic doesn't prove"
+    }
+  ]
+}

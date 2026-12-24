@@ -1,0 +1,279 @@
+/**
+ * `spina.toml` Orthogonal Schema & Cross-Archetype Validator (Decision #398).
+ * Mirrors the formally verified functions in `verification/targets/spina_invariants/`.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ALL_PLATFORMS,
+  ALLOWED_ARCHETYPES,
+  ALLOWED_BRIDGES,
+  ALLOWED_I18N,
+  ALLOWED_SCHEMAS,
+  ALLOWED_TIMELINE_DIFFS,
+  ALLOWED_TOKENS,
+  ALLOWED_TRANSPORTS,
+  DEFAULT_LEAK_PATTERNS_REF,
+  DEFAULT_PLATFORMS,
+  ERROR_CODES,
+  SPINA_SCHEMA_VERSION,
+} from './constants.mjs';
+import { parseToml } from './toml.mjs';
+
+const TOP_LEVEL_KEYS = new Set([
+  'schema_version',
+  'app_name',
+  'archetype',
+  'platforms',
+  'core',
+  'contracts',
+  'guards',
+]);
+
+const CORE_KEYS = new Set([
+  'bridge',
+  'audio_rt',
+  'transport',
+  'macos_unified_tcc',
+  'timeline_diff',
+]);
+
+const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema']);
+const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
+
+/**
+ * Pure model functions replayed 1:1 against frozen Rattle/AnTT vectors.
+ */
+export function validateConfigModel(params) {
+  if (params.kind === 'archetype') {
+    const {
+      archetype,
+      hasBridge,
+      hasAudioRt,
+      audioRt,
+      hasTransport,
+      hasMacosTcc,
+      macosTcc,
+      hasMacosPlatform,
+      macosTccLinkedNonMacos,
+    } = params;
+    if (archetype > 1) return ERROR_CODES.ERR_BAD_ARCHETYPE;
+    if (macosTccLinkedNonMacos === 1) return ERROR_CODES.ERR_MACOS_TCC_NON_MACOS_LINK;
+    if (archetype === 1) {
+      if (hasAudioRt > 0 || audioRt > 0) return ERROR_CODES.ERR_DAEMON_FORBIDS_AUDIO_RT;
+      if (hasBridge > 0) return ERROR_CODES.ERR_DAEMON_FORBIDS_BRIDGE;
+      if (macosTcc === 1 && hasMacosPlatform === 0) return ERROR_CODES.ERR_MACOS_TCC_REQUIRES_MACOS;
+      return ERROR_CODES.OK;
+    }
+    if (hasTransport > 0) return ERROR_CODES.ERR_INPROC_FORBIDS_TRANSPORT;
+    if (hasMacosTcc > 0 || macosTcc > 0) return ERROR_CODES.ERR_INPROC_FORBIDS_MACOS_TCC;
+    return ERROR_CODES.OK;
+  }
+
+  const {
+    unknownKeyCount,
+    platformCount,
+    i18nMode,
+    tokensMode,
+    schemaMode,
+    bridgeMode,
+    transportMode,
+  } = params;
+  if (unknownKeyCount > 0) return ERROR_CODES.ERR_UNKNOWN_KEY;
+  if (platformCount === 0) return ERROR_CODES.ERR_EMPTY_PLATFORMS;
+  if (i18nMode > 1 || tokensMode > 1 || schemaMode > 1 || bridgeMode > 1 || transportMode > 1) {
+    return ERROR_CODES.ERR_BAD_ENUM;
+  }
+  return ERROR_CODES.OK;
+}
+
+export function expandDefaultBridge(archetype, hasBridge, bridgeMode) {
+  if (archetype === 1) return 2; // none (daemon)
+  if (hasBridge === 0) return 0; // cabi-bytes
+  return bridgeMode;
+}
+
+export function expandDefaultMacosTcc(archetype, hasMacosPlatform, hasMacosTcc, macosTcc) {
+  if (archetype === 1 && hasMacosPlatform === 1) {
+    return hasMacosTcc === 0 ? 1 : macosTcc;
+  }
+  return 0;
+}
+
+function collectUnknownKeys(raw) {
+  const unknown = [];
+  for (const k of Object.keys(raw)) {
+    if (!TOP_LEVEL_KEYS.has(k)) unknown.push(k);
+  }
+  for (const [sec, allowed] of [
+    ['core', CORE_KEYS],
+    ['contracts', CONTRACT_KEYS],
+    ['guards', GUARD_KEYS],
+  ]) {
+    if (Object.hasOwn(raw, sec)) {
+      const obj = raw[sec];
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        unknown.push(`${sec} (must be table)`);
+      } else {
+        for (const k of Object.keys(obj)) {
+          if (!allowed.has(k)) unknown.push(`${sec}.${k}`);
+        }
+      }
+    }
+  }
+  return unknown;
+}
+
+function enumIdx(val, allowed) {
+  if (val === undefined) return 0;
+  const idx = allowed.indexOf(val);
+  return idx === -1 ? 2 : idx;
+}
+
+/** Validate raw parsed `spina.toml` object and return expanded config + errors. */
+export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } = {}) {
+  const errors = [];
+  const unknownKeys = collectUnknownKeys(raw);
+  if (unknownKeys.length > 0) {
+    errors.push(`Unknown key(s) in spina.toml: ${unknownKeys.join(', ')}`);
+  }
+
+  if (raw.schema_version !== undefined && raw.schema_version !== SPINA_SCHEMA_VERSION) {
+    errors.push(`Unsupported schema_version: ${String(raw.schema_version)} (expected ${SPINA_SCHEMA_VERSION})`);
+  }
+
+  const appName = raw.app_name;
+  if (typeof appName !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(appName)) {
+    errors.push(`Invalid or missing app_name: ${JSON.stringify(appName)} (expected lowercase slug)`);
+  }
+
+  const archetypeStr = raw.archetype ?? 'inproc';
+  const archetypeIdx = ALLOWED_ARCHETYPES.indexOf(archetypeStr);
+  const archetype = archetypeIdx === -1 ? 2 : archetypeIdx;
+
+  const platformsInput = raw.platforms ?? [...DEFAULT_PLATFORMS];
+  if (!Array.isArray(platformsInput)) {
+    errors.push('platforms must be an array of platform names');
+  }
+  const platforms = Array.isArray(platformsInput) ? [...new Set(platformsInput)] : [];
+  for (const p of platforms) {
+    if (!ALL_PLATFORMS.includes(p)) {
+      errors.push(`Unknown platform "${String(p)}" (allowed: ${ALL_PLATFORMS.join(', ')})`);
+    }
+  }
+
+  const core = raw.core && typeof raw.core === 'object' && !Array.isArray(raw.core) ? raw.core : {};
+  const contracts = raw.contracts && typeof raw.contracts === 'object' && !Array.isArray(raw.contracts) ? raw.contracts : {};
+  const guards = raw.guards && typeof raw.guards === 'object' && !Array.isArray(raw.guards) ? raw.guards : {};
+
+  if (core.audio_rt !== undefined && typeof core.audio_rt !== 'boolean') {
+    errors.push('core.audio_rt must be a boolean');
+  }
+  if (core.macos_unified_tcc !== undefined && typeof core.macos_unified_tcc !== 'boolean') {
+    errors.push('core.macos_unified_tcc must be a boolean');
+  }
+  if (core.timeline_diff !== undefined && !ALLOWED_TIMELINE_DIFFS.includes(core.timeline_diff)) {
+    errors.push(`Invalid core.timeline_diff: ${JSON.stringify(core.timeline_diff)}`);
+  }
+
+  const shapeCode = validateConfigModel({
+    kind: 'shape',
+    unknownKeyCount: unknownKeys.length,
+    platformCount: platforms.length,
+    i18nMode: enumIdx(contracts.i18n, ALLOWED_I18N),
+    tokensMode: enumIdx(contracts.tokens, ALLOWED_TOKENS),
+    schemaMode: enumIdx(contracts.schema, ALLOWED_SCHEMAS),
+    bridgeMode: enumIdx(core.bridge, ALLOWED_BRIDGES),
+    transportMode: enumIdx(core.transport, ALLOWED_TRANSPORTS),
+  });
+  if (shapeCode === ERROR_CODES.ERR_EMPTY_PLATFORMS) {
+    errors.push('platforms must contain at least one target');
+  } else if (shapeCode === ERROR_CODES.ERR_BAD_ENUM) {
+    errors.push('One or more enum values (i18n, tokens, schema, bridge, transport) are invalid (note: fluent i18n is deferred in v1)');
+  }
+
+  const hasMacos = platforms.includes('macos') ? 1 : 0;
+  const hasBridge = Object.hasOwn(core, 'bridge') ? 1 : 0;
+  const hasAudioRt = Object.hasOwn(core, 'audio_rt') ? 1 : 0;
+  const audioRtFlag = core.audio_rt === true ? 1 : 0;
+  const hasTransport = Object.hasOwn(core, 'transport') ? 1 : 0;
+  const hasMacosTcc = Object.hasOwn(core, 'macos_unified_tcc') ? 1 : 0;
+  const macosTccFlag = core.macos_unified_tcc === true ? 1 : 0;
+
+  const archCode = validateConfigModel({
+    kind: 'archetype',
+    archetype,
+    hasBridge,
+    hasAudioRt,
+    audioRt: audioRtFlag,
+    hasTransport,
+    hasMacosTcc,
+    macosTcc: macosTccFlag,
+    hasMacosPlatform: hasMacos,
+    macosTccLinkedNonMacos: macosTccLinkedNonMacos ? 1 : 0,
+  });
+
+  if (archCode === ERROR_CODES.ERR_BAD_ARCHETYPE) {
+    errors.push(`Invalid archetype: ${JSON.stringify(archetypeStr)} (expected "inproc" or "daemon")`);
+  } else if (archCode === ERROR_CODES.ERR_DAEMON_FORBIDS_AUDIO_RT) {
+    errors.push('core.audio_rt is rejected on archetype = "daemon"');
+  } else if (archCode === ERROR_CODES.ERR_DAEMON_FORBIDS_BRIDGE) {
+    errors.push('core.bridge is rejected on archetype = "daemon"');
+  } else if (archCode === ERROR_CODES.ERR_INPROC_FORBIDS_TRANSPORT) {
+    errors.push('core.transport is rejected on archetype = "inproc"');
+  } else if (archCode === ERROR_CODES.ERR_INPROC_FORBIDS_MACOS_TCC) {
+    errors.push('core.macos_unified_tcc is rejected on archetype = "inproc"');
+  } else if (archCode === ERROR_CODES.ERR_MACOS_TCC_REQUIRES_MACOS) {
+    errors.push('core.macos_unified_tcc = true requires "macos" in platforms');
+  } else if (archCode === ERROR_CODES.ERR_MACOS_TCC_NON_MACOS_LINK) {
+    errors.push('macOS unified TCC adapter (packaging/macos-tcc/) must not link into non-macOS targets');
+  }
+
+  const expandedBridgeIdx = expandDefaultBridge(
+    archetype,
+    hasBridge,
+    enumIdx(core.bridge, ALLOWED_BRIDGES) === 1 ? 1 : 0,
+  );
+  const expandedMacosTcc = expandDefaultMacosTcc(archetype, hasMacos, hasMacosTcc, macosTccFlag) === 1;
+
+  const expanded = {
+    schema_version: SPINA_SCHEMA_VERSION,
+    app_name: typeof appName === 'string' ? appName : '',
+    archetype: archetypeStr,
+    platforms: ALL_PLATFORMS.filter((p) => platforms.includes(p)),
+    core: {
+      bridge: expandedBridgeIdx === 2 ? null : ALLOWED_BRIDGES[expandedBridgeIdx],
+      audio_rt: archetype === 0 ? core.audio_rt === true : false,
+      transport: archetype === 1 ? (core.transport ?? 'loopback-http') : null,
+      macos_unified_tcc: archetype === 1 ? expandedMacosTcc : false,
+      timeline_diff: core.timeline_diff ?? 'none',
+    },
+    contracts: {
+      tokens: contracts.tokens ?? 'dtcg',
+      i18n: contracts.i18n ?? 'json',
+      schema: contracts.schema ?? 'json-lossless',
+    },
+    guards: {
+      ratchet_file: typeof guards.ratchet_file === 'string' ? guards.ratchet_file : null,
+      leak_patterns_ref: guards.leak_patterns_ref ?? DEFAULT_LEAK_PATTERNS_REF,
+    },
+  };
+
+  return { ok: errors.length === 0, errors, errorCode: archCode || shapeCode, config: expanded };
+}
+
+export function loadSpinaConfig(repoRoot, options = {}) {
+  const tomlPath = path.join(repoRoot, 'spina.toml');
+  if (!fs.existsSync(tomlPath)) {
+    return { ok: false, errors: [`Missing spina.toml at ${tomlPath}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+  }
+  const rawText = fs.readFileSync(tomlPath, 'utf8');
+  let parsed;
+  try {
+    parsed = parseToml(rawText);
+  } catch (err) {
+    return { ok: false, errors: [`Failed to parse spina.toml: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+  }
+  return validateAndExpandConfig(parsed, options);
+}

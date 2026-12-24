@@ -1,0 +1,360 @@
+// Spina v1 Phase 0 Formal Contracts (Decision #398)
+//
+// Archetypes:
+//   0 = inproc, 1 = daemon
+//
+// Config Error Codes (0..10):
+//   0  = OK
+//   1  = ERR_UNKNOWN_KEY
+//   2  = ERR_BAD_ARCHETYPE
+//   3  = ERR_EMPTY_PLATFORMS
+//   4  = ERR_DAEMON_FORBIDS_AUDIO_RT
+//   5  = ERR_DAEMON_FORBIDS_BRIDGE
+//   6  = ERR_INPROC_FORBIDS_TRANSPORT
+//   7  = ERR_INPROC_FORBIDS_MACOS_TCC
+//   8  = ERR_MACOS_TCC_REQUIRES_MACOS
+//   9  = ERR_MACOS_TCC_NON_MACOS_LINK
+//   10 = ERR_BAD_ENUM
+//
+// Bridge Expansion Codes:
+//   0 = cabi-bytes, 1 = uniffi, 2 = none (daemon)
+//
+// INV_NO_SILENT_SKIP Cell Status Codes:
+//   0 = PASS, 1 = FAIL, 2 = NOT_APPLICABLE, 3 = UNPROVISIONED
+//
+// INV_NO_SILENT_SKIP Gate Mode Codes:
+//   0 = dev, 1 = release
+//
+// INV_NO_SILENT_SKIP Gate Verdict Codes:
+//   0 = GATE_PASS, 1 = GATE_FAIL, 2 = GATE_DEV_UNPROVISIONED_WARN
+//
+// INV_ONE_OWNER_RATCHET Budget Codes:
+//   0 = OK, 1 = FAIL_FILE_CEILING, 2 = FAIL_AGG_CEILING, 3 = FAIL_RATCHET_REGRESSION
+
+// 1. Cross-Archetype & macOS TCC Boundary Validator
+#[total]
+pub fn config_validate_archetype(
+    archetype: u64,
+    has_bridge: u64,
+    has_audio_rt: u64,
+    audio_rt: u64,
+    has_transport: u64,
+    has_macos_tcc: u64,
+    macos_tcc: u64,
+    has_macos_platform: u64,
+    macos_tcc_linked_non_macos: u64
+) -> u64
+    ensures { 1 < archetype → result ≡ 2 }
+    ensures { (archetype ≤ 1) × (macos_tcc_linked_non_macos ≡ 1) → result ≡ 9 }
+    ensures { (archetype ≡ 1) × (macos_tcc_linked_non_macos ≡ 0) × (0 < has_audio_rt) → result ≡ 4 }
+    ensures { (archetype ≡ 1) × (macos_tcc_linked_non_macos ≡ 0) × (0 < audio_rt) → result ≡ 4 }
+    ensures { (archetype ≡ 1) × (macos_tcc_linked_non_macos ≡ 0) × (has_audio_rt ≡ 0) × (audio_rt ≡ 0) × (0 < has_bridge) → result ≡ 5 }
+    ensures { (archetype ≡ 1) × (macos_tcc_linked_non_macos ≡ 0) × (has_audio_rt ≡ 0) × (audio_rt ≡ 0) × (has_bridge ≡ 0) × (macos_tcc ≡ 1) × (has_macos_platform ≡ 0) → result ≡ 8 }
+    ensures { (archetype ≡ 1) × (macos_tcc_linked_non_macos ≡ 0) × (has_audio_rt ≡ 0) × (audio_rt ≡ 0) × (has_bridge ≡ 0) × (macos_tcc ≡ 0) → result ≡ 0 }
+    ensures { (archetype ≡ 1) × (macos_tcc_linked_non_macos ≡ 0) × (has_audio_rt ≡ 0) × (audio_rt ≡ 0) × (has_bridge ≡ 0) × (macos_tcc ≡ 1) × (has_macos_platform ≡ 1) → result ≡ 0 }
+    ensures { (archetype ≡ 0) × (macos_tcc_linked_non_macos ≡ 0) × (0 < has_transport) → result ≡ 6 }
+    ensures { (archetype ≡ 0) × (macos_tcc_linked_non_macos ≡ 0) × (has_transport ≡ 0) × (0 < has_macos_tcc) → result ≡ 7 }
+    ensures { (archetype ≡ 0) × (macos_tcc_linked_non_macos ≡ 0) × (has_transport ≡ 0) × (0 < macos_tcc) → result ≡ 7 }
+    ensures { (archetype ≡ 0) × (macos_tcc_linked_non_macos ≡ 0) × (has_transport ≡ 0) × (has_macos_tcc ≡ 0) × (macos_tcc ≡ 0) → result ≡ 0 }
+{
+    if 1 < archetype {
+        2
+    } else if macos_tcc_linked_non_macos == 1 {
+        9
+    } else if archetype == 1 {
+        if (0 < has_audio_rt) | (0 < audio_rt) {
+            4
+        } else if 0 < has_bridge {
+            5
+        } else if (macos_tcc == 1) & (has_macos_platform == 0) {
+            8
+        } else {
+            0
+        }
+    } else {
+        if 0 < has_transport {
+            6
+        } else if (0 < has_macos_tcc) | (0 < macos_tcc) {
+            7
+        } else {
+            0
+        }
+    }
+}
+
+// 2. Schema Shape, Unknown-Key Rejection, & Enum Bounds Validator
+#[total]
+pub fn config_validate_shape(
+    unknown_key_count: u64,
+    platform_count: u64,
+    i18n_mode: u64,
+    tokens_mode: u64,
+    schema_mode: u64,
+    bridge_mode: u64,
+    transport_mode: u64
+) -> u64
+    ensures { 0 < unknown_key_count → result ≡ 1 }
+    ensures { (unknown_key_count ≡ 0) × (platform_count ≡ 0) → result ≡ 3 }
+    ensures { (unknown_key_count ≡ 0) × (0 < platform_count) × (1 < i18n_mode) → result ≡ 10 }
+    ensures { (unknown_key_count ≡ 0) × (0 < platform_count) × (1 < tokens_mode) → result ≡ 10 }
+    ensures { (unknown_key_count ≡ 0) × (0 < platform_count) × (1 < schema_mode) → result ≡ 10 }
+    ensures { (unknown_key_count ≡ 0) × (0 < platform_count) × (1 < bridge_mode) → result ≡ 10 }
+    ensures { (unknown_key_count ≡ 0) × (0 < platform_count) × (1 < transport_mode) → result ≡ 10 }
+    ensures { (unknown_key_count ≡ 0) × (0 < platform_count) × (i18n_mode ≤ 1) × (tokens_mode ≤ 1) × (schema_mode ≤ 1) × (bridge_mode ≤ 1) × (transport_mode ≤ 1) → result ≡ 0 }
+{
+    if 0 < unknown_key_count {
+        1
+    } else if platform_count == 0 {
+        3
+    } else if (1 < i18n_mode) | (1 < tokens_mode) | (1 < schema_mode) | (1 < bridge_mode) | (1 < transport_mode) {
+        10
+    } else {
+        0
+    }
+}
+
+// 3. Deterministic Default Expansion: bridge
+#[total]
+pub fn config_expand_default_bridge(
+    archetype: u64,
+    has_bridge: u64,
+    bridge_mode: u64
+) -> u64
+    ensures { archetype ≡ 1 → result ≡ 2 }
+    ensures { (archetype ≡ 0) × (has_bridge ≡ 0) → result ≡ 0 }
+    ensures { (archetype ≡ 0) × (has_bridge ≡ 1) → result ≡ bridge_mode }
+{
+    if archetype == 1 {
+        2
+    } else if has_bridge == 0 {
+        0
+    } else {
+        bridge_mode
+    }
+}
+
+// 4. Deterministic Default Expansion: macos_unified_tcc
+#[total]
+pub fn config_expand_default_macos_tcc(
+    archetype: u64,
+    has_macos_platform: u64,
+    has_macos_tcc: u64,
+    macos_tcc: u64
+) -> u64
+    ensures { archetype ≡ 0 → result ≡ 0 }
+    ensures { (archetype ≡ 1) × (has_macos_platform ≡ 0) → result ≡ 0 }
+    ensures { (archetype ≡ 1) × (has_macos_platform ≡ 1) × (has_macos_tcc ≡ 0) → result ≡ 1 }
+    ensures { (archetype ≡ 1) × (has_macos_platform ≡ 1) × (has_macos_tcc ≡ 1) → result ≡ macos_tcc }
+{
+    if (archetype == 1) & (has_macos_platform == 1) {
+        if has_macos_tcc == 0 { 1 } else { macos_tcc }
+    } else {
+        0
+    }
+}
+
+// 5. INV_NO_SILENT_SKIP Cell Status Resolver
+#[total]
+pub fn cell_resolve(
+    applicable: u64,
+    has_reason: u64,
+    toolchain_available: u64,
+    check_passed: u64
+) -> u64
+    ensures { (applicable ≡ 0) × (has_reason ≡ 1) → result ≡ 2 }
+    ensures { (applicable ≡ 0) × (has_reason ≡ 0) → result ≡ 1 }
+    ensures { (applicable ≡ 1) × (toolchain_available ≡ 0) → result ≡ 3 }
+    ensures { (applicable ≡ 1) × (toolchain_available ≡ 1) × (check_passed ≡ 1) → result ≡ 0 }
+    ensures { (applicable ≡ 1) × (toolchain_available ≡ 1) × (check_passed ≡ 0) → result ≡ 1 }
+    ensures { toolchain_available ≡ 0 → 0 < result }
+    ensures { result ≡ 0 → (applicable ≡ 1) × (toolchain_available ≡ 1) × (check_passed ≡ 1) }
+{
+    if applicable == 0 {
+        if has_reason == 1 { 2 } else { 1 }
+    } else if applicable != 1 {
+        1
+    } else if toolchain_available == 0 {
+        3
+    } else if toolchain_available != 1 {
+        1
+    } else if check_passed == 1 {
+        0
+    } else {
+        1
+    }
+}
+
+// 6. INV_NO_SILENT_SKIP Matrix Gate Verdict
+#[total]
+pub fn matrix_gate_verdict(
+    mode: u64,
+    fail_count: u64,
+    unprovisioned_count: u64,
+    missing_reason_count: u64
+) -> u64
+    ensures { 0 < fail_count → result ≡ 1 }
+    ensures { 0 < missing_reason_count → result ≡ 1 }
+    ensures { (fail_count ≡ 0) × (missing_reason_count ≡ 0) × (0 < unprovisioned_count) × (mode ≡ 1) → result ≡ 1 }
+    ensures { (fail_count ≡ 0) × (missing_reason_count ≡ 0) × (0 < unprovisioned_count) × (mode ≡ 0) → result ≡ 2 }
+    ensures { (fail_count ≡ 0) × (missing_reason_count ≡ 0) × (unprovisioned_count ≡ 0) → result ≡ 0 }
+    ensures { 0 < unprovisioned_count → 0 < result }
+    ensures { result ≡ 0 → (fail_count ≡ 0) × (missing_reason_count ≡ 0) × (unprovisioned_count ≡ 0) }
+{
+    if (0 < fail_count) | (0 < missing_reason_count) {
+        1
+    } else if 0 < unprovisioned_count {
+        if mode == 1 { 1 } else { 2 }
+    } else {
+        0
+    }
+}
+
+// 7. INV_ONE_OWNER_RATCHET Single-Owner Schema Rule
+#[total]
+pub fn owner_valid(owner_count: u64, has_default: u64) -> bool
+    ensures { owner_count ≡ 0 → result ≡ false }
+    ensures { 1 < owner_count → result ≡ false }
+    ensures { has_default ≡ 0 → result ≡ false }
+    ensures { (owner_count ≡ 1) × (has_default ≡ 1) → result ≡ true }
+    ensures { result ≡ true → (owner_count ≡ 1) × (has_default ≡ 1) }
+{
+    (owner_count == 1) & (has_default == 1)
+}
+
+// 8. INV_ONE_OWNER_RATCHET Native Shell Store Budget (<= 500/file, <= 1200 aggregate)
+#[total]
+pub fn store_budget_check(
+    file_loc: u64,
+    aggregate_loc: u64,
+    has_ratchet: u64,
+    ratchet_file_cap: u64,
+    ratchet_agg_cap: u64
+) -> u64
+    ensures { (has_ratchet ≡ 1) × (ratchet_file_cap < file_loc) → result ≡ 3 }
+    ensures { (has_ratchet ≡ 1) × (ratchet_agg_cap < aggregate_loc) → result ≡ 3 }
+    ensures { (has_ratchet ≡ 1) × (file_loc ≤ ratchet_file_cap) × (aggregate_loc ≤ ratchet_agg_cap) → result ≡ 0 }
+    ensures { (has_ratchet ≡ 0) × (500 < file_loc) → result ≡ 1 }
+    ensures { (has_ratchet ≡ 0) × (file_loc ≤ 500) × (1200 < aggregate_loc) → result ≡ 2 }
+    ensures { (has_ratchet ≡ 0) × (file_loc ≤ 500) × (aggregate_loc ≤ 1200) → result ≡ 0 }
+{
+    if has_ratchet == 1 {
+        if (ratchet_file_cap < file_loc) | (ratchet_agg_cap < aggregate_loc) {
+            3
+        } else {
+            0
+        }
+    } else if 500 < file_loc {
+        1
+    } else if 1200 < aggregate_loc {
+        2
+    } else {
+        0
+    }
+}
+
+// 9. INV_ONE_OWNER_RATCHET Go Daemon File Size Ceiling (<= 1000/file)
+#[total]
+pub fn go_daemon_file_check(
+    file_loc: u64,
+    has_ratchet: u64,
+    ratchet_cap: u64
+) -> u64
+    ensures { (has_ratchet ≡ 1) × (ratchet_cap < file_loc) → result ≡ 3 }
+    ensures { (has_ratchet ≡ 1) × (file_loc ≤ ratchet_cap) → result ≡ 0 }
+    ensures { (has_ratchet ≡ 0) × (1000 < file_loc) → result ≡ 1 }
+    ensures { (has_ratchet ≡ 0) × (file_loc ≤ 1000) → result ≡ 0 }
+{
+    if has_ratchet == 1 {
+        if ratchet_cap < file_loc { 3 } else { 0 }
+    } else if 1000 < file_loc {
+        1
+    } else {
+        0
+    }
+}
+
+// 10. INV_ONE_OWNER_RATCHET Strict Monotonic Non-Regression (delta <= 0)
+#[total]
+pub fn ratchet_monotonic_ok(prev_value: u64, next_value: u64) -> bool
+    ensures { prev_value < next_value → result ≡ false }
+    ensures { next_value ≤ prev_value → result ≡ true }
+    ensures { result ≡ true → next_value ≤ prev_value }
+{
+    next_value <= prev_value
+}
+
+#[unconfined]
+fn main() {
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+        let mut fields = line.split_whitespace();
+        let tag_opt = fields.next();
+        if tag_opt.is_none() { continue; }
+        let tag: u64 = tag_opt.unwrap().parse().unwrap();
+        if tag == 1 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            let h: u64 = fields.next().unwrap().parse().unwrap();
+            let i: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", config_validate_archetype(a, b, c, d, e, f, g, h, i));
+        } else if tag == 2 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", config_validate_shape(a, b, c, d, e, f, g));
+        } else if tag == 3 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", config_expand_default_bridge(a, b, c));
+        } else if tag == 4 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", config_expand_default_macos_tcc(a, b, c, d));
+        } else if tag == 5 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", cell_resolve(a, b, c, d));
+        } else if tag == 6 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", matrix_gate_verdict(a, b, c, d));
+        } else if tag == 7 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", owner_valid(a, b) as u64);
+        } else if tag == 8 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", store_budget_check(a, b, c, d, e));
+        } else if tag == 9 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", go_daemon_file_check(a, b, c));
+        } else if tag == 10 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", ratchet_monotonic_ok(a, b) as u64);
+        }
+    }
+}

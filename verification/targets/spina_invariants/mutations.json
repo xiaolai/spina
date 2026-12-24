@@ -1,0 +1,62 @@
+[
+  {
+    "id": "m01_daemon_allows_audio_rt",
+    "file": "src/config.mjs",
+    "old": "if (hasAudioRt > 0 || audioRt > 0) return ERROR_CODES.ERR_DAEMON_FORBIDS_AUDIO_RT;",
+    "new": "if (hasAudioRt > 9 || audioRt > 9) return ERROR_CODES.ERR_DAEMON_FORBIDS_AUDIO_RT;"
+  },
+  {
+    "id": "m02_daemon_allows_bridge",
+    "file": "src/config.mjs",
+    "old": "if (hasBridge > 0) return ERROR_CODES.ERR_DAEMON_FORBIDS_BRIDGE;",
+    "new": "if (hasBridge > 9) return ERROR_CODES.ERR_DAEMON_FORBIDS_BRIDGE;"
+  },
+  {
+    "id": "m03_inproc_allows_transport",
+    "file": "src/config.mjs",
+    "old": "if (hasTransport > 0) return ERROR_CODES.ERR_INPROC_FORBIDS_TRANSPORT;",
+    "new": "if (hasTransport > 9) return ERROR_CODES.ERR_INPROC_FORBIDS_TRANSPORT;"
+  },
+  {
+    "id": "m04_macos_tcc_non_macos_link",
+    "file": "src/config.mjs",
+    "old": "if (macosTccLinkedNonMacos === 1) return ERROR_CODES.ERR_MACOS_TCC_NON_MACOS_LINK;",
+    "new": "if (macosTccLinkedNonMacos === 9) return ERROR_CODES.ERR_MACOS_TCC_NON_MACOS_LINK;"
+  },
+  {
+    "id": "m05_unknown_key_silently_accepted",
+    "file": "src/config.mjs",
+    "old": "if (unknownKeyCount > 0) return ERROR_CODES.ERR_UNKNOWN_KEY;",
+    "new": "if (unknownKeyCount > 99) return ERROR_CODES.ERR_UNKNOWN_KEY;"
+  },
+  {
+    "id": "m06_unprovisioned_becomes_pass",
+    "file": "src/cell-matrix.mjs",
+    "old": "if (toolchainAvailable === 0) return CELL_STATUS.UNPROVISIONED;",
+    "new": "if (toolchainAvailable === 0) return CELL_STATUS.PASS;"
+  },
+  {
+    "id": "m07_release_allows_unprovisioned",
+    "file": "src/cell-matrix.mjs",
+    "old": "return mode === 1 ? GATE_VERDICT.GATE_FAIL : GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN;",
+    "new": "return mode === 1 ? GATE_VERDICT.GATE_PASS : GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN;"
+  },
+  {
+    "id": "m08_store_file_ceiling_dropped",
+    "file": "src/check-ratchet.mjs",
+    "old": "if (LIMITS.NATIVE_STORE_FILE_LOC < fileLoc) return BUDGET_CODES.FAIL_FILE_CEILING;",
+    "new": "if (5000 < fileLoc) return BUDGET_CODES.FAIL_FILE_CEILING;"
+  },
+  {
+    "id": "m09_store_agg_ceiling_dropped",
+    "file": "src/check-ratchet.mjs",
+    "old": "if (LIMITS.NATIVE_STORE_AGG_LOC < aggregateLoc) return BUDGET_CODES.FAIL_AGG_CEILING;",
+    "new": "if (12000 < aggregateLoc) return BUDGET_CODES.FAIL_AGG_CEILING;"
+  },
+  {
+    "id": "m10_ratchet_allows_growth",
+    "file": "src/check-ratchet.mjs",
+    "old": "return nextValue <= prevValue;",
+    "new": "return nextValue <= prevValue + 10;"
+  }
+]

@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Stage 3 verifier for `spina_invariants`:
+  1. Verifies frozen `vectors.json.sha256` integrity.
+  2. Replays all canonical vectors against REAL Node ESM implementation (0 divergence).
+  3. Kills 100% of live source mutants in `mutations.json` against isolated temp copies.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[2]
+
+REPLAY_JS = r"""
+import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/config.mjs';
+import { resolveCellStatus, evaluateMatrixGate } from './src/cell-matrix.mjs';
+import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from './src/check-ratchet.mjs';
+import fs from 'node:fs';
+
+const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const divergences = [];
+for (const v of doc.vectors) {
+  const a = v.inputs;
+  let got;
+  switch (v.tag) {
+    case 1:
+      got = validateConfigModel({
+        kind: 'archetype',
+        archetype: a[0], hasBridge: a[1], hasAudioRt: a[2], audioRt: a[3],
+        hasTransport: a[4], hasMacosTcc: a[5], macosTcc: a[6],
+        hasMacosPlatform: a[7], macosTccLinkedNonMacos: a[8],
+      });
+      break;
+    case 2:
+      got = validateConfigModel({
+        kind: 'shape',
+        unknownKeyCount: a[0], platformCount: a[1],
+        i18nMode: a[2], tokensMode: a[3], schemaMode: a[4],
+        bridgeMode: a[5], transportMode: a[6],
+      });
+      break;
+    case 3: got = expandDefaultBridge(a[0], a[1], a[2]); break;
+    case 4: got = expandDefaultMacosTcc(a[0], a[1], a[2], a[3]); break;
+    case 5: got = resolveCellStatus(a[0], a[1], a[2], a[3]); break;
+    case 6: got = evaluateMatrixGate(a[0], a[1], a[2], a[3]); break;
+    case 7: got = checkOwnerValid(a[0], a[1]) ? 1 : 0; break;
+    case 8: got = checkStoreBudget(a[0], a[1], a[2], a[3], a[4]); break;
+    case 9: got = checkGoDaemonFile(a[0], a[1], a[2]); break;
+    case 10: got = checkRatchetMonotonic(a[0], a[1]) ? 1 : 0; break;
+    default: throw new Error(`Unknown tag ${v.tag}`);
+  }
+  if (got !== v.expected) {
+    divergences.push({ id: v.id, action: v.action, expected: v.expected, got });
+  }
+}
+console.log(JSON.stringify({ total: doc.vectors.length, divergences }));
+process.exit(divergences.length === 0 ? 0 : 1);
+"""
+
+
+def verify_vectors_sha() -> Path:
+    vec_path = HERE / "vectors.json"
+    sha_path = HERE / "vectors.json.sha256"
+    expected = sha_path.read_text(encoding="utf-8").strip().split()[0]
+    actual = hashlib.sha256(vec_path.read_bytes()).hexdigest()
+    if actual != expected:
+        raise RuntimeError(f"vectors.json SHA mismatch: expected {expected}, got {actual}")
+    return vec_path
+
+
+def run_replay(work_root: Path, vec_path: Path) -> tuple[bool, dict]:
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", REPLAY_JS, str(vec_path)],
+        cwd=work_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if not proc.stdout.strip():
+        return False, {"error": proc.stderr.strip() or f"exit {proc.returncode}"}
+    data = json.loads(proc.stdout)
+    return proc.returncode == 0 and len(data["divergences"]) == 0, data
+
+
+def run_mutants(vec_path: Path) -> tuple[int, int, list[dict]]:
+    mutants = json.loads((HERE / "mutations.json").read_text(encoding="utf-8"))
+    killed = 0
+    results = []
+    for m in mutants:
+        with tempfile.TemporaryDirectory(prefix=f"spina_mut_{m['id']}_") as td:
+            troot = Path(td)
+            shutil.copytree(REPO_ROOT / "src", troot / "src")
+            target = troot / m["file"]
+            src = target.read_text(encoding="utf-8")
+            if src.count(m["old"]) != 1:
+                raise RuntimeError(f"Mutant {m['id']}: expected exactly 1 match in {m['file']}")
+            target.write_text(src.replace(m["old"], m["new"], 1), encoding="utf-8")
+            ok, data = run_replay(troot, vec_path)
+            was_killed = not ok
+            if was_killed:
+                killed += 1
+            results.append({
+                "id": m["id"],
+                "file": m["file"],
+                "killed": was_killed,
+                "divergences": len(data.get("divergences", [])),
+            })
+    return killed, len(mutants), results
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-mutate", action="store_true")
+    parser.add_argument("--mutants-only", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    vec_path = verify_vectors_sha()
+    report: dict = {"target": "spina_invariants", "replay_target": "REAL_IMPL"}
+    ok = True
+
+    if not args.mutants_only:
+        rep_ok, rep_data = run_replay(REPO_ROOT, vec_path)
+        report["replay"] = rep_data
+        report["replay_ok"] = rep_ok
+        ok = ok and rep_ok
+
+    if not args.no_mutate:
+        killed, total, m_results = run_mutants(vec_path)
+        report["mutants_killed"] = killed
+        report["mutants_total"] = total
+        report["mutants"] = m_results
+        ok = ok and (killed == total)
+
+    report["ok"] = ok
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        if "replay" in report:
+            print(f"replay (REAL_IMPL): {report['replay']['total'] - len(report['replay']['divergences'])}/{report['replay']['total']} matched (0 divergence={report['replay_ok']})")
+        if "mutants_total" in report:
+            print(f"mutants: {report['mutants_killed']}/{report['mutants_total']} killed")
+            for m in report["mutants"]:
+                if not m["killed"]:
+                    print(f"  SURVIVED: {m['id']} ({m['file']})")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
