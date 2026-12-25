@@ -2,8 +2,19 @@
   "name": "spina",
   "version": "0.2.1",
   "description": "Day-1 multi-platform pure-native Contract, Codegen & Guard Kit (zero runtime dependency in shipped apps).",
+  "homepage": "https://github.com/xiaolai/spina",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiaolai/spina.git"
+  },
   "type": "module",
   "license": "MIT",
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "bin": {
     "spina": "./bin/spina.mjs"
   },
