@@ -204,10 +204,13 @@ test('INV_ADAPTIVE_NO_DEVICE_HARDCODE catches all 6 surfaces (incl. obfuscated &
     wf('windows/Verbatim.cs', 'var s = $@"{AnalyticsInfo.VersionInfo.DeviceFamily}";\n');
     wf('apple/Sources/RawInterp.swift', 'let s = #"\\#(UIDevice.current.model)"#\n');
     wf('apple/Sources/RawLiteral.swift', 'let s = #"\\(UIDevice.current.model)"#\n');
+    wf('web/src/bad_tpl_apos.ts', 'const msg = `it\'s ok`; export const ua = navigator[\'user\' + \'Agent\'];\n');
+    wf('web/src/bad_tpl_expr.ts', 'export const ua = `${navigator[\'user\' + \'Agent\']}`;\n');
+    wf('apple/Sources/RawMulti.swift', 'let s = #"""\ncontains "# safely\n"""#\nlet x = UIDevice.current.model\n');
     const badRes = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
     assert.equal(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.ok, false);
     const badFiles = new Set(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings.map((f) => f.file));
-    for (const f of ['apple/Sources/Bad.swift', 'android/src/Bad.kt', 'harmony/entry/src/main/ets/Bad.ets', 'windows/Bad.cs', 'linux/src/bad.rs', 'web/src/bad.ts', 'web/src/bad_concat.ts', 'apple/Sources/Interp.swift', 'android/src/Interp.kt', 'windows/Interp.cs', 'apple/Sources/Latest.swift', 'web/src/bad_second.ts', 'web/src/bad_opt_bracket.ts', 'web/src/bad_js_str.ts', 'web/src/bad_tpl.ts', 'web/src/bad_re_concat.ts', 'web/src/bad_re.jsx', 'windows/Verbatim.cs', 'apple/Sources/RawInterp.swift']) {
+    for (const f of ['apple/Sources/Bad.swift', 'android/src/Bad.kt', 'harmony/entry/src/main/ets/Bad.ets', 'windows/Bad.cs', 'linux/src/bad.rs', 'web/src/bad.ts', 'web/src/bad_concat.ts', 'apple/Sources/Interp.swift', 'android/src/Interp.kt', 'windows/Interp.cs', 'apple/Sources/Latest.swift', 'web/src/bad_second.ts', 'web/src/bad_opt_bracket.ts', 'web/src/bad_js_str.ts', 'web/src/bad_tpl.ts', 'web/src/bad_re_concat.ts', 'web/src/bad_re.jsx', 'windows/Verbatim.cs', 'apple/Sources/RawInterp.swift', 'web/src/bad_tpl_apos.ts', 'web/src/bad_tpl_expr.ts', 'apple/Sources/RawMulti.swift']) {
       assert.ok(badFiles.has(f), `expected finding in ${f}, got ${[...badFiles].join(', ')}`);
     }
     assert.ok(!badFiles.has('web/src/clean_str.ts'), 'string literal must not false-positive');

@@ -128,8 +128,9 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
     if (!rel.startsWith('harmony/') || !/\.(?:ets|ts)$/.test(rel)) continue;
     const raw = safeReadText(abs, errors, rel);
     if (raw === null) continue;
-    const stripped = stripComments(raw, { lang: langForPath(rel) });
-    const typeNorm = maskStrings(stripped).replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
+    const lang = langForPath(rel);
+    const stripped = stripComments(raw, { lang });
+    const typeNorm = maskStrings(stripped, { lang }).replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
     if (HARMONY_ANY_RE.test(typeNorm)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown/ESObject type`);
     }

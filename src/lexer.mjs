@@ -319,16 +319,18 @@ export function maskStrings(s, { lang = 'c' } = {}) {
       prevWord = '';
       continue;
     }
-    // Swift raw strings `#"..."#` (only `\#(...)` interpolates; plain `\(` is literal).
+    // Swift raw strings `#"..."#` and multiline `#"""..."""#` (only `\#(...)` interpolates; plain `\(` is literal).
     if (lang === 'swift' && q === '#') {
       let j = i;
       while (j < n && s[j] === '#') j++;
       if (s[j] === '"') {
         const hashes = j - i;
-        const close = '"' + '#'.repeat(hashes);
+        const isMulti = s.startsWith('"""', j) && (s[j + 3] === '\n' || s[j + 3] === '\r');
+        const openLen = isMulti ? 3 : 1;
+        const close = '"'.repeat(openLen) + '#'.repeat(hashes);
         const interpOpen = '\\' + '#'.repeat(hashes) + '(';
         const chunks = [];
-        i = j + 1;
+        i = j + openLen;
         while (i < n) {
           if (s.startsWith(interpOpen, i)) {
             const r = scanInterp(')', i + interpOpen.length);
@@ -473,10 +475,29 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
     let prevWord = '';
     let lastWordBeforeParen = '';
     const parenStack = [];
+    const tplStack = [];
     let afterCtrlParen = false;
+    const scanTemplate = () => {
+      while (i < cur.length) {
+        if (lang === 'js' && cur[i] === '\\' && i + 1 < cur.length) { out += cur[i] + cur[i + 1]; i += 2; continue; }
+        if (lang === 'js' && cur[i] === '$' && cur[i + 1] === '{') { out += '${'; i += 2; tplStack.push(0); prevSig = '{'; prevWord = ''; return; }
+        const c = cur[i++];
+        out += c;
+        if (c === '`') { prevSig = '`'; prevWord = ''; afterCtrlParen = false; return; }
+      }
+    };
     while (i < cur.length) {
       const ch = cur[i];
       const nextCh = cur[i + 1];
+      if (ch === '`') { out += cur[i++]; scanTemplate(); continue; }
+      if (lang === 'js' && tplStack.length > 0) {
+        if (ch === '{') { tplStack[tplStack.length - 1]++; out += cur[i++]; prevSig = '{'; prevWord = ''; continue; }
+        if (ch === '}') {
+          if (tplStack[tplStack.length - 1] === 0) { tplStack.pop(); out += cur[i++]; scanTemplate(); continue; }
+          tplStack[tplStack.length - 1]--;
+          out += cur[i++]; prevSig = '}'; prevWord = ''; continue;
+        }
+      }
       if (lang === 'js' && ch === '/' && nextCh !== '/' && nextCh !== '*'
         && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
         afterCtrlParen = false;

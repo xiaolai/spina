@@ -165,7 +165,7 @@ function checkCoreRt(repoRoot, config, errors) {
       if (raw === null) continue;
       const text = stripComments(raw, { lang: 'js' });
       if (/(?<!function\s)(?<!\{\s*)(?<!\.)\bregisterProcessor\s*\([^)]*\)\s*(?!\{)/.test(text)) hasRegister = true;
-      const folded = foldStrConcat(text);
+      const folded = foldStrConcat(text, { lang: 'js' });
       const m = folded.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
       if (/\b(?:import|export)\s*(?:[^'";]*?\s*from\s*|\(\s*)?['"]wasm-bindgen/.test(text)) {
@@ -239,11 +239,12 @@ export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null }
     if (!isCodeFile(rel) || !isShellFile(rel)) continue;
     const raw = safeRead(abs, errors, rel);
     if (raw === null) continue;
-    const stripped = stripComments(raw, { lang: langForPath(rel) });
+    const lang = langForPath(rel);
+    const stripped = stripComments(raw, { lang });
     const impure = stripped.match(SHELL_IMPURE_IMPORT_RE);
     if (impure) errors.push(`INV_RT_AND_WIRING_ISOLATION (shell-purity): ${rel} directly imports core I/O (${impure[0].trim()})`);
     if (config.archetype === 'daemon') {
-      const hits = foldStrConcat(stripped).match(RAW_LOOPBACK_URL_RE);
+      const hits = foldStrConcat(stripped, { lang }).match(RAW_LOOPBACK_URL_RE);
       if (hits) {
         rawUrlCount += hits.length;
         errors.push(`INV_RT_AND_WIRING_ISOLATION (raw-url=${rawUrlCount}): ${rel} hardcodes loopback URL (${hits[0]})`);
