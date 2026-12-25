@@ -87,7 +87,7 @@ function checkCoreRt(repoRoot, config, errors) {
     const srcNorm = src.replace(/\s*::\s*/g, '::');
     for (const lint of REQUIRED_RT_LINTS) {
       const esc = lint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect)\\s*\\(|cfg_attr\\s*\\([^\\]\\n]*\\b(?:allow|expect)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(srcNorm)) {
+      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect)\\s*\\(|cfg_attr\\s*\\([^\\]]*\\b(?:allow|expect)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(srcNorm)) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt must not allow/expect "${lint}" (${rel})`);
       }
     }
@@ -161,8 +161,9 @@ function checkCoreRt(repoRoot, config, errors) {
         let hit = null;
         let escaped = false;
         for (const c of cands) {
-          try { assertNoSymlinkEscape(repoRoot, c); } catch { escaped = true; continue; }
-          if (fs.existsSync(c) && fs.statSync(c).isFile()) { hit = c; break; }
+          let safe;
+          try { safe = assertNoSymlinkEscape(repoRoot, c); } catch { escaped = true; continue; }
+          try { if (fs.lstatSync(safe).isFile()) { hit = safe; break; } } catch {}
         }
         if (hit) queue.push(hit);
         else errors.push(`INV_RT_AND_WIRING_ISOLATION: ${escaped ? 'escaping' : 'unresolved'} relative import "${spec}" in Web AudioWorklet "${rel}"`);

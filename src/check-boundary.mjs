@@ -17,7 +17,8 @@ import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:[^;]*\b(?:any|unknown)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
-const STR_LIT_RE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+const STR_LIT_RE = /`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+const maskStrings = (s) => s.replace(STR_LIT_RE, (m) => m[0] === '`' ? [...m.matchAll(/\$\{([^}]*)\}/g)].map((e) => ` ${e[1]} `).join(' ') : '""');
 
 function collectJsonStrings(val, out = []) {
   if (typeof val === 'string') out.push(val);
@@ -109,7 +110,7 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
     const raw = safeReadText(abs, errors, rel);
     if (raw === null) continue;
     const stripped = stripComments(raw, { lang: langForPath(rel) });
-    const typeNorm = stripped.replace(STR_LIT_RE, '""').replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
+    const typeNorm = maskStrings(stripped).replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
     if (HARMONY_ANY_RE.test(typeNorm)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown type`);
     }

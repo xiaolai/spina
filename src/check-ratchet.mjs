@@ -55,7 +55,7 @@ function storePlatformBucket(rel) {
   const appleRoots = new Set(['macos', 'ios', 'apple']);
   if (appleRoots.has(parts[0]) || (parts[0] === 'clients' && appleRoots.has(parts[1]))) return 'apple';
   if (nonApple.has(parts[0]) || (parts[0] === 'clients' && nonApple.has(parts[1]))) return parts[0] === 'clients' ? parts[1] : parts[0];
-  if (parts[0] === 'shared' || parts[0] === 'sources' || parts[0] === 'extensions') return 'apple';
+  if (rel.endsWith('.swift') && ['shared', 'sources', 'extensions'].includes(parts[0])) return 'apple';
   return parts[0] === '.' ? 'root' : parts[0];
 }
 

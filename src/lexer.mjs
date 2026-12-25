@@ -88,7 +88,7 @@ export function stripComments(src, { lang = 'c' } = {}) {
       let j = i;
       while (j < n && src[j] === '#') j++;
       if (src[j] === '"') {
-        const isMulti = src.startsWith('"""', j);
+        const isMulti = src.startsWith('"""', j) && (src[j + 3] === '\n' || src[j + 3] === '\r');
         const openLen = isMulti ? 3 : 1;
         const close = '"'.repeat(openLen) + '#'.repeat(j - i);
         const end = src.indexOf(close, j + openLen);
