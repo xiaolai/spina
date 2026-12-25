@@ -1,6 +1,6 @@
 {
   "name": "spina",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Day-1 multi-platform pure-native Contract, Codegen & Guard Kit (zero runtime dependency in shipped apps).",
   "homepage": "https://github.com/xiaolai/spina",
   "repository": {
