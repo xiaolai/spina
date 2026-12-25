@@ -34,6 +34,9 @@ const LANG_TYPES = Object.freeze({
 });
 
 function validateTypedDefault(key, type, d, nullable = false, constraints = {}) {
+  if (Array.isArray(constraints.enum) && !constraints.enum.includes(d)) {
+    throw new Error(`schema_v1.json setting "${key}" default ${JSON.stringify(d)} not in enum`);
+  }
   if (d === null) {
     if (!nullable) throw new Error(`schema_v1.json setting "${key}" default cannot be null (non-nullable type "${type}")`);
     return;
@@ -49,9 +52,6 @@ function validateTypedDefault(key, type, d, nullable = false, constraints = {}) 
     if (typeof constraints.maximum === 'number' && d > constraints.maximum) {
       throw new Error(`schema_v1.json setting "${key}" default ${d} > maximum ${constraints.maximum}`);
     }
-  }
-  if (Array.isArray(constraints.enum) && !constraints.enum.includes(d)) {
-    throw new Error(`schema_v1.json setting "${key}" default ${JSON.stringify(d)} not in enum`);
   }
 }
 
@@ -149,6 +149,7 @@ export function validateSchemaDoc(schemaDoc) {
       throw new Error(`schema_v1.json setting "${key}" is missing canonical default`);
     }
     validateTypedDefault(key, spec.type, spec.default, spec.nullable === true, spec);
+    if (spec.default === null) continue;
     recordEntry(entries, normSeen, key, spec.type, owners[0], spec.default, spec.nullable === true);
   }
   return entries;

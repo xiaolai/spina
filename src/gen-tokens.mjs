@@ -45,22 +45,24 @@ function assertNotTier2(groupName, key) {
   }
 }
 
-export function resolveTokenRef(root, rawValue, seen = new Set()) {
-  if (typeof rawValue !== 'string') return rawValue;
+export function resolveTokenRef(root, rawValue, seen = new Set(), inheritedType = null) {
+  if (typeof rawValue !== 'string') return { value: rawValue, type: inheritedType };
   const m = rawValue.match(/^\{([^}]+)\}$/);
-  if (!m) return rawValue;
+  if (!m) return { value: rawValue, type: inheritedType };
   if (seen.has(m[1])) throw new Error(`Circular token reference: ${rawValue}`);
   seen.add(m[1]);
   let cur = root;
+  let type = inheritedType;
   for (const p of m[1].split('.')) {
     assertNotTier2('ref', p);
     if (!isPlainObject(cur) || !Object.hasOwn(cur, p)) {
       throw new Error(`Unresolved token reference: ${rawValue}`);
     }
     cur = cur[p];
+    if (isPlainObject(cur) && typeof cur.$type === 'string') type = cur.$type;
   }
   if (isPlainObject(cur) && Object.hasOwn(cur, '$value')) {
-    return resolveTokenRef(root, cur.$value, seen);
+    return resolveTokenRef(root, cur.$value, seen, type);
   }
   throw new Error(`Token reference ${rawValue} did not resolve to a token with $value`);
 }
@@ -73,6 +75,7 @@ function checkGroupCollisions(entries, groupName) {
       ['kebab', camelToKebab(k)],
       ['snake', camelToSnake(k)],
       ['pascal', camelToPascal(k)],
+      ['safe', safeIdent(k)],
     ]) {
       const slot = `${label}:${norm}`;
       if (forms.has(slot) && forms.get(slot) !== k) {
@@ -88,6 +91,10 @@ export function extractGroup(root, groupObj, groupName) {
     throw new Error(`Missing or invalid token group "${groupName}"`);
   }
   const allowedTypes = GROUP_EXPECTED_TYPES[groupName] ?? null;
+  const groupType = typeof groupObj.$type === 'string' ? groupObj.$type : null;
+  if (groupType && allowedTypes && !allowedTypes.has(groupType)) {
+    throw new Error(`Invalid group $type ${JSON.stringify(groupType)} for "${groupName}"`);
+  }
   const entries = [];
   for (const key of Object.keys(groupObj).sort()) {
     if (key.startsWith('$')) continue;
@@ -99,12 +106,17 @@ export function extractGroup(root, groupObj, groupName) {
     if (!isPlainObject(val) || !Object.hasOwn(val, '$value')) {
       throw new Error(`Invalid token "${groupName}.${key}": expected DTCG object with $value`);
     }
-    if (val.$type !== undefined) {
-      if (typeof val.$type !== 'string' || (allowedTypes && !allowedTypes.has(val.$type))) {
-        throw new Error(`Invalid $type ${JSON.stringify(val.$type)} for token "${groupName}.${key}"`);
+    const leafType = val.$type !== undefined ? val.$type : groupType;
+    if (leafType !== null) {
+      if (typeof leafType !== 'string' || (allowedTypes && !allowedTypes.has(leafType))) {
+        throw new Error(`Invalid $type ${JSON.stringify(leafType)} for token "${groupName}.${key}"`);
       }
     }
-    entries.push([key, resolveTokenRef(root, val.$value), val.$description ?? '']);
+    const resolved = resolveTokenRef(root, val.$value, new Set(), leafType);
+    if (resolved.type !== null && allowedTypes && !allowedTypes.has(resolved.type)) {
+      throw new Error(`Referenced token $type ${JSON.stringify(resolved.type)} incompatible with group "${groupName}" at "${key}"`);
+    }
+    entries.push([key, resolved.value, val.$description ?? '']);
   }
   checkGroupCollisions(entries, groupName);
   return entries;

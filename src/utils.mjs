@@ -88,7 +88,9 @@ export function escapeTargetString(s, target) {
       const cp = s.codePointAt(i);
       out += target === 'rust' || target === 'swift'
         ? `\\u{${cp.toString(16)}}`
-        : `\\u${cu.toString(16).padStart(4, '0')}\\u${next.toString(16).padStart(4, '0')}`;
+        : target === 'go'
+          ? `\\U${cp.toString(16).padStart(8, '0')}`
+          : `\\u${cu.toString(16).padStart(4, '0')}\\u${next.toString(16).padStart(4, '0')}`;
       i++;
       continue;
     }

@@ -19,12 +19,17 @@ const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/;
 
 const extractPlaceholders = (str) => [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort();
 
-function isStructuredLeaf(obj) {
+const PLURAL_CATEGORIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
+
+function isStructuredLeaf(obj, allowLegacyFlatLeaf = false) {
   if (!isPlainObject(obj) || typeof obj.value !== 'string') return false;
   if (obj.$leaf === true) return true;
   const keys = Object.keys(obj);
   if (keys.length === 1 && keys[0] === 'value') return true;
   if (isPlainObject(obj.plural) && keys.every((k) => k === 'value' || k === 'plural' || k === 'description' || k === '$leaf')) {
+    return true;
+  }
+  if (allowLegacyFlatLeaf && keys.every((k) => k === 'value' || k === 'description')) {
     return true;
   }
   return false;
@@ -44,19 +49,22 @@ function assertSortedKeys(obj, loc, pathLabel) {
   }
 }
 
-function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null)) {
+function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null), allowLegacyFlatLeaf = null) {
   assertSortedKeys(obj, loc, prefix);
+  const legacyOk = allowLegacyFlatLeaf ?? (
+    prefix === '' && !Object.values(obj).some((v) => isPlainObject(v) && !isStructuredLeaf(v, true))
+  );
   for (const k of Object.keys(obj)) {
     if (k.length === 0) throw new Error(`contracts/i18n/${loc}.json forbids empty key at "${prefix || '<root>'}"`);
     if (RESERVED_KEYS.has(k)) throw new Error(`contracts/i18n/${loc}.json forbids reserved key "${k}"`);
     if (/[\r\n]/.test(k)) throw new Error(`${loc}.json key must not contain newlines: ${JSON.stringify(k)}`);
     const fullKey = prefix ? `${prefix}.${k}` : k;
     const val = obj[k];
-    if (isPlainObject(val) && !isStructuredLeaf(val)) {
+    if (isPlainObject(val) && !isStructuredLeaf(val, legacyOk && prefix === '')) {
       if (Object.keys(val).length === 0) {
         throw new Error(`contracts/i18n/${loc}.json nested group "${fullKey}" must not be empty`);
       }
-      flattenI18nTree(val, loc, fullKey, out);
+      flattenI18nTree(val, loc, fullKey, out, legacyOk);
     } else {
       if (Object.hasOwn(out, fullKey)) {
         throw new Error(`contracts/i18n/${loc}.json duplicate flattened key "${fullKey}"`);
@@ -79,8 +87,13 @@ function normalizeEntry(entry, loc, key) {
     let plural = null;
     if (entry.plural !== undefined && entry.plural !== null) {
       if (!isPlainObject(entry.plural)) throw new Error(`${loc}.json key "${key}.plural" must be an object`);
+      const pKeys = Object.keys(entry.plural).sort(cmpCodeUnit);
+      if (pKeys.length === 0) throw new Error(`${loc}.json key "${key}.plural" must not be empty`);
       plural = Object.create(null);
-      for (const pk of Object.keys(entry.plural).sort(cmpCodeUnit)) {
+      for (const pk of pKeys) {
+        if (!PLURAL_CATEGORIES.has(pk)) {
+          throw new Error(`${loc}.json key "${key}.plural.${pk}" has invalid CLDR plural category`);
+        }
         const pv = entry.plural[pk];
         if (typeof pv !== 'string' || pv.trim().length === 0) {
           throw new Error(`${loc}.json key "${key}.plural.${pk}" must be a non-empty string`);
@@ -106,7 +119,7 @@ const xmlEscape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 function androidEscape(s) {
   let out = xmlEscape(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   if (/^[@?]/.test(out)) out = `\\${out}`;
-  return out.replace(/%(?![sd%0-9$])/g, '%%');
+  return out;
 }
 
 const poEscape = (s) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
@@ -184,16 +197,18 @@ function renderXcstrings(locales, keys, dicts, contractSha256) {
   const strings = Object.create(null);
   for (const k of keys) {
     const localizations = Object.create(null);
+    const pluralLocs = Object.create(null);
+    let hasPlural = false;
     for (const loc of locales) {
       const entry = dicts[loc][k];
+      localizations[loc] = { stringUnit: { state: 'translated', value: entry.value } };
       if (entry.plural) {
+        hasPlural = true;
         const plural = Object.create(null);
         for (const pk of Object.keys(entry.plural)) {
           plural[pk] = { stringUnit: { state: 'translated', value: entry.plural[pk] } };
         }
-        localizations[loc] = { variations: { plural } };
-      } else {
-        localizations[loc] = { stringUnit: { state: 'translated', value: entry.value } };
+        pluralLocs[loc] = { variations: { plural } };
       }
     }
     strings[k] = {
@@ -201,6 +216,13 @@ function renderXcstrings(locales, keys, dicts, contractSha256) {
       extractionState: 'manual',
       localizations,
     };
+    if (hasPlural) {
+      strings[`${k}.plural`] = {
+        comment: `${k} plural variations`,
+        extractionState: 'manual',
+        localizations: pluralLocs,
+      };
+    }
   }
   return JSON.stringify({ sourceLanguage: SOURCE_LOCALE, strings, version: '1.0' }, null, 2) + '\n';
 }

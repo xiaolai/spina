@@ -72,12 +72,21 @@ def verify_vectors_sha() -> Path:
     actual = hashlib.sha256(vec_path.read_bytes()).hexdigest()
     if actual != expected:
         raise RuntimeError(f"vectors.json SHA mismatch: expected {expected}, got {actual}")
-    # Reconcile proof_receipt.json against live vectors.json & Rattle source inputs.
+    # Reconcile proof_receipt.json against live vectors.json, mandatory proof conditions, & canonical inputs.
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     if receipt.get("vectors_sha256") != actual:
         raise RuntimeError("proof_receipt.json vectors_sha256 mismatch")
+    if receipt.get("proof_escapes") != 0 or receipt.get("oracle_passed") is not True:
+        raise RuntimeError("proof_receipt.json fails mandatory proof_escapes==0 / oracle_passed==True")
+    nc_tot = receipt.get("negative_controls_total", 0)
+    if not isinstance(nc_tot, int) or nc_tot <= 0 or receipt.get("negative_controls_caught") != nc_tot:
+        raise RuntimeError("proof_receipt.json fails mandatory negative control coverage")
+    required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}
+    rec_inputs = receipt.get("inputs") or {}
+    if set(rec_inputs.keys()) != required_inputs:
+        raise RuntimeError(f"proof_receipt.json inputs mismatch: expected {sorted(required_inputs)}, got {sorted(rec_inputs.keys())}")
     rattle_dir = HERE / "rattle" / "spina_invariants"
-    for rel, rec_sha in (receipt.get("inputs") or {}).items():
+    for rel, rec_sha in rec_inputs.items():
         p = rattle_dir / rel
         if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != rec_sha:
             raise RuntimeError(f"proof_receipt.json input mismatch for {rel}")
