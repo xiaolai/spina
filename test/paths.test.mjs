@@ -4,10 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultAdaptiveDoc } from '../src/adaptive.mjs';
+import { checkAdaptive } from '../src/check-adaptive.mjs';
+import { checkRtAndWiringIsolation } from '../src/check-rt-wiring.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { formatSpinaToml } from '../src/hash.mjs';
+import { isManagedOutputPath } from '../src/constants.mjs';
+import { formatSpinaToml, hashCoreSources } from '../src/hash.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
+import { parseToml } from '../src/toml.mjs';
 
 function mkTmp(prefix = 'spina-paths-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -106,8 +110,9 @@ test('[paths] emits all generated outputs under configured brownfield roots and 
     const cfg = loadSpinaConfig(root).config;
     const rt = formatSpinaToml(cfg);
     assert.match(rt, /\[paths\]/);
-    assert.match(rt, /windows = "apps\/desktop\/windows-winui"/);
-    assert.match(rt, /harmony = "apps\/harmonyos"/);
+    const reparsed = validateAndExpandConfig(parseToml(rt));
+    assert.equal(reparsed.ok, true, JSON.stringify(reparsed.errors));
+    assert.deepEqual(reparsed.config.paths, cfg.paths);
 
     // Backwards compatibility: default config omits [paths] completely.
     const def = validateAndExpandConfig({ schema_version: 1, app_name: 'plain', archetype: 'inproc', platforms: ['macos', 'web'] });
@@ -174,6 +179,10 @@ test('[paths] rejects traversal, absolute paths, slashes, unknown keys, overlapp
   assert.equal(base({ windows: 'Apps/Win', linux: 'apps/win' }).ok, false);
   assert.equal(base({ windows: 'contracts/win' }).ok, false);
   assert.equal(base({ windows: '.git/hooks' }).ok, false);
+  assert.equal(base({ apple: 'generated' }).ok, false);
+  assert.equal(base({ apple: 'generated/apple' }).ok, false);
+  assert.equal(isManagedOutputPath('generated/ffi-coverage.json', { paths: { apple: 'generated' } }), true);
+  assert.equal(isManagedOutputPath('generated/ffi-profile.json', { paths: { apple: 'generated' } }), true);
 
   const root = mkTmp();
   try {
@@ -186,6 +195,74 @@ test('[paths] rejects traversal, absolute paths, slashes, unknown keys, overlapp
     const cfg = loadSpinaConfig(repo);
     assert.equal(cfg.ok, false);
     assert.match(cfg.errors.join('\n'), /Symlink rejected/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('[paths] codex R1 regressions: root-move cleanup, precedence, stale shell wiring, generated subpath, and relocated core hash', () => {
+  const root = mkTmp();
+  try {
+    // 1. Relocating apple root cleans unmodified old artifacts and flags stale ones in checkCleanGen.
+    seedBrownfieldClaviger(root);
+    assert.equal(runGen(root).ok, true);
+    const oldTokenPath = path.join(root, 'apps/apple/Generated/SpinaTokens.generated.swift');
+    assert.ok(fs.existsSync(oldTokenPath));
+    const tomlPath = path.join(root, 'spina.toml');
+    fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('apple = "apps/apple"', 'apple = "clients/apple"'));
+    assert.equal(runGen(root, { check: true }).ok, false);
+    assert.equal(runGen(root).ok, true);
+    assert.equal(fs.existsSync(oldTokenPath), false, 'old apps/apple artifact should be cleaned after root move');
+    assert.ok(fs.existsSync(path.join(root, 'clients/apple/Generated/SpinaTokens.generated.swift')));
+
+    // Local edits in obsolete relocated file block deletion.
+    fs.appendFileSync(path.join(root, 'clients/apple/Generated/SpinaTokens.generated.swift'), '// local edit\n');
+    fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('apple = "clients/apple"', 'apple = "apps/apple"'));
+    const blocked = runGen(root);
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.errors.join('\n'), /locally edited/);
+
+    // 2. Configured android="apple/android" beats legacy apple/ prefix in INV_ADAPTIVE_NO_DEVICE_HARDCODE.
+    const r2 = mkTmp();
+    try {
+      seedBrownfieldClaviger(r2);
+      wf(r2, 'spina.toml', fs.readFileSync(path.join(r2, 'spina.toml'), 'utf8').replace('android = "apps/android"', 'android = "apple/android"'));
+      wf(r2, 'apple/android/Bad.kt', 'class B { val f = Build.MANUFACTURER }\n');
+      const res2 = checkAdaptive(r2, loadSpinaConfig(r2).config);
+      assert.equal(res2.ok, false);
+      assert.equal(res2.findings[0].surface, 'android');
+
+      // 3. Stale apple/Old.swift does NOT satisfy wiring when apple="apps/apple".
+      wf(r2, 'apple/Old.swift', 'let x = "vault.ping"\n');
+      fs.rmSync(path.join(r2, 'apps/web/src/app.ts'), { force: true });
+      const res3 = checkRtAndWiringIsolation(r2, loadSpinaConfig(r2).config);
+      assert.equal(res3.ok, false);
+      assert.match(res3.errors.join('\n'), /vault\.ping.*unwired/);
+
+      // 4. Mapping apple="apps/generated/apple" still enforces wiring & adaptive checks.
+      wf(r2, 'spina.toml', fs.readFileSync(path.join(r2, 'spina.toml'), 'utf8').replace('apple = "apps/apple"', 'apple = "apps/generated/apple"'));
+      wf(r2, 'apps/generated/apple/Shell.swift', 'let x = "vault.ping"\nlet y = UIDevice.current.userInterfaceIdiom\n');
+      const cfg4 = loadSpinaConfig(r2).config;
+      assert.equal(checkRtAndWiringIsolation(r2, cfg4).ok, true);
+      assert.equal(checkAdaptive(r2, cfg4).ok, false);
+
+      // 5. Relocated core & core_rt affect hashCoreSources and exclude generated core outputs.
+      wf(r2, 'spina.toml', fs.readFileSync(path.join(r2, 'spina.toml'), 'utf8').replace('web = "apps/web"', 'web = "apps/web"\ncore = "crates/core"\ncore_rt = "crates/rt"'));
+      const cfg5 = loadSpinaConfig(r2).config;
+      wf(r2, 'crates/core/src/lib.rs', 'pub fn a() {}\n');
+      wf(r2, 'crates/rt/src/lib.rs', 'pub fn b() {}\n');
+      const h0 = hashCoreSources(r2, cfg5);
+      wf(r2, 'crates/core/generated/spina_defaults.rs', '// gen\n');
+      wf(r2, 'crates/core/include/spina_kernel.h', '// gen\n');
+      assert.equal(hashCoreSources(r2, cfg5), h0, 'generated files under relocated core must be excluded');
+      wf(r2, 'crates/core/src/lib.rs', 'pub fn a() { let _ = 1; }\n');
+      const h1 = hashCoreSources(r2, cfg5);
+      assert.notEqual(h1, h0, 'edits under relocated core must change hashCoreSources');
+      wf(r2, 'crates/rt/src/lib.rs', 'pub fn b() { let _ = 2; }\n');
+      assert.notEqual(hashCoreSources(r2, cfg5), h1, 'edits under relocated core_rt must change hashCoreSources');
+    } finally {
+      fs.rmSync(r2, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

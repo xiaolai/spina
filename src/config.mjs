@@ -205,6 +205,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         errors.push(`paths.${k} must be a safe repo-relative directory path (no traversal/slashes): ${JSON.stringify(v)}`);
       } else if (v.toLowerCase() === 'contracts' || v.toLowerCase().startsWith('contracts/')) {
         errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap reserved contracts/ directory`);
+      } else if (v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
+        errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap reserved generated/ directory`);
       } else {
         resolvedPaths[k] = v;
       }

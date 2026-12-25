@@ -27,11 +27,18 @@ const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage|HT
 const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(|\bg_timeout_add(?:_[a-z0-9_]+)?\s*\(/;
 const RAW_LOOPBACK_URL_RE = /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|127\.1|0\.0\.0\.0|\[\:\:\]|\[\:\:1\]|2130706433)(?::(?:\d+|\$\{[^}]+\}|\\\([^)]+\)|\$[A-Za-z_]\w*)?)?(?![A-Za-z0-9.-])/gi;
 const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3|GRDB|SwiftData)|use\s+(?:rusqlite|sqlx|reqwest))|\brequire\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\bimport\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|androidx\.room|java\.sql)\.)/im;
-const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
 
 const makeIsShellFile = (p) => {
-  const prefixes = [...new Set([...SHELL_PREFIXES, `${p.apple}/`, `${p.android}/`, `${p.harmony}/`, `${p.windows}/`, `${p.linux}/`, `${p.web}/`])];
-  return (rel) => prefixes.some((pf) => rel.startsWith(pf)) && !/\/generated\//i.test(rel);
+  const prefixes = [
+    `${p.apple}/`, `${p.android}/`, `${p.harmony}/`, `${p.windows}/`, `${p.linux}/`, `${p.web}/`,
+    ...(p.apple === 'apple' ? ['macos/', 'ios/'] : []),
+    ...(p.web === 'web' ? ['clients/'] : []),
+  ];
+  return (rel) => {
+    const pf = prefixes.find((x) => rel.startsWith(x));
+    if (!pf) return false;
+    return !/(?:^|\/)generated\//i.test(rel.slice(pf.length));
+  };
 };
 const isCodeFile = (rel) => /\.(?:rs|go|swift|kt|java|ets|cs|ts|tsx|js|mjs|cpp|cc|h|hpp)$/.test(rel);
 

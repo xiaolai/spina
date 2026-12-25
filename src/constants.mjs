@@ -125,6 +125,7 @@ export function resolvePaths(config) {
 }
 
 export function isManagedOutputPath(normRel, config = null) {
+  if (normRel.startsWith('generated/') && MANAGED_OUTPUT_RE.test(normRel)) return true;
   const p = resolvePaths(config);
   for (const [key, defPrefix] of Object.entries(DEFAULT_PATHS)) {
     const actual = p[key];
@@ -132,7 +133,7 @@ export function isManagedOutputPath(normRel, config = null) {
       return MANAGED_OUTPUT_RE.test(defPrefix + normRel.slice(actual.length));
     }
   }
-  return normRel.startsWith('generated/') && MANAGED_OUTPUT_RE.test(normRel);
+  return false;
 }
 
 /** Enum numeric mappings matching verification/targets/spina_invariants/rattle/src/main.rt */

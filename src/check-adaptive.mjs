@@ -10,7 +10,6 @@ import { resolvePaths } from './constants.mjs';
 import { inventoryRepo } from './hash.mjs';
 import { foldStrConcat, langForPath, maskStrings, stripComments } from './lexer.mjs';
 
-const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
 const GENERATED_RE = /(?:^|\/)[Gg]enerated\//;
 // Case-insensitive directory matching, case-sensitive filename suffix (excludes android/src/test/..., keeps Latest.swift / Contest.kt).
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
@@ -115,13 +114,16 @@ const SURFACE_RULES = {
   },
 };
 
-function surfaceForPath(rel, p) {
-  if (rel.startsWith(`${p.apple}/`) || /^(?:apple|macos|ios)\//.test(rel)) return 'apple';
-  if (rel.startsWith(`${p.android}/`) || rel.startsWith('android/')) return 'android';
-  if (rel.startsWith(`${p.harmony}/`) || rel.startsWith('harmony/')) return 'harmony';
-  if (rel.startsWith(`${p.windows}/`) || rel.startsWith('windows/')) return 'windows';
-  if (rel.startsWith(`${p.linux}/`) || rel.startsWith('linux/')) return 'linux';
-  if (rel.startsWith(`${p.web}/`) || rel.startsWith('web/') || rel.startsWith('clients/')) return 'web';
+function matchSurfaceAndPrefix(rel, p) {
+  for (const key of ['apple', 'android', 'harmony', 'windows', 'linux', 'web']) {
+    const pf = `${p[key]}/`;
+    if (rel.startsWith(pf)) return { surface: key, prefix: pf };
+  }
+  const mApple = rel.match(/^(?:apple|macos|ios)\//);
+  if (mApple) return { surface: 'apple', prefix: mApple[0] };
+  for (const [pf, surface] of [['android/', 'android'], ['harmony/', 'harmony'], ['windows/', 'windows'], ['linux/', 'linux'], ['web/', 'web'], ['clients/', 'web']]) {
+    if (rel.startsWith(pf)) return { surface, prefix: pf };
+  }
   return null;
 }
 
@@ -136,7 +138,6 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
     };
   }
   const p = resolvePaths(config);
-  const shellPrefixes = [...new Set([...SHELL_PREFIXES, `${p.apple}/`, `${p.android}/`, `${p.harmony}/`, `${p.windows}/`, `${p.linux}/`, `${p.web}/`])];
   const errors = [];
   const findings = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
@@ -144,13 +145,14 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
 
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (!shellPrefixes.some((pf) => rel.startsWith(pf))) continue;
     if (rel.startsWith('contracts/') || rel.endsWith('.md')) continue;
-    const isGen = GENERATED_RE.test(rel);
-    const isTest = TEST_DIR_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const match = matchSurfaceAndPrefix(rel, p);
+    if (!match) continue;
+    const { surface, prefix } = match;
+    const subRel = rel.slice(prefix.length);
+    const isGen = GENERATED_RE.test(subRel);
+    const isTest = TEST_DIR_RE.test(subRel) || TEST_FILE_RE.test(rel);
     if (isGen || isTest) continue;
-    const surface = surfaceForPath(rel, p);
-    if (!surface) continue;
     const rule = SURFACE_RULES[surface];
     if (!rule.ext.test(rel)) continue;
 

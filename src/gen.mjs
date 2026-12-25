@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FORBIDDEN_LOCAL_GENERATORS, SPINA_VERSION, isManagedOutputPath, resolvePaths } from './constants.mjs';
+import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, SPINA_VERSION, isManagedOutputPath, resolvePaths } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
@@ -104,15 +104,29 @@ export function buildAllArtifacts(repoRoot, config) {
     }
   }
   const prebuiltArtifacts = existingLock && isPlainObject(existingLock.prebuilt_artifacts) ? existingLock.prebuilt_artifacts : {};
+  let previousPaths = null;
+  if (existingLock && isPlainObject(existingLock.paths)) {
+    const merged = { ...DEFAULT_PATHS };
+    for (const k of Object.keys(DEFAULT_PATHS)) {
+      if (typeof existingLock.paths[k] === 'string') {
+        const nr = normalizeRel(existingLock.paths[k]).replace(/\/+$/, '');
+        if (nr) merged[k] = nr;
+      }
+    }
+    previousPaths = merged;
+  }
+  const curPaths = resolvePaths(config);
+  const hasNonDefaultPaths = Object.keys(DEFAULT_PATHS).some((k) => curPaths[k] !== DEFAULT_PATHS[k]);
 
   const lockObj = {
     spina_version: SPINA_VERSION,
     contract_sha256: contractSha256,
     contracts: contractFiles,
+    ...(hasNonDefaultPaths ? { paths: curPaths } : {}),
     generated: generatedHashes,
     prebuilt_artifacts: prebuiltArtifacts,
   };
-  return { outputs, lockObj, lockContent: JSON.stringify(lockObj, null, 2) + '\n', contractSha256, previousGeneratedMap };
+  return { outputs, lockObj, lockContent: JSON.stringify(lockObj, null, 2) + '\n', contractSha256, previousGeneratedMap, previousPaths };
 }
 
 export function runGen(repoRoot, { check = false } = {}) {
@@ -146,9 +160,11 @@ export function runGen(repoRoot, { check = false } = {}) {
   }
 
   // P0 #2: Strict managed obsolete cleanup — preserve lock entry on user-edited conflicts!
+  const prevCfg = bundle.previousPaths ? { paths: bundle.previousPaths } : null;
+  const isPrevManaged = (rel) => isManagedOutputPath(rel, cfgResult.config) || isManagedOutputPath(rel, prevCfg);
   for (const oldRel of Object.keys(bundle.previousGeneratedMap).sort(cmpCodeUnit)) {
     if (currentSet.has(oldRel)) continue;
-    if (!isManagedOutputPath(oldRel, cfgResult.config)) continue;
+    if (!isPrevManaged(oldRel)) continue;
     try {
       const oldAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, oldRel));
       let st;
@@ -259,8 +275,10 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
   }
 
   const currentSet = new Set(bundle.outputs.map((o) => o.relPath));
+  const prevCfg = bundle.previousPaths ? { paths: bundle.previousPaths } : null;
+  const isPrevManaged = (rel) => isManagedOutputPath(rel, config) || isManagedOutputPath(rel, prevCfg);
   for (const oldRel of Object.keys(bundle.previousGeneratedMap).sort(cmpCodeUnit)) {
-    if (isManagedOutputPath(oldRel, config) && !currentSet.has(oldRel) && fs.existsSync(path.join(repoRoot, oldRel))) {
+    if (isPrevManaged(oldRel) && !currentSet.has(oldRel) && fs.existsSync(path.join(repoRoot, oldRel))) {
       drifted.push(oldRel);
       errors.push(`Obsolete generated artifact remains on disk: ${oldRel}`);
     }
