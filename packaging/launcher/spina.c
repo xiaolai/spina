@@ -30,11 +30,19 @@ int main(int argc, char *argv[]) {
     }
     free(raw);
 
-    char *dir = dirname(resolved);
+    char dir_buf[PATH_MAX];
+    snprintf(dir_buf, sizeof(dir_buf), "%s", resolved);
+    char *dir = dirname(dir_buf);
+    char base_buf[PATH_MAX];
+    snprintf(base_buf, sizeof(base_buf), "%s", dir);
+    const char *dir_name = basename(base_buf);
+
     char entry[PATH_MAX];
-    if (!try_entry(dir, "../libexec/bin/spina.mjs", entry, sizeof(entry)) &&
-        !try_entry(dir, "libexec/bin/spina.mjs", entry, sizeof(entry)) &&
-        !try_entry(dir, "bin/spina.mjs", entry, sizeof(entry))) {
+    /* Prefer co-located payload first; only consult ../libexec when installed under a bin/ dir (Homebrew Cellar). */
+    int found = try_entry(dir, "libexec/bin/spina.mjs", entry, sizeof(entry))
+        || try_entry(dir, "bin/spina.mjs", entry, sizeof(entry))
+        || (strcmp(dir_name, "bin") == 0 && try_entry(dir, "../libexec/bin/spina.mjs", entry, sizeof(entry)));
+    if (!found) {
         fprintf(stderr, "spina: unable to locate spina.mjs beside %s\n", dir);
         return 1;
     }
