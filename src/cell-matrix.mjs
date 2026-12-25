@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
-import { hashContractsDir, hashCoreSources } from './hash.mjs';
+import { assertNoSymlinkEscape, hashContractsDir, hashCoreSources, sha256File } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
@@ -38,6 +38,10 @@ function hasBinary(cmd) {
   }
 }
 
+function isExecFile(p) {
+  try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; }
+}
+
 export function detectToolchains() {
   if (process.env.SPINA_TOOLCHAINS_OVERRIDE) {
     const allowed = new Set(process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean));
@@ -53,8 +57,8 @@ export function detectToolchains() {
     map: {
       macos: isMac && hasBinary('swiftc'),
       ios: isMac && hasBinary('xcrun'),
-      android: hasBinary('gradle') || Boolean(androidHome && (fs.existsSync(path.join(androidHome, 'platform-tools', 'adb')) || fs.existsSync(path.join(androidHome, 'cmdline-tools')))),
-      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(devecoHome && (fs.existsSync(path.join(devecoHome, 'default', 'openharmony', 'toolchains')) || fs.existsSync(path.join(devecoHome, 'hmscore')))),
+      android: hasBinary('gradle') || Boolean(androidHome && (isExecFile(path.join(androidHome, 'platform-tools', 'adb')) || isExecFile(path.join(androidHome, 'cmdline-tools', 'latest', 'bin', 'sdkmanager')))),
+      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(devecoHome && (isExecFile(path.join(devecoHome, 'default', 'openharmony', 'toolchains', 'hdc')) || isExecFile(path.join(devecoHome, 'hmscore', 'default', 'toolchains', 'hdc')))),
       windows: hasBinary('dotnet'),
       linux: hasBinary('cargo'),
       web: hasBinary('node'),
@@ -74,11 +78,29 @@ function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed
   return cell;
 }
 
+function verifyPlatformAbiRecord(repoRoot, rec, seenDigests) {
+  if (!isPlainObject(rec) || typeof rec.artifact_path !== 'string' || typeof rec.artifact_sha256 !== 'string' || !Array.isArray(rec.symbols)) return null;
+  if (!/^[0-9a-f]{64}$/.test(rec.artifact_sha256) || seenDigests.has(rec.artifact_sha256)) return null;
+  let safe;
+  try { safe = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rec.artifact_path)); } catch { return null; }
+  let st;
+  try { st = fs.lstatSync(safe); } catch { return null; }
+  if (!st.isFile() || sha256File(safe) !== rec.artifact_sha256) return null;
+  seenDigests.add(rec.artifact_sha256);
+  return rec.symbols;
+}
+
 function loadCompiledAbiManifest(repoRoot, contractSha256, coreSha256) {
   const res = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
   if (!res.ok || res.missing || !isPlainObject(res.value)) return null;
   if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || res.value.contract_sha256 !== contractSha256 || res.value.core_sha256 !== coreSha256 || !isPlainObject(res.value.platforms)) return null;
-  return res.value.platforms;
+  const verified = Object.create(null);
+  const seenDigests = new Set();
+  for (const [p, rec] of Object.entries(res.value.platforms)) {
+    const syms = verifyPlatformAbiRecord(repoRoot, rec, seenDigests);
+    if (syms) verified[p] = syms;
+  }
+  return verified;
 }
 
 export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null } = {}) {
@@ -140,7 +162,8 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       web: 'web/generated/spina-kernel-bridge.generated.ts',
     };
     for (const sym of CABI_BYTES_SYMBOLS) {
-      const symRe = new RegExp(`\\b${sym}\\b`);
+      const hdrProtoRe = new RegExp(`\\b(?:void|int32_t|uint32_t)\\s+${sym}\\s*\\([^;]*\\)\\s*;`);
+      const stubRe = new RegExp(`["']${sym}["']|\\b${sym}\\s*\\(`);
       for (const platform of config.platforms) {
         if (platform === 'linux') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'direct Cargo link in gtk4-rs', true, true));
@@ -149,7 +172,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         const rel = bridgeFiles[platform];
         const abs = rel ? path.join(repoRoot, rel) : null;
         const stubText = abs && fs.existsSync(abs) ? stripComments(fs.readFileSync(abs, 'utf8')) : '';
-        const declared = symRe.test(headerText) && symRe.test(stubText);
+        const declared = hdrProtoRe.test(headerText) && stubRe.test(stubText);
         const compiledList = compiledPlatforms && Array.isArray(compiledPlatforms[platform]) ? compiledPlatforms[platform] : null;
         const compiledVerified = Boolean(compiledList && compiledList.includes(sym));
         const observableFail = !declared || (Boolean(compiledList) && !compiledVerified);

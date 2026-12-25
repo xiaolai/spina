@@ -6,8 +6,23 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
-import { hashContractsDir, hashCoreSources } from '../src/hash.mjs';
+import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
+
+function writeAbiManifest(appDir, platforms) {
+  const artDir = path.join(appDir, 'generated', 'artifacts');
+  fs.mkdirSync(artDir, { recursive: true });
+  const platMap = {};
+  for (const p of platforms) {
+    const rel = `generated/artifacts/${p}.bin`;
+    const abs = path.join(appDir, rel);
+    fs.writeFileSync(abs, `abi-bin-${p}\n`);
+    platMap[p] = { artifact_path: rel, artifact_sha256: sha256File(abs), symbols: [...CABI_BYTES_SYMBOLS] };
+  }
+  const manifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: hashContractsDir(appDir).contractSha256, core_sha256: hashCoreSources(appDir), platforms: platMap };
+  fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify(manifest) + '\n');
+  return manifest;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -76,8 +91,7 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     // Once compiled ABI manifest matches current contract_sha256, dev check with explicit toolchains passes cleanly
     // while release mode strictly rejects injected toolchains and stale manifests.
     fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
-    const abiManifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: hashContractsDir(appDir).contractSha256, core_sha256: hashCoreSources(appDir), platforms: Object.fromEntries(['macos', 'ios', 'android', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])) };
-    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify(abiManifest) + '\n');
+    const abiManifest = writeAbiManifest(appDir, ['macos', 'ios', 'android', 'web']);
     const tcAll = { macos: true, ios: true, android: true, web: true };
     const fullDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
     assert.equal(fullDev.ok, true, JSON.stringify(fullDev.errors));
@@ -86,12 +100,27 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     const relInj = runCheck(appDir, { mode: 'release', toolchains: tcAll });
     assert.equal(relInj.ok, false);
     assert.match(relInj.errors.join('\n'), /injected toolchains are forbidden in release/i);
+    // Copied platform artifact record is rejected (UNPROVISIONED)
+    const copied = { ...abiManifest, platforms: { ...abiManifest.platforms, ios: abiManifest.platforms.macos } };
+    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify(copied) + '\n');
+    assert.equal(runCheck(appDir, { mode: 'dev', toolchains: tcAll }).cell_matrix.cells.filter((c) => c.row === 'spina_kernel_open' && c.col === 'ios' && c.status === 'UNPROVISIONED').length, 1);
     fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({ ...abiManifest, contract_sha256: '0'.repeat(64) }) + '\n');
     const staleDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
     assert.equal(staleDev.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'UNPROVISIONED').length, 28);
     const staleRel = runCheck(appDir, { mode: 'release' });
     assert.equal(staleRel.ok, false);
     assert.ok(staleRel.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'UNPROVISIONED').length === 28);
+    // Non-function C identifier fails DECLARED check + empty SDK dirs report unavailable
+    const hdr = path.join(appDir, 'core/include/spina_kernel.h');
+    const origHdr = fs.readFileSync(hdr, 'utf8');
+    fs.writeFileSync(hdr, origHdr.replace(/int32_t spina_kernel_open\([^;]*\);/, 'int spina_kernel_open;'));
+    assert.equal(runCheck(appDir, { mode: 'dev', toolchains: tcAll }).cell_matrix.cells.some((c) => c.row === 'spina_kernel_open' && c.declaration_status === 'MISSING'), true);
+    fs.writeFileSync(hdr, origHdr);
+    const emptySdk = path.join(root, 'empty-sdk');
+    fs.mkdirSync(path.join(emptySdk, 'cmdline-tools'), { recursive: true });
+    fs.mkdirSync(path.join(emptySdk, 'hmscore'), { recursive: true });
+    const sdkChk = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { env: { ANDROID_HOME: emptySdk, DEVECO_SDK_HOME: emptySdk, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` } });
+    assert.ok(JSON.parse(sdkChk.stdout).cell_matrix.cells.some((c) => c.row === 'android' && c.status === 'UNPROVISIONED'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -116,13 +145,7 @@ test('spina init --archetype inproc --audio-rt --all + add-platform generate Har
     assert.ok(fs.existsSync(path.join(appDir, 'apple/Generated/Localizable.xcstrings')));
     assert.ok(fs.existsSync(path.join(appDir, 'web/generated/i18n.generated.json')));
 
-    fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
-    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({
-      abi_version: CABI_BYTES_ABI_VERSION,
-      contract_sha256: hashContractsDir(appDir).contractSha256,
-      core_sha256: hashCoreSources(appDir),
-      platforms: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])),
-    }) + '\n');
+    writeAbiManifest(appDir, ['macos', 'ios', 'android', 'harmony', 'windows', 'web']);
     const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
     assert.equal(chk.ok, true, JSON.stringify(chk.errors));
     assert.equal(chk.cell_matrix.counts.unprovisioned, 0);
