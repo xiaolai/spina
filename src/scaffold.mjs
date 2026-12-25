@@ -20,13 +20,11 @@ function mkdirTracked(targetDir, dirPath, createdDirs) {
   const missing = [];
   let cur = path.resolve(dirPath);
   const root = path.resolve(targetDir);
-  while (cur !== root && cur.startsWith(root + path.sep) && !fs.existsSync(cur)) {
-    missing.push(cur);
-    cur = path.dirname(cur);
-  }
+  while (cur !== root && cur.startsWith(root + path.sep) && !fs.existsSync(cur)) { missing.push(cur); cur = path.dirname(cur); }
   if (!fs.existsSync(root)) missing.push(root);
-  fs.mkdirSync(dirPath, { recursive: true });
-  if (createdDirs) for (const d of missing.reverse()) createdDirs.push(d);
+  for (const d of missing.reverse()) {
+    try { fs.mkdirSync(d); if (createdDirs) createdDirs.push(d); } catch (err) { if (!err || err.code !== 'EEXIST') throw err; }
+  }
 }
 
 function writeIfMissing(repoRoot, absPath, content, created = null, createdDirs = null) {
@@ -39,8 +37,8 @@ function writeIfMissing(repoRoot, absPath, content, created = null, createdDirs 
     if (err && err.code === 'EEXIST') return;
     throw err;
   }
-  try { fs.writeFileSync(fd, content, 'utf8'); } finally { fs.closeSync(fd); }
   if (created) created.push(safe);
+  try { fs.writeFileSync(fd, content, 'utf8'); } finally { fs.closeSync(fd); }
 }
 
 function defaultTokensDoc() {
@@ -257,7 +255,7 @@ export function addPlatforms(repoRoot, newPlatforms) {
   } catch (err) {
     return { ok: false, errors: [err.message] };
   }
-  const hasExplicitTcc = /^\s*macos_unified_tcc\s*=/m.test(prevToml);
+  const hasExplicitTcc = cfgResult.config._explicitTcc === true || /^\s*macos_unified_tcc\s*=/m.test(prevToml);
   const updated = {
     ...cfgResult.config,
     platforms: merged,
@@ -266,6 +264,7 @@ export function addPlatforms(repoRoot, newPlatforms) {
       macos_unified_tcc: cfgResult.config.archetype === 'daemon' && addingMacos && !hasExplicitTcc ? true : cfgResult.config.core.macos_unified_tcc,
     },
   };
+  Object.defineProperty(updated, '_explicitTcc', { value: hasExplicitTcc });
   const created = [];
   const createdDirs = [];
   const rollback = () => {

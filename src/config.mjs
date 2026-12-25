@@ -281,6 +281,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   const rawCode = archCode || shapeCode;
   const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_VALIDATION : rawCode;
+  Object.defineProperty(expanded, '_explicitTcc', { value: hasMacosTcc === 1 });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
 

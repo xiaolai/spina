@@ -92,7 +92,7 @@ def verify_vectors_sha() -> Path:
     req_int_keys = ("total_functions", "ensures_clauses", "oracle_scenarios_total", "oracle_scenarios_passed", "vector_count")
     if (nc_tot != len(ncs) or not all(isinstance(x, dict) and x.get("caught_by_antt") is True for x in ncs)
         or target.get("oracle_passed") is not True or target.get("zero_proof_escapes") is not True
-        or any(not exact_int(receipt.get(k)) or receipt.get(k) != target.get(k) for k in req_int_keys)
+        or any(not exact_int(receipt.get(k)) or not exact_int(target.get(k)) or receipt.get(k) != target.get(k) for k in req_int_keys)
         or not isinstance(receipt.get("binary_sha256"), str) or not receipt["binary_sha256"]
         or receipt["binary_sha256"] != target.get("binary_sha256")
         or target.get("vector_count") != vec_len):

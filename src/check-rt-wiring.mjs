@@ -22,7 +22,7 @@ const REQUIRED_RT_LINTS = [
   'clippy::integer_division',
 ];
 
-const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage)\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\bnew\s+HTMLElement\b/;
+const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage|HTMLElement)\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\(\s*window\s*[,)]|,\s*window\s*[,)]|\bwindow\s*[,)]/;
 const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(/;
 const RAW_LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[\:\:1\])(?::\d+)?/gi;
 const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3)|use\s+(?:rusqlite|sqlx|reqwest))|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|java\.sql)\.)/im;
@@ -161,7 +161,7 @@ function checkCoreRt(repoRoot, config, errors) {
       if (/(?<!function\s)(?<!\{\s*)\bregisterProcessor\s*\([^)]*\)\s*(?!\{)/.test(text)) hasRegister = true;
       const m = text.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
-      if (/\bimport\s*(?:[^'";]*?\s*from\s*|\(\s*)?['"]wasm-bindgen/.test(text)) {
+      if (/\b(?:import|export)\s*(?:[^'";]*?\s*from\s*|\(\s*)?['"]wasm-bindgen/.test(text)) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" must use zero-DOM wasm32-unknown-unknown, not wasm-bindgen`);
       }
       for (const imp of text.matchAll(/(?:\b(?:import|export)\s*(?:[^'";]*?\s*from\s*)?|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g)) {

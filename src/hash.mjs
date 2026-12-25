@@ -58,25 +58,27 @@ export function assertNoSymlinkEscape(repoRoot, targetPath) {
  * top level so nested source folders like `apple/Sources/build/HugeStore.swift` cannot
  * hide from ratchets or guards. Also records symlinks instead of silently dropping them.
  */
-export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwaysIgnore = new Set(['.git', 'node_modules']) } = {}) {
+export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwaysIgnore = new Set(['.git', 'node_modules']), includeSymlinks = false } = {}) {
   const files = [];
   const symlinks = [];
+  const ordered = [];
   const readErrors = [];
   let rootStat;
   try {
     rootStat = fs.lstatSync(dirPath);
   } catch (err) {
-    if (err && err.code === 'ENOENT') return { files, symlinks, readErrors };
+    if (err && err.code === 'ENOENT') return { files, symlinks, ordered, readErrors };
     readErrors.push(`lstat failed for ${dirPath}: ${err.message}`);
-    return { files, symlinks, readErrors };
+    return { files, symlinks, ordered, readErrors };
   }
   if (rootStat.isSymbolicLink()) {
     symlinks.push(dirPath);
-    return { files, symlinks, readErrors };
+    if (includeSymlinks) ordered.push(dirPath);
+    return { files, symlinks, ordered, readErrors };
   }
   if (!rootStat.isDirectory()) {
     readErrors.push(`expected directory at ${dirPath}`);
-    return { files, symlinks, readErrors };
+    return { files, symlinks, ordered, readErrors };
   }
 
   function walk(cur, depth) {
@@ -93,37 +95,40 @@ export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwa
       const full = path.join(cur, ent.name);
       if (ent.isSymbolicLink()) {
         symlinks.push(full);
+        if (includeSymlinks) ordered.push(full);
         continue;
       }
       if (ent.isDirectory()) {
         walk(full, depth + 1);
       } else if (ent.isFile()) {
         files.push(full);
+        ordered.push(full);
       }
     }
   }
   walk(dirPath, 0);
-  return { files, symlinks, readErrors };
+  return { files, symlinks, ordered, readErrors };
 }
 
 export function listFilesSorted(dirPath, opts = {}) {
   const inv = inventoryRepo(dirPath, {
     topLevelIgnore: opts.ignore ?? TOP_LEVEL_IGNORE,
     alwaysIgnore: new Set(['.git', 'node_modules']),
+    includeSymlinks: Boolean(opts.includeSymlinks),
   });
   if (inv.readErrors.length > 0) throw new Error(inv.readErrors.join('; '));
-  return opts.includeSymlinks ? [...inv.files, ...inv.symlinks].sort(cmpCodeUnit) : inv.files;
+  return opts.includeSymlinks ? inv.ordered : inv.files;
 }
 
-/** Deterministic SHA-256 over `core/` and `core-rt/` sources to bind ABI verification evidence. */
+/** Deterministic SHA-256 over ALL non-ignored files in `core/` and `core-rt/` to bind ABI evidence. */
 export function hashCoreSources(repoRoot) {
   const bundle = crypto.createHash('sha256');
   for (const sub of ['core', 'core-rt']) {
     const dir = path.join(repoRoot, sub);
     const inv = inventoryRepo(dir, { topLevelIgnore: new Set(['target']), alwaysIgnore: new Set(['.git', 'node_modules']) });
     if (inv.readErrors.length > 0) throw new Error(inv.readErrors[0]);
+    if (inv.symlinks.length > 0) throw new Error(`Symlink rejected in ${sub}/: ${inv.symlinks[0]}`);
     for (const abs of inv.files) {
-      if (!/\.(?:rs|h|hpp|c|cpp|toml)$/.test(abs)) continue;
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       if (rel.startsWith('core/generated/') || rel.startsWith('core/include/')) continue;
       bundle.update(`${rel}\0${sha256File(abs)}\n`, 'utf8');
@@ -192,7 +197,7 @@ export function formatSpinaToml(config) {
     lines.push(`audio_rt = ${config.core.audio_rt ? 'true' : 'false'}`);
   } else {
     lines.push(`transport = ${JSON.stringify(config.core.transport)}`);
-    if (config.platforms.includes('macos')) {
+    if (config.platforms.includes('macos') || (config._explicitTcc && !config.core.macos_unified_tcc)) {
       lines.push(`macos_unified_tcc = ${config.core.macos_unified_tcc ? 'true' : 'false'}`);
     }
   }

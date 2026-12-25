@@ -15,7 +15,7 @@ import { langForPath, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//;
-const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown)\b))/s;
+const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
 function maskStrings(s) {
@@ -32,7 +32,14 @@ function maskStrings(s) {
         if (s[i] === '`') break;
         if (s[i] === '$' && s[i + 1] === '{') {
           i += 2; let d = 1; const start = i;
-          while (i < s.length && d > 0) { if (s[i] === '{') d++; else if (s[i] === '}') d--; i++; }
+          while (i < s.length && d > 0) {
+            const c = s[i];
+            if (c === '"' || c === "'") { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === c) break; } continue; }
+            if (c === '`') { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === '`') break; } continue; }
+            if (c === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
+            if (c === '/' && s[i + 1] === '*') { i += 2; while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++; i += 2; continue; }
+            if (c === '{') d++; else if (c === '}') d--; i++;
+          }
           out += ' ' + maskStrings(s.slice(start, Math.max(start, i - 1))) + ' ';
           continue;
         }

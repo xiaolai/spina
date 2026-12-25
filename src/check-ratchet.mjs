@@ -55,7 +55,7 @@ function storePlatformBucket(rel) {
   const appleRoots = new Set(['macos', 'ios', 'apple']);
   if (appleRoots.has(parts[0]) || (parts[0] === 'clients' && appleRoots.has(parts[1]))) return 'apple';
   if (nonApple.has(parts[0]) || (parts[0] === 'clients' && nonApple.has(parts[1]))) return parts[0] === 'clients' ? parts[1] : parts[0];
-  if (rel.endsWith('.swift') && (['shared', 'sources', 'extensions'].includes(parts[0]) || (parts[0] === 'clients' && ['shared', 'sources', 'extensions'].includes(parts[1])))) return 'apple';
+  if (rel.endsWith('.swift')) return 'apple';
   return parts[0] === '.' ? 'root' : parts[0];
 }
 
@@ -217,26 +217,10 @@ function verifyRatchetMonotonic(prev, curr, errors) {
 
 const isPkgOrSub = (relDir, name) => relDir === name || relDir.startsWith(`${name}/`);
 
-const GO_STDLIB_ROOTS = new Set([
-  'archive', 'bufio', 'bytes', 'cmp', 'compress', 'container', 'context', 'crypto', 'database', 'debug',
-  'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go', 'hash', 'html', 'image', 'index', 'io',
-  'iter', 'log', 'maps', 'math', 'mime', 'net', 'os', 'path', 'plugin', 'reflect', 'regexp', 'runtime',
-  'slices', 'sort', 'strconv', 'strings', 'structs', 'sync', 'syscall', 'testing', 'text', 'time',
-  'unicode', 'unique', 'unsafe', 'weak',
-]);
-
-const GO_STDLIB_SUBS = Object.freeze({
-  net: new Set(['http', 'mail', 'netip', 'rpc', 'smtp', 'textproto', 'url']),
-  crypto: new Set(['aes', 'cipher', 'des', 'dsa', 'ecdh', 'ecdsa', 'ed25519', 'elliptic', 'fips140', 'hkdf', 'hmac', 'md5', 'mlkem', 'pbkdf2', 'rand', 'rc4', 'rsa', 'sha1', 'sha256', 'sha3', 'sha512', 'subtle', 'tls', 'x509']),
-  encoding: new Set(['ascii85', 'asn1', 'base32', 'base64', 'binary', 'csv', 'gob', 'hex', 'json', 'pem', 'xml']),
-  go: new Set(['ast', 'build', 'constant', 'doc', 'format', 'importer', 'parser', 'printer', 'scanner', 'token', 'types']),
-});
-const isGoStdlib = (imp) => {
-  const segs = imp.split('/');
-  if (!GO_STDLIB_ROOTS.has(segs[0])) return false;
-  if (segs.length > 1 && Object.hasOwn(GO_STDLIB_SUBS, segs[0])) return GO_STDLIB_SUBS[segs[0]].has(segs[1]);
-  return true;
-};
+const GO_STDLIB_PACKAGES = new Set(
+  'archive/tar archive/zip bufio bytes cmp compress/bzip2 compress/flate compress/gzip compress/lzw compress/zlib container/heap container/list container/ring context crypto crypto/aes crypto/cipher crypto/des crypto/dsa crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/elliptic crypto/fips140 crypto/hkdf crypto/hmac crypto/hpke crypto/md5 crypto/mldsa crypto/mlkem crypto/mlkem/mlkemtest crypto/pbkdf2 crypto/rand crypto/rc4 crypto/rsa crypto/sha1 crypto/sha256 crypto/sha3 crypto/sha512 crypto/subtle crypto/tls crypto/x509 crypto/x509/pkix database/sql database/sql/driver debug/buildinfo debug/dwarf debug/elf debug/gosym debug/macho debug/pe debug/plan9obj embed encoding encoding/ascii85 encoding/asn1 encoding/base32 encoding/base64 encoding/binary encoding/csv encoding/gob encoding/hex encoding/json encoding/json/jsontext encoding/json/v2 encoding/pem encoding/xml errors expvar flag fmt go/ast go/build go/build/constraint go/constant go/doc go/doc/comment go/format go/importer go/parser go/printer go/scanner go/token go/types go/version hash hash/adler32 hash/crc32 hash/crc64 hash/fnv hash/maphash html html/template image image/color image/color/palette image/draw image/gif image/jpeg image/png index/suffixarray io io/fs io/ioutil iter log log/slog log/syslog maps math math/big math/bits math/cmplx math/rand math/rand/v2 mime mime/multipart mime/quotedprintable net net/http net/http/cgi net/http/cookiejar net/http/fcgi net/http/httptest net/http/httptrace net/http/httputil net/http/pprof net/mail net/netip net/rpc net/rpc/jsonrpc net/smtp net/textproto net/url os os/exec os/signal os/user path path/filepath plugin reflect regexp regexp/syntax runtime runtime/cgo runtime/coverage runtime/debug runtime/metrics runtime/pprof runtime/race runtime/trace slices sort strconv strings structs sync sync/atomic syscall testing testing/cryptotest testing/fstest testing/iotest testing/quick testing/slogtest testing/synctest text/scanner text/tabwriter text/template text/template/parse time time/tzdata unicode unicode/utf16 unicode/utf8 unique unsafe uuid weak'.split(' '),
+);
+const isGoStdlib = (imp) => GO_STDLIB_PACKAGES.has(imp);
 function parseGoModules(repoRoot, errors) {
   const mods = [];
   for (const candidate of [path.join(repoRoot, 'go.mod'), path.join(repoRoot, 'daemon', 'go.mod')]) {
@@ -350,6 +334,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
   const goCaps = ratchet.data?.go_files ?? {};
 
   const storeGroups = new Map();
+  const legacyGroups = new Map();
   let filesScanned = 0;
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
@@ -363,9 +348,11 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
       else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds ratchet cap ${storeFileCaps[rel]})`);
       const groupKey = `${storePlatformBucket(rel)}:${baseStore}`;
       const grp = storeGroups.get(groupKey) ?? { total: 0, files: [] };
-      grp.total += loc;
-      grp.files.push(rel);
-      storeGroups.set(groupKey, grp);
+      grp.total += loc; grp.files.push(rel); storeGroups.set(groupKey, grp);
+      const topDir = path.posix.dirname(rel).split('/')[0];
+      const legKey = `${topDir === '.' ? 'root' : topDir}:${baseStore}`;
+      const lgrp = legacyGroups.get(legKey) ?? { total: 0, files: [] };
+      lgrp.total += loc; lgrp.files.push(rel); legacyGroups.set(legKey, lgrp);
     }
     if (rel.endsWith('.go') && !rel.endsWith('_test.go')) {
       filesScanned++;
@@ -377,14 +364,17 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     }
   }
   for (const [grpKey, grp] of storeGroups.entries()) {
-    const baseStore = grpKey.slice(grpKey.indexOf(':') + 1);
-    const candKeys = [grpKey, ...new Set(grp.files.map((f) => `${path.posix.dirname(f).split('/')[0]}:${baseStore}`))];
-    const matchedCaps = candKeys.filter((k) => Object.hasOwn(storeAggCaps, k)).map((k) => storeAggCaps[k]);
-    const hasAggCap = matchedCaps.length > 0 ? 1 : 0;
-    const aggCap = matchedCaps.length > 0 ? Math.min(...matchedCaps) : 0;
-    const code = checkStoreBudget(0, grp.total, hasAggCap, Number.MAX_SAFE_INTEGER, aggCap);
+    const hasAggCap = Object.hasOwn(storeAggCaps, grpKey) ? 1 : 0;
+    const code = checkStoreBudget(0, grp.total, hasAggCap, Number.MAX_SAFE_INTEGER, storeAggCaps[grpKey] ?? 0);
     if (code === BUDGET_CODES.FAIL_AGG_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC across [${grp.files.join(', ')}] (max ${LIMITS.NATIVE_STORE_AGG_LOC})`);
-    else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC (exceeds ratchet cap ${aggCap})`);
+    else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC (exceeds ratchet cap ${storeAggCaps[grpKey]})`);
+  }
+  for (const [legKey, lgrp] of legacyGroups.entries()) {
+    if (!Object.hasOwn(storeAggCaps, legKey) || storeGroups.has(legKey)) continue;
+    const cap = storeAggCaps[legKey];
+    if (checkStoreBudget(0, lgrp.total, 1, Number.MAX_SAFE_INTEGER, cap) === BUDGET_CODES.FAIL_RATCHET_REGRESSION) {
+      errors.push(`INV_ONE_OWNER_RATCHET: legacy store group "${legKey}" is ${lgrp.total} aggregate LOC across [${lgrp.files.join(', ')}] (exceeds ratchet cap ${cap})`);
+    }
   }
   const goChecked = checkGoArchDag(repoRoot, errors);
 

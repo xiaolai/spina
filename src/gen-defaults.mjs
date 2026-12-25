@@ -92,7 +92,8 @@ function collectDraft2020Entries(props, prefix, inheritedOwner, entries, normSee
       throw new Error(`INV_ONE_OWNER_RATCHET: property "${prefix}${seg}" has invalid x-spina-owner ${JSON.stringify(owner)}`);
     }
     const fullKey = `${prefix}${seg}`;
-    if (isPlainObject(node.properties) && !Object.hasOwn(node, 'default') && (node.type === undefined || node.type === 'object')) {
+    const isObjType = node.type === undefined || node.type === 'object' || (Array.isArray(node.type) && node.type.includes('object'));
+    if (isPlainObject(node.properties) && isObjType && (!Object.hasOwn(node, 'default') || isPlainObject(node.default))) {
       collectDraft2020Entries(node.properties, `${fullKey}.`, owner, entries, normSeen);
       continue;
     }
@@ -168,7 +169,7 @@ function fmtType(lang, e) {
 }
 
 function fmtVal(lang, type, val) {
-  if (val === null) return lang === 'rust' ? 'None' : lang === 'go' ? 'nil' : 'null';
+  if (val === null) return lang === 'rust' ? 'None' : (lang === 'go' || lang === 'swift') ? 'nil' : 'null';
   if (type === 'bool') return val ? 'true' : 'false';
   if (type === 'int') return lang === 'kotlin' || lang === 'cs' ? `${val}L` : String(val);
   if (type === 'float') return fmtFloat(val);

@@ -15,7 +15,7 @@ import { isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
 const SOURCE_LOCALE = 'en';
 const BCP47_RE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?$/;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/;
+const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/u;
 
 const extractPlaceholders = (str) => [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort();
 
@@ -63,7 +63,8 @@ function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null), allow
     prefix === '' && !Object.values(obj).some((v) => isPlainObject(v) && (v.$group === true || (!isStructuredLeaf(v, true, loc, '<probe>') && Object.keys(v).some((k) => k !== 'value' && k !== 'description'))))
   );
   for (const k of Object.keys(obj)) {
-    if (k === '$group') continue;
+    if (k === '$group' && obj[k] === true) continue;
+    if (k === '$group') throw new Error(`contracts/i18n/${loc}.json "$group" at "${prefix || '<root>'}" must be boolean true`);
     if (k.length === 0) throw new Error(`contracts/i18n/${loc}.json forbids empty key at "${prefix || '<root>'}"`);
     if (RESERVED_KEYS.has(k)) throw new Error(`contracts/i18n/${loc}.json forbids reserved key "${k}"`);
     if (/[\r\n]/.test(k)) throw new Error(`${loc}.json key must not contain newlines: ${JSON.stringify(k)}`);

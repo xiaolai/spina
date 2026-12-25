@@ -192,7 +192,12 @@ function decodeGoString(lit) {
   const bytes = [];
   const pushStr = (s) => { for (const b of Buffer.from(s, 'utf8')) bytes.push(b); };
   for (let i = 0; i < raw.length; i++) {
-    if (raw[i] !== '\\' || i + 1 >= raw.length) { pushStr(raw[i]); continue; }
+    if (raw[i] !== '\\' || i + 1 >= raw.length) {
+      const cp = raw.codePointAt(i);
+      pushStr(String.fromCodePoint(cp));
+      if (cp > 0xffff) i++;
+      continue;
+    }
     const c = raw[++i];
     if (c === 'x' && /^[0-9A-Fa-f]{2}/.test(raw.slice(i + 1))) { bytes.push(parseInt(raw.slice(i + 1, i + 3), 16)); i += 2; }
     else if (/[0-7]/.test(c) && /^[0-7]{2}/.test(raw.slice(i + 1))) { bytes.push(parseInt(raw.slice(i, i + 3), 8)); i += 2; }
@@ -235,8 +240,9 @@ export function extractGoImports(goSource) {
       skipWs();
       if (s[i] === '(') {
         i++;
-        while (i < n && s[i] !== ')') {
+        while (i < n) {
           skipWs();
+          if (s[i] === ')') break;
           if (s[i] === '"' || s[i] === '`') { const lit = readLit(); if (lit) imports.push(decodeGoString(lit)); }
           else i++;
         }

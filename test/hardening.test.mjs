@@ -198,10 +198,10 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
     fs.writeFileSync(i18nZh, JSON.stringify({ files: { $leaf: true, plural: { other: '{n}' }, value: '{n}' }, 'files.plural': 'P' }) + '\n');
     assert.match(runCli(['gen', '--dir', appDir]).stderr, /synthetic key collision/i);
     const badTok = JSON.parse(fs.readFileSync(tPath, 'utf8'));
-    badTok.space.midAlias = { $type: 'dimension', $value: '{color.light.primary}' };
-    badTok.space.badAlias = { $type: 'dimension', $value: '{space.midAlias}' };
+    badTok.aliases = { mid: { $value: '{color.light.primary}' } };
+    badTok.space.badAlias = { $type: 'dimension', $value: '{aliases.mid}' };
     fs.writeFileSync(tPath, JSON.stringify(badTok, null, 2) + '\n');
-    assert.match(runCli(['gen', '--dir', appDir]).stderr, /Incompatible token alias \$type/i);
+    assert.match(runCli(['gen', '--dir', appDir]).stderr, /Incompatible token alias \$type "color" \(expected "dimension"\)/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

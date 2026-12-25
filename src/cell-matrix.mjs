@@ -127,8 +127,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
     let contractSha = '';
     let coreSha = '';
-    try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot); } catch {}
-    const compiledPlatforms = contractSha ? loadCompiledAbiManifest(repoRoot, contractSha, coreSha) : null;
+    try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot); } catch (err) {
+      errors.push(`INV_NO_SILENT_SKIP: failed hashing contract/core inputs for ABI verification: ${err.message}`);
+    }
+    const compiledPlatforms = (contractSha && coreSha) ? loadCompiledAbiManifest(repoRoot, contractSha, coreSha) : null;
     const bridgeFiles = {
       macos: 'apple/Generated/SpinaKernelBridge.generated.swift',
       ios: 'apple/Generated/SpinaKernelBridge.generated.swift',

@@ -213,16 +213,16 @@ export function writeFileAtomicExcl(absPath, content) {
   const dir = path.dirname(absPath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.spina-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644);
-  let closed = false;
+  let fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644);
   try {
     if (Buffer.isBuffer(content)) fs.writeFileSync(fd, content);
     else fs.writeFileSync(fd, content, 'utf8');
-    fs.closeSync(fd);
-    closed = true;
+    const toClose = fd;
+    fd = null;
+    fs.closeSync(toClose);
     fs.renameSync(tmp, absPath);
   } catch (err) {
-    if (!closed) try { fs.closeSync(fd); } catch {}
+    if (fd !== null) { const toClose = fd; fd = null; try { fs.closeSync(toClose); } catch {} }
     try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }

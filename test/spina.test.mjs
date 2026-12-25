@@ -89,7 +89,9 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({ ...abiManifest, contract_sha256: '0'.repeat(64) }) + '\n');
     const staleDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
     assert.equal(staleDev.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'UNPROVISIONED').length, 28);
-    assert.equal(runCheck(appDir, { mode: 'release' }).ok, false);
+    const staleRel = runCheck(appDir, { mode: 'release' });
+    assert.equal(staleRel.ok, false);
+    assert.ok(staleRel.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'UNPROVISIONED').length === 28);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

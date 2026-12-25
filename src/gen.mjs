@@ -177,24 +177,34 @@ export function runGen(repoRoot, { check = false } = {}) {
       const existed = fs.existsSync(abs);
       const prevContent = existed ? fs.readFileSync(abs) : null;
       if (prevContent && prevContent.equals(Buffer.from(item.content, 'utf8'))) continue;
-      backups.push({ abs, prevContent });
+      backups.push({ rel: item.relPath, abs, prevContent });
       writeFileAtomicExcl(abs, item.content);
       written.push(item.relPath);
     }
     for (const del of toDelete) {
       const safeDel = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, del.rel));
-      const st = fs.lstatSync(safeDel);
-      if (!st.isFile() || sha256File(safeDel) !== bundle.previousGeneratedMap[del.rel]) {
-        throw new Error(`Conflict: obsolete managed artifact "${del.rel}" changed during generation`);
+      const stageDel = path.join(path.dirname(safeDel), `.spina-del-${process.pid}-${Math.random().toString(16).slice(2, 10)}`);
+      fs.renameSync(safeDel, stageDel);
+      let snap;
+      try {
+        const st = fs.lstatSync(stageDel);
+        if (!st.isFile()) throw new Error(`Obsolete managed artifact "${del.rel}" is no longer a regular file`);
+        if (sha256File(stageDel) !== bundle.previousGeneratedMap[del.rel]) {
+          throw new Error(`Conflict: obsolete managed artifact "${del.rel}" changed during generation`);
+        }
+        snap = fs.readFileSync(stageDel);
+      } catch (err) {
+        try { fs.renameSync(stageDel, safeDel); } catch {}
+        throw err;
       }
-      backups.push({ abs: safeDel, prevContent: fs.readFileSync(safeDel) });
-      fs.rmSync(safeDel, { force: true });
+      backups.push({ rel: del.rel, abs: safeDel, prevContent: snap });
+      fs.rmSync(stageDel, { force: true });
       written.push(`removed:${del.rel}`);
     }
     const lockAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, 'spina.lock'));
     const prevLock = fs.existsSync(lockAbs) ? fs.readFileSync(lockAbs) : null;
     if (!prevLock || !prevLock.equals(Buffer.from(bundle.lockContent, 'utf8'))) {
-      backups.push({ abs: lockAbs, prevContent: prevLock });
+      backups.push({ rel: 'spina.lock', abs: lockAbs, prevContent: prevLock });
       writeFileAtomicExcl(lockAbs, bundle.lockContent);
       written.push('spina.lock');
     }
@@ -203,8 +213,9 @@ export function runGen(repoRoot, { check = false } = {}) {
     for (let i = backups.length - 1; i >= 0; i--) {
       const b = backups[i];
       try {
-        if (b.prevContent === null) fs.rmSync(b.abs, { force: true });
-        else writeFileAtomicExcl(b.abs, b.prevContent);
+        const safeRb = assertNoSymlinkEscape(repoRoot, b.rel ? path.join(repoRoot, b.rel) : b.abs);
+        if (b.prevContent === null) fs.rmSync(safeRb, { force: true });
+        else writeFileAtomicExcl(safeRb, b.prevContent);
       } catch (re) { rbErrs.push(`rollback failed for ${b.abs}: ${re.message}`); }
     }
     return { ok: false, errors: [err.message, ...rbErrs], written: [], drifted: [] };
