@@ -205,9 +205,23 @@ function starterTemplates(appName) {
   };
 }
 
-function writeIfMissingStrict(repoRoot, rel, content) {
+function mkdirTrackedAdopt(repoRoot, dirPath, createdDirs) {
+  const missing = [];
+  let cur = path.resolve(dirPath);
+  const root = path.resolve(repoRoot);
+  while (cur !== root && cur.startsWith(root + path.sep) && !fs.existsSync(cur)) {
+    missing.push(cur);
+    cur = path.dirname(cur);
+  }
+  for (const d of missing.reverse()) {
+    try { fs.mkdirSync(d); createdDirs.push(d); } catch (err) { if (!err || err.code !== 'EEXIST') throw err; }
+  }
+}
+
+function writeIfMissingStrict(repoRoot, rel, content, createdDirs = null) {
   const safe = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
-  fs.mkdirSync(path.dirname(safe), { recursive: true });
+  if (createdDirs) mkdirTrackedAdopt(repoRoot, path.dirname(safe), createdDirs);
+  else fs.mkdirSync(path.dirname(safe), { recursive: true });
   let fd;
   try {
     fd = fs.openSync(safe, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o644);
@@ -267,19 +281,25 @@ export function runAdopt(repoRoot, { write = false } = {}) {
 
   addPlan('spina.toml', formatSpinaToml(cfg));
   if (ratchetCount > 0) addPlan('spina.ratchet.json', JSON.stringify(proposedRatchet, null, 2) + '\n');
-  for (const [rel, body] of Object.entries(templates)) {
-    // Do not fabricate contracts/tokens.json or schema_v1.json if alternate contract exists? Still note missing checklist.
-    addPlan(rel, body);
-  }
+  for (const [rel, body] of Object.entries(templates)) addPlan(rel, body);
 
   const created = [];
+  const createdDirs = [];
   if (write) {
     for (const item of plannedWrites) {
       try {
-        if (writeIfMissingStrict(absRoot, item.rel, item.content)) created.push(item.rel);
+        if (writeIfMissingStrict(absRoot, item.rel, item.content, createdDirs)) created.push(item.rel);
         else skippedExisting.push(item.rel);
       } catch (err) {
-        return { ok: false, errors: [`adopt --write failed for ${item.rel}: ${err.message}`], created };
+        const rbErrors = [];
+        for (const rel of created.reverse()) {
+          try { fs.rmSync(assertNoSymlinkEscape(absRoot, path.join(absRoot, rel)), { force: true }); }
+          catch (re) { rbErrors.push(`rollback failed removing ${rel}: ${re.message}`); }
+        }
+        for (const d of createdDirs.reverse()) {
+          try { fs.rmdirSync(assertNoSymlinkEscape(absRoot, d)); } catch {}
+        }
+        return { ok: false, errors: [`adopt --write failed for ${item.rel}: ${err.message}`, ...rbErrors], created: [] };
       }
     }
   }

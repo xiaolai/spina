@@ -291,23 +291,24 @@ function exportedSymbolsMatch(binPath, expectedSyms) {
   } catch { return false; }
 }
 
-export function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests) {
+export function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests, { artifactPathOverride = null } = {}) {
   if (!isPlainObject(rec) || typeof rec.artifact_path !== 'string' || typeof rec.artifact_sha256 !== 'string' || !Array.isArray(rec.symbols)) return null;
   if (!/^[0-9a-f]{64}$/.test(rec.artifact_sha256) || seenDigests.has(rec.artifact_sha256)) return null;
+  const symSet = new Set(rec.symbols);
+  if (rec.symbols.length !== CABI_BYTES_SYMBOLS.length || !CABI_BYTES_SYMBOLS.every((s) => symSet.has(s))) return null;
+  const checkRel = artifactPathOverride ?? rec.artifact_path;
   let safe;
-  try { safe = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rec.artifact_path)); } catch { return null; }
+  try { safe = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, checkRel)); } catch { return null; }
   let st;
   try { st = fs.lstatSync(safe); } catch { return null; }
   if (!st.isFile() || sha256File(safe) !== rec.artifact_sha256) return null;
   const buf = fs.readFileSync(safe);
   if (!matchesPlatformFormat(platform, buf)) return null;
-  if (rec.symbols.length > 0) {
-    const isWasm = platform === 'web';
-    const okSyms = isWasm ? wasmExportsMatch(buf, rec.symbols) : exportedSymbolsMatch(safe, rec.symbols);
-    if (!okSyms) return null;
-  }
+  const isWasm = platform === 'web';
+  const okSyms = isWasm ? wasmExportsMatch(buf, CABI_BYTES_SYMBOLS) : exportedSymbolsMatch(safe, CABI_BYTES_SYMBOLS);
+  if (!okSyms) return null;
   seenDigests.add(rec.artifact_sha256);
-  return rec.symbols;
+  return [...CABI_BYTES_SYMBOLS];
 }
 
 function loadCompiledAbiManifest(repoRoot, contractSha256, coreSha256) {

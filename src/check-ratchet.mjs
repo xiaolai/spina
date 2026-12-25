@@ -72,11 +72,13 @@ function normalizeRatchetKey(section, key) {
 
 const ALLOWED_RATCHET_SET = new Set(ALLOWED_RATCHET_KEYS);
 
-export function validateRatchetObject(obj, label) {
+export function validateRatchetObject(obj, label, { strictKeys = true } = {}) {
   if (!isPlainObject(obj)) return `${label} must be a plain JSON object`;
-  for (const k of Object.keys(obj)) {
-    if (!ALLOWED_RATCHET_SET.has(k)) {
-      return `unknown key "${k}" in ${label} (allowed: ${ALLOWED_RATCHET_KEYS.join(', ')})`;
+  if (strictKeys) {
+    for (const k of Object.keys(obj)) {
+      if (!ALLOWED_RATCHET_SET.has(k)) {
+        return `unknown key "${k}" in ${label} (allowed: ${ALLOWED_RATCHET_KEYS.join(', ')})`;
+      }
     }
   }
   if (Object.hasOwn(obj, 'schema_version') && obj.schema_version !== 1) {
@@ -229,12 +231,12 @@ function readGitRatchetBaseline(repoRoot, ratchetFile) {
   }
 }
 
-function parseGitBaseline(gitBase, ratchetFile) {
+function parseGitBaseline(gitBase, ratchetFile, { strictKeys = false } = {}) {
   try {
     const dup = findDuplicateJsonKey(gitBase.text);
     if (dup !== null) return { error: `INV_ONE_OWNER_RATCHET: duplicate JSON key "${dup}" in ${gitBase.ref}:${ratchetFile}` };
     const parsed = JSON.parse(gitBase.text);
-    const pErr = validateRatchetObject(parsed, `${gitBase.ref}:${ratchetFile}`);
+    const pErr = validateRatchetObject(parsed, `${gitBase.ref}:${ratchetFile}`, { strictKeys });
     if (pErr) return { error: `INV_ONE_OWNER_RATCHET: ${pErr}` };
     return { value: parsed };
   } catch (err) {

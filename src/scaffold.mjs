@@ -12,6 +12,7 @@ import {
   DEFAULT_LEAK_PATTERNS_REF,
   DEFAULT_PLATFORMS,
   SPINA_SCHEMA_VERSION,
+  isManagedOutputPath,
   resolvePaths,
 } from './constants.mjs';
 import { defaultAdaptiveDoc, loadAdaptiveContract } from './adaptive.mjs';
@@ -19,7 +20,7 @@ import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { formatSpinaToml, assertNoSymlinkEscape, sha256File } from './hash.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { DEFAULT_VIEWPORTS, REMOVE_PLATFORM_CODES, canRemovePlatform } from './lifecycle.mjs';
-import { readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
+import { writeFileAtomicExcl } from './utils.mjs';
 
 const CABI_CORE_LIB_RS = `//! Control-plane reducer crate (cabi-bytes v1).
 //! catch_unwind is mandatory at extern "C" boundaries only (never in core-rt).
@@ -70,8 +71,11 @@ pub extern "C" fn spina_kernel_abi_version() -> u32 {
     1
 }
 
+/// # Safety
+/// - \`out_handle\` and \`out_buf\` must be valid, writable, non-null pointers.
+/// - If \`cfg_len > 0\`, \`cfg_ptr\` must be valid for reads of \`cfg_len\` bytes.
 #[no_mangle]
-pub extern "C" fn spina_kernel_open(
+pub unsafe extern "C" fn spina_kernel_open(
     cfg_ptr: *const u8,
     cfg_len: usize,
     out_handle: *mut *mut SpinaKernelHandle,
@@ -82,18 +86,19 @@ pub extern "C" fn spina_kernel_open(
             return -1;
         }
         let state = Box::new(KernelState { open: true });
-        // Safety: out_handle and out_buf validated non-null above.
-        unsafe {
-            *out_handle = Box::into_raw(state) as *mut SpinaKernelHandle;
-            *out_buf = empty_buf();
-        }
+        *out_handle = Box::into_raw(state) as *mut SpinaKernelHandle;
+        *out_buf = empty_buf();
         0
     }))
     .unwrap_or(-1)
 }
 
+/// # Safety
+/// - \`handle\` must be a live handle returned by \`spina_kernel_open\` and not yet closed.
+/// - \`out_buf\` must be a valid, writable, non-null pointer.
+/// - If \`cmd_len > 0\`, \`cmd_ptr\` must be valid for reads of \`cmd_len\` bytes.
 #[no_mangle]
-pub extern "C" fn spina_kernel_dispatch(
+pub unsafe extern "C" fn spina_kernel_dispatch(
     handle: *mut SpinaKernelHandle,
     cmd_ptr: *const u8,
     cmd_len: usize,
@@ -103,24 +108,24 @@ pub extern "C" fn spina_kernel_dispatch(
         if handle.is_null() || out_buf.is_null() || (cmd_len > 0 && cmd_ptr.is_null()) {
             return -1;
         }
-        // Safety: handle originates from spina_kernel_open; pointers validated above.
         let cmd_bytes = if cmd_len == 0 {
             &[]
         } else {
-            unsafe { slice::from_raw_parts(cmd_ptr, cmd_len) }
+            slice::from_raw_parts(cmd_ptr, cmd_len)
         };
         let cmd = std::str::from_utf8(cmd_bytes).unwrap_or("");
         let reply = handle_command(cmd).as_bytes().to_vec();
-        unsafe {
-            *out_buf = vec_to_buf(reply);
-        }
+        *out_buf = vec_to_buf(reply);
         0
     }))
     .unwrap_or(-1)
 }
 
+/// # Safety
+/// - \`handle\` must be a live handle returned by \`spina_kernel_open\` and not yet closed.
+/// - \`out_buf\` must be a valid, writable, non-null pointer.
 #[no_mangle]
-pub extern "C" fn spina_kernel_snapshot(
+pub unsafe extern "C" fn spina_kernel_snapshot(
     handle: *mut SpinaKernelHandle,
     out_buf: *mut SpinaBuf,
 ) -> i32 {
@@ -128,19 +133,19 @@ pub extern "C" fn spina_kernel_snapshot(
         if handle.is_null() || out_buf.is_null() {
             return -1;
         }
-        // Safety: handle originates from spina_kernel_open; out_buf validated non-null.
-        let state = unsafe { &*(handle as *const KernelState) };
+        let state = &*(handle as *const KernelState);
         let payload = if state.open { b"{\\"open\\":true}".to_vec() } else { b"{\\"open\\":false}".to_vec() };
-        unsafe {
-            *out_buf = vec_to_buf(payload);
-        }
+        *out_buf = vec_to_buf(payload);
         0
     }))
     .unwrap_or(-1)
 }
 
+/// # Safety
+/// - \`handle\` must be a live handle returned by \`spina_kernel_open\` and not yet closed.
+/// - \`out_buf\` must be a valid, writable, non-null pointer.
 #[no_mangle]
-pub extern "C" fn spina_kernel_poll_effects(
+pub unsafe extern "C" fn spina_kernel_poll_effects(
     handle: *mut SpinaKernelHandle,
     _max_items: u32,
     out_buf: *mut SpinaBuf,
@@ -149,35 +154,30 @@ pub extern "C" fn spina_kernel_poll_effects(
         if handle.is_null() || out_buf.is_null() {
             return -1;
         }
-        // Safety: out_buf validated non-null above.
-        unsafe {
-            *out_buf = empty_buf();
-        }
+        *out_buf = empty_buf();
         0
     }))
     .unwrap_or(-1)
 }
 
+/// # Safety
+/// - \`handle\` must be null or a live handle returned by \`spina_kernel_open\` and closed at most once.
 #[no_mangle]
-pub extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
+pub unsafe extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !handle.is_null() {
-            // Safety: handle originates from Box::into_raw in spina_kernel_open.
-            unsafe {
-                drop(Box::from_raw(handle as *mut KernelState));
-            }
+            drop(Box::from_raw(handle as *mut KernelState));
         }
     }));
 }
 
+/// # Safety
+/// - \`buf\` must have been produced by this library's allocator (or have \`ptr == null\` / \`cap == 0\`) and freed at most once.
 #[no_mangle]
-pub extern "C" fn spina_buf_free(buf: SpinaBuf) {
+pub unsafe extern "C" fn spina_buf_free(buf: SpinaBuf) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !buf.ptr.is_null() && buf.cap > 0 {
-            // Safety: buf originates from vec_to_buf (ManuallyDrop<Vec<u8>>).
-            unsafe {
-                drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
-            }
+            drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
         }
     }));
 }
@@ -520,17 +520,19 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
   Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
 
-  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
-  const prevGen = lockLoaded.ok && lockLoaded.value?.generated ? lockLoaded.value.generated : {};
   if (nextPlatforms.length > 0 && isTccDep === 0) {
     try {
       const nextBundle = buildAllArtifacts(repoRoot, updated);
       const nextSet = new Set(nextBundle.outputs.map((o) => o.relPath));
-      for (const [oldRel, lockedSha] of Object.entries(prevGen)) {
+      const prevCfg = nextBundle.previousPaths ? { paths: nextBundle.previousPaths } : null;
+      for (const [oldRel, lockedSha] of Object.entries(nextBundle.previousGeneratedMap)) {
         if (nextSet.has(oldRel)) continue;
-        const abs = path.join(repoRoot, oldRel);
-        if (!fs.existsSync(abs) || !fs.lstatSync(abs).isFile()) continue;
-        if (sha256File(abs) !== lockedSha) { hasLocalEdits = 1; localEditFiles.push(oldRel); }
+        if (!isManagedOutputPath(oldRel, config) && !isManagedOutputPath(oldRel, prevCfg)) continue;
+        const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, oldRel));
+        let st;
+        try { st = fs.lstatSync(abs); } catch (err) { if (err && err.code === 'ENOENT') continue; throw err; }
+        if (!st.isFile()) { hasLocalEdits = 1; localEditFiles.push(oldRel); continue; }
+        if (typeof lockedSha !== 'string' || sha256File(abs) !== lockedSha) { hasLocalEdits = 1; localEditFiles.push(oldRel); }
       }
     } catch (err) {
       return { ok: false, errors: [err.message] };

@@ -18,11 +18,16 @@ function sortObj(obj) {
   return Object.fromEntries(Object.keys(obj).sort(cmpCodeUnit).map((k) => [k, obj[k]]));
 }
 
+function normalizeLookupKey(section, key) {
+  if (section === 'store_aggregates') return key;
+  return path.posix.normalize(key.replace(/\\/g, '/'));
+}
+
 function measureLookup(scan) {
   return {
-    store_files: (k) => scan.storeFileLocs.get(k),
+    store_files: (k) => scan.storeFileLocs.get(normalizeLookupKey('store_files', k)),
     store_aggregates: (k) => scan.storeGroups.get(k)?.total ?? scan.legacyGroups.get(k)?.total,
-    go_files: (k) => scan.goFileLocs.get(k),
+    go_files: (k) => scan.goFileLocs.get(normalizeLookupKey('go_files', k)),
   };
 }
 
@@ -135,6 +140,15 @@ export function ratchetStatus(repoRoot) {
   const loaded = readJsonSafe(rp.abs, rp.rel, { rejectDuplicateKeys: true, allowMissing: true });
   if (!loaded.ok) return { ok: false, errors: [loaded.error] };
   if (loaded.missing) {
+    if (config.guards.ratchet_file) {
+      return {
+        ok: false,
+        ratchet_file: rp.rel,
+        entries: [],
+        summary: { total: 0, ok: 0, tightenable: 0, over_cap: 0, gone: 0, reclaimable_loc: 0 },
+        errors: [`INV_ONE_OWNER_RATCHET: configured guards.ratchet_file "${rp.rel}" is missing`],
+      };
+    }
     return {
       ok: true,
       ratchet_file: null,
@@ -220,7 +234,7 @@ export function ratchetTighten(repoRoot, { dryRun = false } = {}) {
         removed.push({ section, key, prev_cap: prevCap, reason: 'gone' });
         continue;
       }
-      if (measured <= ceil) {
+      if (prevCap > ceil && measured <= ceil) {
         removed.push({ section, key, prev_cap: prevCap, measured_loc: measured, reason: 'under_ceiling' });
         continue;
       }

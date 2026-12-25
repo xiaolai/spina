@@ -12,7 +12,7 @@ import { loadSpinaConfig } from './config.mjs';
 import { loadAdaptiveContract } from './adaptive.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
-import { detectLocalRustTargets, detectToolchains, verifyPlatformAbiRecord } from './cell-matrix.mjs';
+import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
 import { assertNoSymlinkEscape, formatSpinaToml, hashContractsDir, hashCoreSources, inventoryRepo, sha256String } from './hash.mjs';
 import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, stripGeneratedBanner } from './lifecycle.mjs';
@@ -243,9 +243,12 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
   }
 }
 
+const hasXcstringsTool = () => { if (process.platform !== 'darwin') return false; try { execFileSync('xcrun', ['--find', 'xcstringstool'], { stdio: 'ignore' }); return true; } catch { return false; } };
+const hasWinui3Xaml = () => process.platform === 'win32' && hasBinary('XamlCompiler.exe');
+const hasGtk4Local = () => { try { execFileSync('pkg-config', ['--exists', 'gtk4'], { stdio: 'ignore' }); return true; } catch { return false; } };
+
 export function runDoctor(repoRoot) {
   const rustTargets = detectLocalRustTargets();
-  const tc = detectToolchains().map;
   const sec = resolveSecretCatalog();
   const toolStatus = {
     node: hasBinary('node') ? 'FOUND' : 'UNPROVISIONED',
@@ -257,17 +260,17 @@ export function runDoctor(repoRoot) {
     swiftc: hasBinary('swiftc') ? 'FOUND' : 'UNPROVISIONED',
     macos_sdk: hasSdkPath('macosx') ? 'FOUND' : 'UNPROVISIONED',
     ios_sdk: hasSdkPath('iphoneos') ? 'FOUND' : 'UNPROVISIONED',
-    xcstringstool: process.platform === 'darwin' && hasBinary('xcrun') ? 'FOUND' : 'UNPROVISIONED',
+    xcstringstool: hasXcstringsTool() ? 'FOUND' : 'UNPROVISIONED',
     go: hasBinary('go') ? 'FOUND' : 'UNPROVISIONED',
     dotnet: hasBinary('dotnet') ? 'FOUND' : 'UNPROVISIONED',
     tsc: hasBinary('tsc') ? 'FOUND' : 'UNPROVISIONED',
     msgfmt: hasBinary('msgfmt') ? 'FOUND' : 'UNPROVISIONED',
     xmllint: hasBinary('xmllint') ? 'FOUND' : 'UNPROVISIONED',
-    gtk4: tc.linux ? 'FOUND' : 'UNPROVISIONED',
+    gtk4: hasBinary('cargo') && hasGtk4Local() ? 'FOUND' : 'UNPROVISIONED',
     kotlinc: hasBinary('kotlinc') ? 'FOUND' : 'UNPROVISIONED',
     aapt2: hasBinary('aapt2') ? 'FOUND' : 'UNPROVISIONED',
     hvigorw: hasBinary('hvigorw') ? 'FOUND' : 'UNPROVISIONED',
-    winui3_xaml: tc.windows ? 'FOUND' : 'UNPROVISIONED',
+    winui3_xaml: hasWinui3Xaml() ? 'FOUND' : 'UNPROVISIONED',
     'secret_patterns.json': sec.status,
   };
 
@@ -322,7 +325,7 @@ export function runStatus(repoRoot) {
     app_name: config.app_name,
     archetype: config.archetype,
     platforms: config.platforms,
-    spina_version: {
+    versions: {
       cli: SPINA_VERSION,
       pin: config.spina_version ?? null,
       lock: lockLoaded.ok && lockLoaded.value ? (lockLoaded.value.spina_version ?? null) : null,

@@ -15,9 +15,8 @@ import { buildGateReceipt, jsonEnvelope } from '../src/lifecycle.mjs';
 import { runAdopt } from '../src/adopt.mjs';
 import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runUpgrade } from '../src/ops.mjs';
-import { gitState, initCi, installHooks, readLedger, runGate } from '../src/gate.mjs';
+import { gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
-import { writeFileAtomicExcl } from '../src/utils.mjs';
 
 const COMMANDS = {
   init: {
@@ -161,10 +160,29 @@ function main() {
     const name = positionals[0];
     if (!name) { failUsage('spina init requires <name>', opts.json); return; }
     const targetDir = opts.dir ? dir : path.resolve(process.cwd(), name);
+    const preErrors = [];
+    if (opts.withCi) {
+      if (opts.withCi !== 'github' && opts.withCi !== 'legion') preErrors.push(`Unknown CI provider "${opts.withCi}" (expected "github" or "legion")`);
+      else {
+        const ciRel = opts.withCi === 'github' ? '.github/workflows/spina.yml' : '.legion/verification.yaml';
+        if (fs.existsSync(path.join(targetDir, ciRel))) preErrors.push(`Refusing to overwrite existing CI file "${ciRel}"`);
+      }
+    }
+    if (opts.withHooks && !gitState(targetDir).inGit) preErrors.push('--with-hooks requires an existing git repository (run "git init" first)');
+    if (preErrors.length > 0) { emit(fullCmd, opts, { ok: false, errors: preErrors }, () => {}); return; }
+    const existedBefore = fs.existsSync(targetDir);
     const platforms = opts.platforms ? opts.platforms.split(',').map((s) => s.trim()).filter(Boolean) : [];
     const res = initProject(targetDir, { ...opts, name, platforms });
-    if (res.ok && !opts.dryRun && opts.withCi) { const ci = initCi(targetDir, { provider: opts.withCi }); if (!ci.ok) { emit(fullCmd, opts, ci, () => {}); return; } res.ci = ci.path; }
-    if (res.ok && !opts.dryRun && opts.withHooks) { const hk = installHooks(targetDir, {}); if (!hk.ok) { emit(fullCmd, opts, hk, () => {}); return; } res.hooks = hk.installed; }
+    if (res.ok && !opts.dryRun && opts.withCi) {
+      const ci = initCi(targetDir, { provider: opts.withCi });
+      if (!ci.ok) { if (!existedBefore) try { fs.rmSync(targetDir, { recursive: true, force: true }); } catch {} emit(fullCmd, opts, ci, () => {}); return; }
+      res.ci = ci.path;
+    }
+    if (res.ok && !opts.dryRun && opts.withHooks) {
+      const hk = installHooks(targetDir, {});
+      if (!hk.ok) { if (!existedBefore) try { fs.rmSync(targetDir, { recursive: true, force: true }); } catch {} emit(fullCmd, opts, hk, () => {}); return; }
+      res.hooks = hk.installed;
+    }
     emit(fullCmd, opts, res, () => console.log(res.dry_run
       ? `DRY-RUN init ${res.config.app_name} -> ${targetDir} (${res.planned_files.length} planned)`
       : `OK init ${res.config.app_name} (${res.config.archetype}) -> ${targetDir} [${res.config.platforms.join(', ')}] (${res.generated_count} generated)`));
@@ -207,10 +225,12 @@ function main() {
       try { cSha = hashContractsDir(dir).contractSha256; } catch {}
       const gs = gitState(dir);
       const rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
-      const rAbs = path.resolve(opts.receipt);
-      if (fs.existsSync(rAbs) && fs.lstatSync(rAbs).isSymbolicLink()) { failUsage(`Refusing to overwrite symlink receipt: ${rAbs}`, opts.json); return; }
-      writeFileAtomicExcl(rAbs, JSON.stringify(rec, null, 2) + '\n');
-      res.receipt_path = rAbs;
+      try {
+        res.receipt_path = writeReceiptSafe(opts.receipt, rec);
+      } catch (err) {
+        res.ok = false;
+        res.errors.push(`Failed writing receipt: ${err.message}`);
+      }
     }
     if (opts.json) console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, res), null, 2));
     else {

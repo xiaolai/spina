@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { SPINA_VERSION } from '../src/constants.mjs';
 import { hashCoreSources } from '../src/hash.mjs';
 import { loadSpinaConfig } from '../src/config.mjs';
+import { detectLocalRustTargets } from '../src/cell-matrix.mjs';
 import { runCheck } from '../src/check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -131,36 +132,95 @@ test('B4: cell-matrix attributes Android drift only to android (never blames and
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('Real abi build & abi verify compile 7-symbol core/src/lib.rs (macOS, iOS, WASM32), keep core_sha256 stable, reject tampering', () => {
+test('Real abi build & abi verify compile 7-symbol core/src/lib.rs (host-aware), execute all 7 C-ABI fns at runtime, keep core_sha256 stable, reject empty symbols & tampering', () => {
   const root = mkTmp();
   const dir = path.join(root, 'abidemo');
   try {
     assert.equal(runCli(['init', 'abidemo', '--dir', dir, '--archetype', 'inproc', '--all']).status, 0);
     const cfg = loadSpinaConfig(dir).config;
     const coreShaBefore = hashCoreSources(dir, cfg);
+    const targets = new Set(detectLocalRustTargets());
+    const expectedBuilt = [
+      ...(process.platform === 'darwin' && targets.has('aarch64-apple-ios') ? ['ios'] : []),
+      ...(process.platform === 'darwin' ? ['macos'] : []),
+      ...(process.platform === 'linux' ? ['linux'] : []),
+      ...(targets.has('wasm32-unknown-unknown') ? ['web'] : []),
+    ].sort();
 
     const buildRes = runCli(['abi', 'build', '--dir', dir, '--json']);
     assert.equal(buildRes.status, 0, buildRes.stdout + buildRes.stderr);
     const bJson = JSON.parse(buildRes.stdout);
-    assert.deepEqual(bJson.built, ['ios', 'macos', 'web']);
+    assert.deepEqual(bJson.built, expectedBuilt);
     assert.equal(bJson.core_sha256, coreShaBefore);
     assert.equal(hashCoreSources(dir, cfg), coreShaBefore);
     assert.ok(bJson.unprovisioned.some((u) => u.platform === 'android'));
     assert.ok(bJson.unprovisioned.some((u) => u.platform === 'harmony'));
     assert.ok(bJson.unprovisioned.some((u) => u.platform === 'windows'));
-    assert.ok(fs.existsSync(path.join(dir, 'generated/artifacts/macos.dylib')));
-    assert.ok(fs.existsSync(path.join(dir, 'generated/artifacts/ios.dylib')));
-    assert.ok(fs.existsSync(path.join(dir, 'generated/artifacts/web.wasm')));
 
     const verOk = runCli(['abi', 'verify', '--dir', dir, '--json']);
     assert.equal(verOk.status, 0, verOk.stdout + verOk.stderr);
-    assert.deepEqual(JSON.parse(verOk.stdout).verified, ['ios', 'macos', 'web']);
+    assert.deepEqual(JSON.parse(verOk.stdout).verified, expectedBuilt);
+
+    // P1-24: real runtime execution of all 7 extern "C" functions on host macOS dylib
+    if (process.platform === 'darwin' && expectedBuilt.includes('macos')) {
+      const probeC = path.join(root, 'abi_probe.c');
+      const probeBin = path.join(root, 'abi_probe');
+      fs.writeFileSync(probeC, `#include <assert.h>
+#include <string.h>
+#include "spina_kernel.h"
+int main(void) {
+  assert(spina_kernel_abi_version() == 1u);
+  SpinaKernelHandle *h = NULL; SpinaBuf b = {0};
+  assert(spina_kernel_open(NULL, 0, NULL, &b) == -1);
+  assert(spina_kernel_open(NULL, 0, &h, &b) == 0 && h != NULL && b.ptr == NULL);
+  const char *ping = "spina.ping";
+  assert(spina_kernel_dispatch(h, (const uint8_t *)ping, strlen(ping), &b) == 0);
+  assert(b.len == 4 && memcmp(b.ptr, "pong", 4) == 0); spina_buf_free(b);
+  const char *unk = "nope";
+  assert(spina_kernel_dispatch(h, (const uint8_t *)unk, strlen(unk), &b) == 0);
+  assert(b.len == 7 && memcmp(b.ptr, "unknown", 7) == 0); spina_buf_free(b);
+  assert(spina_kernel_snapshot(h, &b) == 0);
+  assert(b.len == 13 && memcmp(b.ptr, "{\\"open\\":true}", 13) == 0); spina_buf_free(b);
+  assert(spina_kernel_poll_effects(h, 4, &b) == 0 && b.ptr == NULL && b.len == 0);
+  assert(spina_kernel_dispatch(NULL, (const uint8_t *)ping, strlen(ping), &b) == -1);
+  spina_kernel_close(h);
+  return 0;
+}
+`);
+      execFileSync('cc', ['-I', path.join(dir, 'core/include'), probeC, path.join(dir, 'generated/artifacts/macos.dylib'), '-Wl,-rpath,' + path.join(dir, 'generated/artifacts'), '-o', probeBin]);
+      execFileSync(probeBin);
+    }
+
+    // P0-1: empty symbols: [] MUST fail abi verify, doctor, and status
+    const manifestPath = path.join(dir, 'generated/abi-verified.json');
+    const origManifest = fs.readFileSync(manifestPath, 'utf8');
+    const badSym = JSON.parse(origManifest);
+    if (badSym.platforms.web) {
+      badSym.platforms.web.symbols = [];
+      fs.writeFileSync(manifestPath, JSON.stringify(badSym, null, 2) + '\n');
+      assert.equal(runCli(['abi', 'verify', '--dir', dir, '--json']).status, 1);
+      assert.equal(JSON.parse(runCli(['doctor', '--dir', dir, '--json']).stdout).abi.status, 'FAIL');
+      assert.equal(JSON.parse(runCli(['status', '--dir', dir, '--json']).stdout).abi.status, 'FAIL');
+      fs.writeFileSync(manifestPath, origManifest);
+    }
+
+    // P0-3: failed build leaves previous valid binaries intact
+    const macDylib = path.join(dir, 'generated/artifacts/macos.dylib');
+    const macBefore = fs.existsSync(macDylib) ? fs.readFileSync(macDylib) : null;
+    const libPath = path.join(dir, 'core/src/lib.rs');
+    const origLib = fs.readFileSync(libPath, 'utf8');
+    fs.writeFileSync(libPath, origLib + '\n#[no_mangle] pub fn broken() { let x = ; }\n');
+    assert.equal(runCli(['abi', 'build', '--platforms', 'macos', '--dir', dir, '--json']).status, 1);
+    if (macBefore) assert.equal(Buffer.compare(fs.readFileSync(macDylib), macBefore), 0);
+    fs.writeFileSync(libPath, origLib);
 
     // Tamper with binary -> abi verify fails closed
-    fs.appendFileSync(path.join(dir, 'generated/artifacts/web.wasm'), Buffer.from([0xff]));
-    const verBad = runCli(['abi', 'verify', '--dir', dir, '--json']);
-    assert.equal(verBad.status, 1);
-    assert.match(JSON.parse(verBad.stdout).errors.join('\n'), /failed verification for "web"/i);
+    if (expectedBuilt.includes('web')) {
+      fs.appendFileSync(path.join(dir, 'generated/artifacts/web.wasm'), Buffer.from([0xff]));
+      const verBad = runCli(['abi', 'verify', '--dir', dir, '--json']);
+      assert.equal(verBad.status, 1);
+      assert.match(JSON.parse(verBad.stdout).errors.join('\n'), /failed verification for "web"/i);
+    }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -339,6 +399,8 @@ test('adopt dry-run & write, gate run/install-hooks/init-ci, read-only ledger, d
     assert.equal(doc.toolchains.hvigorw, 'UNPROVISIONED');
     const st = JSON.parse(runCli(['status', '--dir', gDir, '--json']).stdout);
     assert.equal(st.command, 'status');
+    assert.equal(st.spina_version, SPINA_VERSION);
+    assert.equal(st.versions.cli, SPINA_VERSION);
     assert.equal(st.app_name, 'gov');
 
     // --only forbidden in release, allowed in dev; --skip* exit 2 everywhere
@@ -346,5 +408,108 @@ test('adopt dry-run & write, gate run/install-hooks/init-ci, read-only ledger, d
     const onlyDev = runCli(['check', '--mode', 'dev', '--only', 'INV_SPINA_CLEAN_GEN', '--explain', '--dir', gDir, '--json']);
     assert.equal(JSON.parse(onlyDev.stdout).invariants.INV_ONE_OWNER_RATCHET.display_status, 'NOT_REQUESTED');
     assert.equal(runCli(['doctor', '--skip-check', '--dir', gDir, '--json']).status, 2);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Audit R1 regressions: receipt safety, ratchet alias/strict cap/legacy migration, XML banner diff, init rollback, Cargo ABI, ledger limit/delete', () => {
+  const root = mkTmp();
+  try {
+    // P1-11: init --with-hooks outside git fails cleanly with no directory created
+    const noGit = path.join(root, 'nogit');
+    assert.equal(runCli(['init', 'nogit', '--dir', noGit, '--with-hooks', '--json']).status, 1);
+    assert.ok(!fs.existsSync(noGit));
+
+    // P0-5 / P1-14: --receipt refuses to overwrite spina.toml and handles invalid parent as JSON error
+    const dir = path.join(root, 'reg');
+    assert.equal(runCli(['init', 'reg', '--dir', dir, '--platforms', 'macos,android,windows,web']).status, 0);
+    const origToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
+    const badRec = runCli(['check', '--receipt', path.join(dir, 'spina.toml'), '--dir', dir, '--json']);
+    assert.equal(badRec.status, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'), origToml);
+    const badDirRec = runCli(['check', '--receipt', dir, '--dir', dir, '--json']);
+    assert.equal(badDirRec.status, 1);
+    assert.match(JSON.parse(badDirRec.stdout).errors.join('\n'), /non-file/i);
+
+    // P0-9: GitHub workflow has fetch-depth: 0 and installs spina
+    assert.equal(runCli(['gate', 'init-ci', '--provider', 'github', '--dir', dir, '--json']).status, 0);
+    const wf = fs.readFileSync(path.join(dir, '.github/workflows/spina.yml'), 'utf8');
+    assert.match(wf, /fetch-depth:\s*0/);
+    assert.match(wf, /npm install --global/);
+
+    // P1-17: XML declaration line 1 + @generated banner line 2 -> BANNER_ONLY
+    const xmlRel = 'android/generated/res/values/strings.xml';
+    const reswRel = 'windows/Generated/Strings/en-US/Resources.resw';
+    const lp = path.join(dir, 'spina.lock');
+    const lk = JSON.parse(fs.readFileSync(lp, 'utf8'));
+    for (const r of [xmlRel, reswRel]) {
+      const p = path.join(dir, r);
+      const oldTxt = fs.readFileSync(p, 'utf8').replace(`spina ${SPINA_VERSION}`, 'spina 0.1.1');
+      fs.writeFileSync(p, oldTxt);
+      lk.generated[r] = requireHashSync().sha256String(oldTxt);
+    }
+    lk.spina_version = '0.1.1';
+    fs.writeFileSync(lp, JSON.stringify(lk, null, 2) + '\n');
+    const dXml = JSON.parse(runCli(['diff', '--dir', dir, '--json']).stdout);
+    assert.equal(dXml.summary.BANNER_ONLY, 2);
+    assert.equal(dXml.summary.SEMANTIC_GEN_DRIFT, 0);
+    assert.equal(runCli(['upgrade', '--dir', dir, '--json']).status, 0);
+
+    // P0-7 / P0-8 / P1-18 / P1-19: ratchet normalized alias, stricter-than-ceiling cap, missing file, legacy history repair
+    fs.writeFileSync(path.join(dir, 'spina.toml'), origToml.replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
+    assert.equal(runCli(['ratchet', 'status', '--dir', dir, '--json']).status, 1); // P1-18 missing configured ratchet
+    fs.mkdirSync(path.join(dir, 'apple/Sources'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'apple/Sources/AliasStore.swift'), makeLines(540));
+    fs.writeFileSync(path.join(dir, 'apple/Sources/TightStore.swift'), makeLines(390));
+    fs.writeFileSync(path.join(dir, 'spina.ratchet.json'), JSON.stringify({
+      schema_version: 1,
+      store_files: { './apple/Sources/AliasStore.swift': 560, 'apple/Sources/TightStore.swift': 400 },
+      store_aggregates: {},
+      go_files: {},
+      tracked_shell_files: { 'web/src/app.ts': 100 },
+    }));
+    initGit(dir, 'legacy commit with unknown key');
+    fs.writeFileSync(path.join(dir, 'spina.ratchet.json'), JSON.stringify({
+      schema_version: 1,
+      store_files: { './apple/Sources/AliasStore.swift': 560, 'apple/Sources/TightStore.swift': 400 },
+      store_aggregates: {},
+      go_files: {},
+    }));
+    initGit(dir, 'remove tracked_shell_files');
+    const repaired = JSON.parse(runCli(['check', '--mode', 'dev', '--dir', dir, '--json'], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,android,windows,web' } }).stdout);
+    assert.equal(repaired.invariants.INV_ONE_OWNER_RATCHET.ok, true, JSON.stringify(repaired.invariants.INV_ONE_OWNER_RATCHET.errors));
+
+    fs.writeFileSync(path.join(dir, 'apple/Sources/TightStore.swift'), makeLines(450));
+    const tightened = JSON.parse(runCli(['ratchet', 'tighten', '--dir', dir, '--json']).stdout);
+    assert.equal(tightened.ratchet.store_files['./apple/Sources/AliasStore.swift'], 540);
+    assert.equal(tightened.ratchet.store_files['apple/Sources/TightStore.swift'], 400);
+
+    // P1-16: ledger --limit 1 computes real predecessor delta & deletion delta
+    fs.writeFileSync(path.join(dir, 'spina.ratchet.json'), JSON.stringify({ schema_version: 1, store_files: { './apple/Sources/AliasStore.swift': 530 }, store_aggregates: {}, go_files: {} }));
+    initGit(dir, 'lower cap');
+    const led1 = JSON.parse(runCli(['ledger', '--limit', '1', '--dir', dir, '--json']).stdout);
+    assert.equal(led1.events[0].ratchet_deltas['store_files../apple/Sources/AliasStore.swift']?.delta, -30);
+    fs.rmSync(path.join(dir, 'spina.ratchet.json'));
+    initGit(dir, 'delete ratchet');
+    const ledDel = JSON.parse(runCli(['ledger', '--limit', '1', '--dir', dir, '--json']).stdout);
+    assert.equal(ledDel.events[0].ratchet_deltas['store_files../apple/Sources/AliasStore.swift']?.next, null);
+
+    // P0-2 / P1-10: real Cargo cdylib build (creates Cargo.lock on first build) passes abi verify immediately
+    const cDir = path.join(root, 'cargoabi');
+    assert.equal(runCli(['init', 'cargoabi', '--dir', cDir, '--archetype', 'inproc', '--platforms', 'macos']).status, 0);
+    fs.writeFileSync(path.join(cDir, 'core/Cargo.toml'), '[package]\nname = "cargoabi_core"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\ncrate-type = ["cdylib"]\n');
+    const cBuild = runCli(['abi', 'build', '--dir', cDir, '--json']);
+    assert.equal(cBuild.status, 0, cBuild.stdout + cBuild.stderr);
+    assert.equal(runCli(['abi', 'verify', '--dir', cDir, '--json']).status, 0);
+
+    // P0-4: platform remove ignores unchecked non-managed / escaping paths in spina.lock
+    const outside = path.join(root, 'secret_outside.txt');
+    fs.writeFileSync(outside, 'DO_NOT_READ');
+    const pDir = path.join(root, 'rmsafe');
+    assert.equal(runCli(['init', 'rmsafe', '--dir', pDir, '--platforms', 'macos,web']).status, 0);
+    const pLockPath = path.join(pDir, 'spina.lock');
+    const pLock = JSON.parse(fs.readFileSync(pLockPath, 'utf8'));
+    pLock.generated['../secret_outside.txt'] = '0'.repeat(64);
+    fs.writeFileSync(pLockPath, JSON.stringify(pLock, null, 2) + '\n');
+    assert.equal(runCli(['platform', 'remove', 'web', '--dir', pDir, '--json']).status, 0);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

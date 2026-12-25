@@ -1,8 +1,8 @@
 /**
  * `spina abi build | verify` — Real `cabi-bytes` v1 artifact builder & verifier.
- * Writes compiled cdylib/wasm binaries into `generated/artifacts/` (OUTSIDE `core/`
- * so `core_sha256` never self-invalidates) and manifests to `generated/abi-verified.json`.
- * Absent targets/toolchains remain honestly `UNPROVISIONED`.
+ * Stages binaries into temp files, verifies the complete 7-symbol export set before
+ * committing atomically into `generated/artifacts/` (OUTSIDE `core/` so `core_sha256`
+ * never self-invalidates), and recomputes `core_sha256` after Cargo builds.
  */
 
 import fs from 'node:fs';
@@ -42,13 +42,34 @@ function sdkEnv(sdkName) {
   }
 }
 
-function findCargoCdylib(coreDir, triple, ext) {
-  const relDir = path.join(coreDir, 'target', triple, 'release');
-  if (!fs.existsSync(relDir)) return null;
+function realOrResolved(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+
+function selectCargoCdylibFromJson(stdout, cargoToml, ext) {
+  const expectedManifest = realOrResolved(cargoToml);
   const suffix = `.${ext}`;
-  const hits = fs.readdirSync(relDir).filter((n) => n.endsWith(suffix) && !n.includes('.d.')).sort(cmpCodeUnit);
-  if (hits.length === 0) return null;
-  return path.join(relDir, hits[0]);
+  const matches = [];
+  for (const line of String(stdout).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.reason !== 'compiler-artifact' || !msg.manifest_path || realOrResolved(msg.manifest_path) !== expectedManifest) continue;
+    if (!Array.isArray(msg.target?.kind) || !msg.target.kind.includes('cdylib')) continue;
+    for (const f of msg.filenames ?? []) {
+      if (typeof f === 'string' && f.endsWith(suffix) && !f.endsWith('.dSYM')) matches.push(f);
+    }
+  }
+  const unique = [...new Set(matches)];
+  if (unique.length === 1) return unique[0];
+  if (unique.length === 0) throw new Error(`cargo produced no cdylib (*.${ext}) artifact for ${cargoToml}`);
+  throw new Error(`cargo reported ambiguous cdylib artifacts: ${unique.join(', ')}`);
+}
+
+function cleanupStaged(staged) {
+  for (const s of staged) {
+    try { fs.rmSync(s.stageAbs, { force: true }); } catch {}
+  }
 }
 
 export function buildAbi(repoRoot, { platforms = null } = {}) {
@@ -60,9 +81,9 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
   }
 
   const requested = platforms && platforms.length > 0 ? [...new Set(platforms)] : [...config.platforms];
-  for (const p of requested) {
-    if (!config.platforms.includes(p)) {
-      return { ok: false, errors: [`Platform "${p}" is not enabled in spina.toml (enabled: ${config.platforms.join(', ')})`] };
+  for (const pl of requested) {
+    if (!config.platforms.includes(pl)) {
+      return { ok: false, errors: [`Platform "${pl}" is not enabled in spina.toml (enabled: ${config.platforms.join(', ')})`] };
     }
   }
 
@@ -70,24 +91,18 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
   const coreDir = path.join(repoRoot, p.core);
   const cargoToml = path.join(coreDir, 'Cargo.toml');
   const libRs = path.join(coreDir, 'src', 'lib.rs');
-  if (!fs.existsSync(libRs)) {
-    return { ok: false, errors: [`Missing Rust entry point: ${p.core}/src/lib.rs`] };
-  }
+  if (!fs.existsSync(libRs)) return { ok: false, errors: [`Missing Rust entry point: ${p.core}/src/lib.rs`] };
 
-  let contractSha;
-  let coreSha;
-  try {
-    contractSha = hashContractsDir(repoRoot).contractSha256;
-    coreSha = hashCoreSources(repoRoot, config);
-  } catch (err) {
-    return { ok: false, errors: [err.message] };
-  }
+  let contractShaBefore;
+  try { contractShaBefore = hashContractsDir(repoRoot).contractSha256; }
+  catch (err) { return { ok: false, errors: [err.message] }; }
 
   const installedTargets = new Set(detectLocalRustTargets());
   const hasRustc = (() => { try { execFileSync('which', ['rustc'], { stdio: 'ignore' }); return true; } catch { return false; } })();
   const hasCargo = (() => { try { execFileSync('which', ['cargo'], { stdio: 'ignore' }); return true; } catch { return false; } })();
   const useCargo = fs.existsSync(cargoToml);
 
+  const staged = [];
   const built = {};
   const unprovisioned = [];
   const errors = [];
@@ -112,57 +127,69 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
       continue;
     }
     const envRes = sdkEnv(spec.sdk);
-    if (!envRes.ok) {
-      unprovisioned.push({ platform: plat, reason: envRes.error });
-      continue;
-    }
+    if (!envRes.ok) { unprovisioned.push({ platform: plat, reason: envRes.error }); continue; }
 
     const outRel = `generated/artifacts/${plat}.${spec.ext}`;
+    const stageRel = `generated/artifacts/.stage-${plat}-${process.pid}-${Date.now()}.${spec.ext}`;
     let outAbs;
-    try { outAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, outRel)); }
-    catch (err) { errors.push(err.message); continue; }
-    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    let stageAbs;
+    try {
+      outAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, outRel));
+      stageAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, stageRel));
+    } catch (err) { errors.push(err.message); continue; }
+    fs.mkdirSync(path.dirname(stageAbs), { recursive: true });
 
     try {
       if (useCargo) {
-        execFileSync('cargo', ['build', '--release', '--target', spec.triple], {
-          cwd: coreDir, env: envRes.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000,
+        const stdout = execFileSync('cargo', ['build', '--release', '--target', spec.triple, '--message-format=json'], {
+          cwd: coreDir, env: envRes.env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000,
         });
-        const srcArt = findCargoCdylib(coreDir, spec.triple, spec.ext);
-        if (!srcArt) throw new Error(`cargo produced no *.${spec.ext} in ${p.core}/target/${spec.triple}/release`);
-        fs.copyFileSync(srcArt, outAbs);
+        const srcArt = selectCargoCdylibFromJson(stdout, cargoToml, spec.ext);
+        fs.copyFileSync(srcArt, stageAbs);
       } else {
-        execFileSync('rustc', ['--crate-type=cdylib', '--edition=2021', '--target', spec.triple, '-D', 'warnings', '-o', outAbs, libRs], {
+        const rustcArgs = ['--crate-type=cdylib', '--edition=2021', '--target', spec.triple, '-D', 'warnings'];
+        if (spec.ext === 'dylib') rustcArgs.push('-C', `link-arg=-Wl,-install_name,@rpath/${plat}.dylib`);
+        rustcArgs.push('-o', stageAbs, libRs);
+        execFileSync('rustc', rustcArgs, {
           env: envRes.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000,
         });
       }
     } catch (err) {
+      try { fs.rmSync(stageAbs, { force: true }); } catch {}
       errors.push(`abi build failed for ${plat} (${spec.triple}): ${(err.stderr || err.stdout || err.message).toString().trim().slice(0, 500)}`);
       continue;
     }
 
-    const rec = {
-      target: spec.triple,
-      artifact_path: outRel,
-      artifact_sha256: sha256File(outAbs),
-      symbols: [...CABI_BYTES_SYMBOLS],
-    };
-    const verifiedSyms = verifyPlatformAbiRecord(repoRoot, plat, rec, seenDigests);
-    if (!verifiedSyms) {
+    const rec = { target: spec.triple, artifact_path: outRel, artifact_sha256: sha256File(stageAbs), symbols: [...CABI_BYTES_SYMBOLS] };
+    if (!verifyPlatformAbiRecord(repoRoot, plat, rec, seenDigests, { artifactPathOverride: stageRel })) {
+      try { fs.rmSync(stageAbs, { force: true }); } catch {}
       errors.push(`abi self-verification failed for ${plat} (${outRel}): format/magic/nm/WASM signature check rejected artifact`);
       continue;
     }
+    staged.push({ plat, outAbs, stageAbs });
     built[plat] = rec;
   }
 
   if (errors.length > 0) {
-    return { ok: false, built: Object.keys(built), unprovisioned, errors };
+    cleanupStaged(staged);
+    return { ok: false, built: [], unprovisioned, errors };
   }
 
-  // Merge with existing valid records for same contract/core SHA so partial `--platforms` preserves others.
-  let mergedPlatforms = { ...built };
+  // Recompute hashes after Cargo build (first build may create Cargo.lock inside core/).
+  let contractSha;
+  let coreSha;
+  try {
+    contractSha = hashContractsDir(repoRoot).contractSha256;
+    if (contractSha !== contractShaBefore) throw new Error('contracts/ changed during abi build');
+    coreSha = hashCoreSources(repoRoot, config);
+  } catch (err) {
+    cleanupStaged(staged);
+    return { ok: false, built: [], unprovisioned, errors: [err.message] };
+  }
+
   const manifestPath = path.join(repoRoot, 'generated', 'abi-verified.json');
   const prev = readJsonSafe(manifestPath, 'generated/abi-verified.json', { allowMissing: true });
+  let mergedPlatforms = { ...built };
   if (prev.ok && !prev.missing && isPlainObject(prev.value)
     && prev.value.abi_version === CABI_BYTES_ABI_VERSION
     && prev.value.contract_sha256 === contractSha
@@ -171,18 +198,30 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
     mergedPlatforms = { ...prev.value.platforms, ...built };
   }
   const sortedPlatforms = Object.fromEntries(Object.keys(mergedPlatforms).sort(cmpCodeUnit).map((k) => [k, mergedPlatforms[k]]));
+  const manifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: contractSha, core_sha256: coreSha, platforms: sortedPlatforms };
 
-  const manifest = {
-    abi_version: CABI_BYTES_ABI_VERSION,
-    contract_sha256: contractSha,
-    core_sha256: coreSha,
-    platforms: sortedPlatforms,
-  };
+  // Snapshot existing destination binaries & manifest before atomic commit; roll back on error.
+  const backups = [];
+  let prevManifest = null;
   try {
     assertNoSymlinkEscape(repoRoot, manifestPath);
+    prevManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath) : null;
+    for (const s of staged) {
+      const existed = fs.existsSync(s.outAbs);
+      backups.push({ outAbs: s.outAbs, prevBuf: existed ? fs.readFileSync(s.outAbs) : null });
+      fs.renameSync(s.stageAbs, s.outAbs);
+    }
     writeFileAtomicExcl(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
   } catch (err) {
-    return { ok: false, built: Object.keys(built), unprovisioned, errors: [err.message] };
+    cleanupStaged(staged);
+    for (const b of backups.reverse()) {
+      try {
+        if (b.prevBuf === null) fs.rmSync(b.outAbs, { force: true });
+        else writeFileAtomicExcl(b.outAbs, b.prevBuf);
+      } catch {}
+    }
+    if (prevManifest !== null) { try { writeFileAtomicExcl(manifestPath, prevManifest); } catch {} }
+    return { ok: false, built: [], unprovisioned, errors: [err.message] };
   }
 
   return {
@@ -206,8 +245,7 @@ export function verifyAbi(repoRoot) {
     return { ok: false, errors: ['spina abi verify supports only archetype = "inproc" with bridge = "cabi-bytes"'] };
   }
 
-  const manifestPath = path.join(repoRoot, 'generated', 'abi-verified.json');
-  const loaded = readJsonSafe(manifestPath, 'generated/abi-verified.json');
+  const loaded = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json');
   if (!loaded.ok) return { ok: false, verified: [], unprovisioned: [], errors: [loaded.error] };
   const doc = loaded.value;
 
@@ -222,8 +260,8 @@ export function verifyAbi(repoRoot) {
 
   const errors = [];
   if (doc.abi_version !== CABI_BYTES_ABI_VERSION) errors.push(`abi_version mismatch: ${doc.abi_version} !== ${CABI_BYTES_ABI_VERSION}`);
-  if (doc.contract_sha256 !== contractSha) errors.push(`contract_sha256 mismatch (manifest stale)`);
-  if (doc.core_sha256 !== coreSha) errors.push(`core_sha256 mismatch (core sources modified since build)`);
+  if (doc.contract_sha256 !== contractSha) errors.push('contract_sha256 mismatch (manifest stale)');
+  if (doc.core_sha256 !== coreSha) errors.push('core_sha256 mismatch (core sources modified since build)');
   if (!isPlainObject(doc.platforms)) {
     return { ok: false, verified: [], unprovisioned: [], errors: [...errors, 'platforms must be a JSON object'] };
   }
@@ -236,16 +274,8 @@ export function verifyAbi(repoRoot) {
     else verified.push(plat);
   }
   const unprovisioned = config.platforms
-    .filter((p) => !Object.hasOwn(doc.platforms, p))
-    .map((p) => ({ platform: p, reason: 'no verified artifact recorded in generated/abi-verified.json' }));
+    .filter((pl) => !Object.hasOwn(doc.platforms, pl))
+    .map((pl) => ({ platform: pl, reason: 'no verified artifact recorded in generated/abi-verified.json' }));
 
-  return {
-    ok: errors.length === 0,
-    abi_version: doc.abi_version,
-    contract_sha256: contractSha,
-    core_sha256: coreSha,
-    verified,
-    unprovisioned,
-    errors,
-  };
+  return { ok: errors.length === 0, abi_version: doc.abi_version, contract_sha256: contractSha, core_sha256: coreSha, verified, unprovisioned, errors };
 }

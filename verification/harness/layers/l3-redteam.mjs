@@ -300,19 +300,25 @@ function runAttack(id, root) {
   if (id === 'A46') {
     const d = initTmp(root, id, { platforms: ['macos'] });
     wf(d, 'spina.toml', fs.readFileSync(path.join(d, 'spina.toml'), 'utf8').replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
-    wf(d, 'apple/Sources/BigStore.swift', lines(590));
+    wf(d, 'apple/Sources/BigStore.swift', lines(520));
     wf(d, 'spina.ratchet.json', JSON.stringify({ schema_version: 1, store_files: { 'apple/Sources/BigStore.swift': 550 }, store_aggregates: {}, go_files: {}, tracked_shell_files: { 'x.ts': 10 } }));
     const rBad = checkOneOwnerRatchet(d, loadSpinaConfig(d).config);
+    wf(d, 'apple/Sources/BigStore.swift', lines(590));
     wf(d, 'spina.ratchet.json', JSON.stringify({ schema_version: 1, store_files: { 'apple/Sources/BigStore.swift': 550 }, store_aggregates: {}, go_files: {} }));
     const rTight = ratchetTighten(d, {});
-    return !rBad.ok && rTight.ok && rTight.ratchet.store_files['apple/Sources/BigStore.swift'] === 550;
+    return !rBad.ok
+      && rBad.errors.some((e) => /unknown key "tracked_shell_files"/i.test(e))
+      && rTight.ok
+      && rTight.ratchet.store_files['apple/Sources/BigStore.swift'] === 550;
   }
   if (id === 'A47') {
-    const d = initTmp(root, id, { platforms: ['web'] });
+    const d = initTmp(root, id, { archetype: 'daemon', platforms: ['web'] });
     gitInitCommit(d, 'init');
+    const cleanCtrl = runGate(d, { mode: 'release' });
+    if (!cleanCtrl.ok) throw new Error(`A47 clean control failed unexpectedly: ${cleanCtrl.errors.join('; ')}`);
     wf(d, 'README.md', 'dirty\n');
     const r = runGate(d, { mode: 'release' });
-    return !r.ok && r.verdict === 'FAIL';
+    return !r.ok && r.verdict === 'FAIL' && r.errors.some((e) => /dirty/i.test(e));
   }
   if (id === 'A48') {
     const d = initTmp(root, id, { platforms: ['web'] });
