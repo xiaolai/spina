@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -167,7 +168,7 @@ def run_negative_controls(rattle_root: Path, src_dir: Path, crate: str, output_b
             diag = ""
             fn_marker = f"`{nc['fn']}`"
             for ln in out.splitlines():
-                if fn_marker in ln and ("doesn't prove" in ln or "goals" in ln):
+                if fn_marker in ln and "has goals that its tactic doesn't prove" in ln:
                     diag = ln.strip()
                     break
             if not diag:
@@ -239,6 +240,19 @@ def main() -> int:
     src_dir = HERE / "rattle" / CRATE
     hashes = check_no_escapes(src_dir)
     total_funcs, total_clauses = count_rattle_proofs(src_dir / "src/main.rt")
+    if total_funcs != 6 or total_clauses < 56:
+        raise RuntimeError(f"Proof coverage regression: expected 6 #[total] fns & >=56 ensures clauses, got {total_funcs} & {total_clauses}")
+
+    # Verify prover platform & pinned Rattle Git revision before attesting provenance.
+    sys_name = platform.system()
+    mach = platform.machine()
+    if sys_name != "Linux" or mach not in ("x86_64", "amd64"):
+        raise RuntimeError(f"Unsupported prover platform {sys_name}-{mach}; expected Linux-x86_64")
+    rattle_rev = subprocess.check_output(["git", "-C", str(args.rattle_root), "rev-parse", "HEAD"], text=True, timeout=15).strip()
+    if rattle_rev != PINNED_RATTLE:
+        raise RuntimeError(f"Rattle revision mismatch at {args.rattle_root}: got {rattle_rev}, expected {PINNED_RATTLE}")
+    prover_host = f"{sys_name.lower()}-{mach}"
+    oracle_sha = sha256_file(HERE / "oracle.py")
 
     ok, out, binary = bazel_prove(args.rattle_root, src_dir, CRATE, output_base=args.output_base)
     if not ok or binary is None:
@@ -253,6 +267,7 @@ def main() -> int:
         oracle_rep = json.loads(oracle_proc.stdout)
         if not oracle_rep["ok"]:
             raise RuntimeError(f"Oracle failed before freeze: {oracle_rep}")
+        oracle_completed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
         nc_results = run_negative_controls(args.rattle_root, src_dir, CRATE, output_base=args.output_base)
         vectors = build_vectors(binary)
@@ -263,12 +278,16 @@ def main() -> int:
         vec_path.write_bytes(vec_bytes)
         vec_sha = hashlib.sha256(vec_bytes).hexdigest()
         (args.out_dir / "vectors.json.sha256").write_text(f"{vec_sha}  vectors.json\n", encoding="utf-8")
+        vectors_frozen_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         target = {
-            "target": TARGET_ID, "crate": CRATE, "rattle": PINNED_RATTLE,
+            "target": TARGET_ID, "crate": CRATE, "rattle": rattle_rev,
             "total_functions": total_funcs, "ensures_clauses": total_clauses,
             "zero_proof_escapes": True, "oracle_passed": True,
+            "oracle_sha256": oracle_sha,
+            "oracle_completed_at": oracle_completed_at,
+            "vectors_frozen_at": vectors_frozen_at,
             "oracle_scenarios_total": oracle_rep["scenarios_total"],
             "oracle_scenarios_passed": oracle_rep["scenarios_passed"],
             "binary_sha256": bin_sha, "vectors_sha256": vec_sha,
@@ -276,9 +295,12 @@ def main() -> int:
             "negative_controls": nc_results,
         }
         receipt = {
-            "target": TARGET_ID, "crate": CRATE, "rattle": PINNED_RATTLE,
-            "proved_at": now_iso, "prover_host": "linux-x86_64",
+            "target": TARGET_ID, "crate": CRATE, "rattle": rattle_rev,
+            "proved_at": now_iso, "prover_host": prover_host,
             "binary_sha256": bin_sha, "vectors_sha256": vec_sha,
+            "oracle_sha256": oracle_sha,
+            "oracle_completed_at": oracle_completed_at,
+            "vectors_frozen_at": vectors_frozen_at,
             "total_functions": total_funcs, "ensures_clauses": total_clauses,
             "proof_escapes": 0, "oracle_passed": True,
             "oracle_scenarios_total": oracle_rep["scenarios_total"],

@@ -105,6 +105,15 @@ test('spina init --adaptive scaffolds 8 pure-native outputs (48 on Android/Harmo
     const appleDoc = JSON.parse(fs.readFileSync(path.join(appleDir, 'contracts/adaptive.json'), 'utf8'));
     assert.ok(appleDoc.tiers.every((t) => t.min_touch_target === 44));
     assert.equal(fs.existsSync(path.join(appleDir, 'android/generated/SpinaAdaptive.generated.kt')), false);
+
+    // Android-only and HarmonyOS-only each enforce >= 48 independently.
+    const andDir = path.join(root, 'and-adp');
+    const harmDir = path.join(root, 'harm-adp');
+    assert.equal(runCli(['init', 'and-adp', '--dir', andDir, '--platforms', 'android', '--adaptive']).status, 0);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(andDir, 'contracts/adaptive.json'), 'utf8')).tiers.every((t) => t.min_touch_target === 48));
+    assert.equal(runCli(['init', 'harm-adp', '--dir', harmDir, '--platforms', 'harmony', '--adaptive']).status, 0);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(harmDir, 'contracts/adaptive.json'), 'utf8')).tiers.every((t) => t.min_touch_target === 48));
+    assert.throws(() => { const d = defaultAdaptiveDoc(['harmony']); d.tiers[1].min_touch_target = 44; validateAdaptiveContract(d, { platforms: ['harmony'] }); }, />=48/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -114,7 +123,8 @@ test('Adaptive schema validation rejects bad breakpoints, gaps/overlaps, cover p
   const base = () => defaultAdaptiveDoc(['macos', 'web']);
   assert.throws(() => { const d = base(); d.tiers[0].min_width = 1; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /cover\.min_width must be 0/);
   assert.throws(() => { const d = base(); d.tiers[2].min_width = 375; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /strictly monotonic/);
-  assert.throws(() => { const d = base(); d.tiers[4].min_width = 5000; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /<= 4096/);
+  assert.throws(() => { const d = base(); d.tiers[4].min_width = 5000; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /0, 4096|<= 4096/);
+  assert.throws(() => { const d = base(); d.tiers[1].min_touch_target = 1025; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /<= 1024/);
   assert.throws(() => { const d = base(); d.tiers[1].max_width = 599; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /gap\/overlap/);
   assert.throws(() => { const d = base(); d.tiers[2].max_width = 841; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /gap\/overlap/);
   assert.throws(() => { const d = base(); d.tiers[0].pane_count = 2; validateAdaptiveContract(d, { platforms: ['macos'] }); }, /pane_count/);
@@ -139,11 +149,15 @@ test('Adaptive schema validation rejects bad breakpoints, gaps/overlaps, cover p
     assert.equal(rVp.status, 1);
     assert.match(rVp.stdout, /not enabled in platforms/i);
 
-    // adaptive.contract traversal rejected
+    // adaptive.contract raw traversal rejected (both ../ and internal /../)
     fs.writeFileSync(tomlPath, orig.replace('contract = "contracts/adaptive.json"', 'contract = "../outside.json"'));
     const rTrav = runCli(['check', '--json', '--dir', appDir]);
     assert.equal(rTrav.status, 1);
     assert.match(rTrav.stdout, /adaptive\.contract/i);
+    fs.writeFileSync(tomlPath, orig.replace('contract = "contracts/adaptive.json"', 'contract = "contracts/../contracts/adaptive.json"'));
+    const rTrav2 = runCli(['check', '--json', '--dir', appDir]);
+    assert.equal(rTrav2.status, 1);
+    assert.match(rTrav2.stdout, /adaptive\.contract/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -165,15 +179,28 @@ test('INV_ADAPTIVE_NO_DEVICE_HARDCODE catches all 6 surfaces (incl. obfuscated &
     const cleanRes = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
     assert.equal(cleanRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.ok, true, JSON.stringify(cleanRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.errors));
 
-    // Inject device hardcode on all 6 surfaces (including same-line adaptive API + obfuscated JS concat!)
-    wf('apple/Sources/Bad.swift', 'let x = UIDevice.current.userInterfaceIdiom // with horizontalSizeClass\n');
-    wf('android/src/Bad.kt', 'val isTablet = Build.MODEL.contains("Fold")\n');
+    // Inject device hardcode on all 6 surfaces (executable same-line adaptive API + hardcode, Rust lifetime, JS regex apostrophe, mixed-quote concat, native interpolations!)
+    wf('apple/Sources/Bad.swift', 'let x = horizontalSizeClass == .compact ? UIDevice.current.userInterfaceIdiom : .unspecified\n');
+    wf('android/src/Bad.kt', 'if (Build.MODEL.contains("Fold")) showTwoPanes()\n');
     wf('harmony/entry/src/main/ets/Bad.ets', 'const d = deviceInfo.deviceType;\n');
     wf('windows/Bad.cs', 'var f = AnalyticsInfo.VersionInfo.DeviceFamily;\n');
-    wf('linux/src/bad.rs', 'fn b() { gdk_monitor_get_geometry(); }\n');
-    wf('web/src/bad.ts', 'export const ua = navigator["user" + "Agent"];\n');
+    wf('linux/src/bad.rs', 'fn b(monitor: &\'static Monitor) { monitor.geometry(); }\n');
+    wf('web/src/bad.ts', 'const re = /\'/g; export const ua = navigator?.userAgent;\n');
+    wf('web/src/bad_concat.ts', 'export const ua = navigator["user" + \'Agent\'];\n');
+    wf('apple/Sources/Interp.swift', 'let s = "\\(UIDevice.current.model)"\n');
+    wf('android/src/Interp.kt', 'val s = "${resources.displayMetrics.widthPixels}"\n');
+    wf('windows/Interp.cs', 'var s = $"{AnalyticsInfo.VersionInfo.DeviceFamily}";\n');
+    wf('web/src/clean_str.ts', 'export const example = \'navigator["user" + "Agent"]\';\n');
+    wf('linux/src/clean_str.rs', 'pub const HELP: &str = "Run hostnamectl for details";\n');
+    wf('apple/Sources/Latest.swift', 'let badProd = UIScreen.main.bounds.width\n');
     const badRes = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
     assert.equal(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.ok, false);
+    const badFiles = new Set(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings.map((f) => f.file));
+    for (const f of ['apple/Sources/Bad.swift', 'android/src/Bad.kt', 'harmony/entry/src/main/ets/Bad.ets', 'windows/Bad.cs', 'linux/src/bad.rs', 'web/src/bad.ts', 'web/src/bad_concat.ts', 'apple/Sources/Interp.swift', 'android/src/Interp.kt', 'windows/Interp.cs', 'apple/Sources/Latest.swift']) {
+      assert.ok(badFiles.has(f), `expected finding in ${f}, got ${[...badFiles].join(', ')}`);
+    }
+    assert.ok(!badFiles.has('web/src/clean_str.ts'), 'string literal must not false-positive');
+    assert.ok(!badFiles.has('linux/src/clean_str.rs'), 'help string must not false-positive');
     const surfaces = new Set(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings.map((f) => f.surface));
     assert.deepEqual([...surfaces].sort(), ['android', 'apple', 'harmony', 'linux', 'web', 'windows']);
   } finally {
@@ -223,7 +250,9 @@ test('WASM32 Section 1/3 cabi-bytes signature check (real rustc cdylib positive 
     compileWasm('u64', badWasm);
     writeManifest('generated/artifacts/bad.wasm');
     const badChk = runCheck(appDir, { mode: 'dev', toolchains: { web: true } });
-    assert.equal(badChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'PASS').length, 0);
+    const badAbi = badChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'web');
+    assert.equal(badAbi.length, 7);
+    assert.ok(badAbi.every((c) => c.status === 'UNPROVISIONED' && c.compiled_verified === false && /compiled-abi-manifest/.test(c.missing_toolchain ?? '')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

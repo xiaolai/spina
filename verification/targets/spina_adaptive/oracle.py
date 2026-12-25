@@ -101,6 +101,8 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
     ("cls_1199_expanded", 2, [1199, 375, 600, 840, 1200], expected_classify_tier(1199, 375, 600, 840, 1200)),
     ("cls_1200_wide", 2, [1200, 375, 600, 840, 1200], expected_classify_tier(1200, 375, 600, 840, 1200)),
     ("cls_1440_wide", 2, [1440, 375, 600, 840, 1200], expected_classify_tier(1440, 375, 600, 840, 1200)),
+    ("cls_custom_594_b2_580_medium", 2, [594, 375, 580, 840, 1200], expected_classify_tier(594, 375, 580, 840, 1200)),
+    ("cls_custom_579_b2_580_compact", 2, [579, 375, 580, 840, 1200], expected_classify_tier(579, 375, 580, 840, 1200)),
     # Tag 3: tier spec
     ("spec_bad_tier", 3, [5, 1, 0, 16, 48, 0, 0], expected_validate_tier_spec(5, 1, 0, 16, 48, 0, 0)),
     ("spec_cover_1pane_ok", 3, [0, 1, 0, 12, 44, 0, 0], expected_validate_tier_spec(0, 1, 0, 12, 44, 0, 0)),
@@ -129,14 +131,11 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
     ("hinge_tabletop", 5, [1], expected_hinge_avoidance(1)),
     ("hinge_book", 5, [2], expected_hinge_avoidance(2)),
     ("hinge_unknown", 5, [9], expected_hinge_avoidance(9)),
-    # Tag 6: guard decision precedence
-    ("grd_neutral", 6, [0, 0, 0, 0, 0], expected_guard_decision(0, 0, 0, 0, 0)),
-    ("grd_hardcode", 6, [0, 0, 0, 0, 1], expected_guard_decision(0, 0, 0, 0, 1)),
-    ("grd_hardcode_beats_adaptive", 6, [0, 0, 0, 1, 1], expected_guard_decision(0, 0, 0, 1, 1)),
-    ("grd_adaptive_only", 6, [0, 0, 0, 1, 0], expected_guard_decision(0, 0, 0, 1, 0)),
-    ("grd_comment_allows", 6, [1, 0, 0, 0, 1], expected_guard_decision(1, 0, 0, 0, 1)),
-    ("grd_test_allows", 6, [0, 1, 0, 0, 1], expected_guard_decision(0, 1, 0, 0, 1)),
-    ("grd_gen_allows", 6, [0, 0, 1, 0, 1], expected_guard_decision(0, 0, 1, 0, 1)),
+    # Tag 6: exhaustive 32-row guard decision precedence table
+    *[
+        (f"grd_{c}{t}{g}{a}{h}", 6, [c, t, g, a, h], expected_guard_decision(c, t, g, a, h))
+        for c in (0, 1) for t in (0, 1) for g in (0, 1) for a in (0, 1) for h in (0, 1)
+    ],
 ]
 
 IMPL_JS = r"""
@@ -180,17 +179,20 @@ def main() -> int:
 
     got = run_binary(args.binary) if args.binary else run_impl()
     failures = []
+    passed = 0
     for (name, tag, inp, exp), actual in zip(SCENARIOS, got):
-        if actual != exp:
+        if actual == exp:
+            passed += 1
+        else:
             failures.append({"scenario": name, "tag": tag, "inputs": inp, "expected": exp, "got": actual})
     if len(got) != len(SCENARIOS):
         failures.append({"scenario": "count_mismatch", "expected": len(SCENARIOS), "got": len(got)})
     rep = {
         "target": "spina_adaptive",
         "mode": "binary" if args.binary else "REAL_IMPL",
-        "ok": len(failures) == 0,
+        "ok": len(failures) == 0 and passed == len(SCENARIOS),
         "scenarios_total": len(SCENARIOS),
-        "scenarios_passed": len(SCENARIOS) - len(failures),
+        "scenarios_passed": passed,
         "failures": failures,
     }
     if args.json:

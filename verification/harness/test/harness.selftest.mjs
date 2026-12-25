@@ -157,3 +157,19 @@ test('compareScorecardDeterminism passes on identical runs (ignoring duration_ms
   assert.equal(bad.ok, false);
   assert.match(bad.reason, /canonical_digest_sha256 mismatch/);
 });
+
+test('run.mjs executes main() when invoked through a symlink', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-symcli-'));
+  try {
+    const link = path.join(dir, 'run-link.mjs');
+    fs.symlinkSync(RUN_BIN, link);
+    let status = 0;
+    let stderr = '';
+    try { execFileSync('node', [link, '--bogus-flag'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (err) { status = err.status; stderr = err.stderr; }
+    assert.equal(status, 2);
+    assert.match(stderr, /Unknown or incomplete argument/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -11,7 +11,8 @@ import { foldStrConcat, langForPath, maskStrings, stripComments } from './lexer.
 
 const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
 const GENERATED_RE = /(?:^|\/)[Gg]enerated\//;
-const TEST_FILE_RE = /(?:^|\/)(?:Tests?|__tests__)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?|Tests?\.(?:swift|kt|java|cs)|_test\.go)$/i;
+// Case-sensitive suffix prevents matching ordinary production files like Latest.swift / Contest.kt.
+const TEST_FILE_RE = /(?:^|\/)(?:Tests?|__tests__)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.go)$/;
 
 /** Rattle tag 6: 0=ALLOW, 1=BLOCK_DEVICE_HARDCODE, 2=COMMENT_STR, 3=TEST, 4=ADAPTIVE_OR_GEN */
 export function decideAdaptiveGuard(inCommentOrString, isTestFixture, isGenerated, isAdaptiveApi, isDeviceHardcode) {
@@ -42,11 +43,10 @@ const SURFACE_RULES = {
     ext: /\.(?:kt|java)$/,
     hardcodeCode: [
       /\bSCREENLAYOUT_SIZE_(?:MASK|SMALL|NORMAL|LARGE|XLARGE)\b/,
-      /\bresources\.displayMetrics\.(?:widthPixels|heightPixels)\b/,
-      /\bwindowManager\.defaultDisplay\b/,
-      /\b(?:isTablet|isPhone|isFoldable)\b[^\n;]*\b(?:Build\.(?:MODEL|DEVICE|PRODUCT|MANUFACTURER)|screenLayout)\b/,
-      /\bBuild\.(?:MODEL|DEVICE|PRODUCT)\b[^\n;]*\b(?:fold|tablet|pad|phone|screen|layout|pane|column|width)\b/i,
-      /\b(?:fold|tablet|pad|phone|screen|layout|pane|column|width)\b[^\n;]*\bBuild\.(?:MODEL|DEVICE|PRODUCT)\b/i,
+      /\bresources\s*\??\.\s*displayMetrics\s*\??\.\s*(?:widthPixels|heightPixels)\b/,
+      /\bwindowManager\s*\??\.\s*defaultDisplay\b/,
+      /\bBuild\.(?:MODEL|DEVICE|PRODUCT|MANUFACTURER)\b/,
+      /\b(?:isTablet|isPhone|isFoldable)\b[^\n;]*\bscreenLayout\b/,
     ],
     hardcodeFolded: [],
     adaptiveApi: /\b(?:WindowSizeClass|currentWindowAdaptiveInfo|FoldingFeature|WindowLayoutInfo|WindowMetricsCalculator|NavigationSuiteScaffold|ListDetailPaneScaffold|SpinaAdaptive\.classify)\b/,
@@ -85,8 +85,10 @@ const SURFACE_RULES = {
       /\b(?:is_tablet|is_phone|is_foldable)\b[^\n;]*\b(?:env::var|uname|chassis|CHASSIS)\b/i,
     ],
     hardcodeFolded: [
-      /\/etc\/machine-info/,
-      /\bhostnamectl\b/,
+      /\bfs::read_to_string\s*\(\s*["']\/etc\/machine-info["']\s*\)/,
+      /\bstd::fs::read_to_string\s*\(\s*["']\/etc\/machine-info["']\s*\)/,
+      /\bCommand::new\s*\(\s*["']hostnamectl["']\s*\)/,
+      /\b(?:fopen|open)\s*\(\s*["']\/etc\/machine-info["']/,
       /\bCHASSIS\s*=\s*(?:tablet|handset|phone)\b/i,
     ],
     adaptiveApi: /\b(?:AdwBreakpoint|AdwNavigationSplitView|adw_breakpoint_new|gtk_widget_get_width|spina-size-|spina_adaptive::classify)\b/,
@@ -94,10 +96,10 @@ const SURFACE_RULES = {
   web: {
     ext: /\.(?:ts|tsx|js|jsx|mjs|cjs)$/,
     hardcodeCode: [
-      /\bnavigator\.userAgent\b/,
-      /\bnavigator\.userAgentData\.mobile\b/,
-      /\bnavigator\.platform\b/,
-      /\b(?:window\.)?screen\.(?:width|height|availWidth|availHeight)\b/,
+      /\bnavigator(?:\?\.|\.)userAgent\b/,
+      /\bnavigator(?:\?\.|\.)userAgentData(?:\?\.|\.)mobile\b/,
+      /\bnavigator(?:\?\.|\.)platform\b/,
+      /\b(?:window(?:\?\.|\.))?screen(?:\?\.|\.)(?:width|height|availWidth|availHeight)\b/,
       /\b(?:isMobile|isTablet)\b[^\n;]*\buserAgent\b/i,
     ],
     hardcodeFolded: [
@@ -156,19 +158,30 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
       continue;
     }
 
-    const stripped = stripComments(raw, { lang: langForPath(rel) });
+    const lang = langForPath(rel);
+    const stripped = stripComments(raw, { lang });
     const folded = foldStrConcat(stripped);
-    const masked = maskStrings(stripped);
+    const foldedCode = maskStrings(folded, { lang });
+    const masked = maskStrings(stripped, { lang });
     const isAdaptive = rule.adaptiveApi.test(masked) ? 1 : 0;
 
     let hit = null;
     for (const rx of rule.hardcodeFolded) {
       const m = folded.match(rx);
-      if (m) { hit = m[0]; break; }
+      if (m) {
+        // Ensure the match anchor itself starts in executable code, not inside a harmless quoted literal.
+        const prefix = folded.slice(0, m.index);
+        if (lang === 'js' || lang === 'rust' || lang === 'c' || lang === 'swift' || lang === 'kotlin') {
+          const maskedPrefix = maskStrings(prefix + ' __SPINA_ANCHOR__', { lang });
+          if (!maskedPrefix.includes('__SPINA_ANCHOR__')) continue;
+        }
+        hit = m[0];
+        break;
+      }
     }
     if (!hit) {
       for (const rx of rule.hardcodeCode) {
-        const m = masked.match(rx);
+        const m = masked.match(rx) ?? foldedCode.match(rx);
         if (m) { hit = m[0]; break; }
       }
     }

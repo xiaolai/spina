@@ -196,8 +196,9 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
 
       // Swift (explicit macOS target/SDK + iOS SDK)
       const swiftFiles = ['SpinaTokens.generated.swift', 'SpinaDefaults.generated.swift', ...(isCabi ? ['SpinaKernelBridge.generated.swift'] : []), ...(isAdaptive ? ['SpinaAdaptive.generated.swift'] : [])].map((f) => path.join(appDir, 'apple/Generated', f));
-      const missingSwift = swiftFiles.filter((f) => !fs.existsSync(f));
-      if (missingSwift.length > 0) cells.push(cell(prof.id, 'apple/Generated/*.swift', 'swiftc-macos', 'FAIL', `missing: ${missingSwift.map((f) => path.basename(f)).join(', ')}`));
+      const badSwift = swiftFiles.filter((f) => !fs.existsSync(f) || fs.statSync(f).size === 0);
+      if (isAdaptive && badSwift.length === 0) { const sc = path.join(outDir, 'AdaptiveConsumer.swift'); fs.writeFileSync(sc, 'import CoreGraphics\npublic let _l = SpinaAdaptive.classify(widthPt: 840, heightPt: 1100, posture: .tabletop)\n'); swiftFiles.push(sc); }
+      if (badSwift.length > 0) cells.push(cell(prof.id, 'apple/Generated/*.swift', 'swiftc-macos', 'FAIL', `missing or empty: ${badSwift.map((f) => path.basename(f)).join(', ')}`));
       else if (tools.swiftc.status !== 'FOUND') {
         cells.push(cell(prof.id, 'apple/Generated/*.swift', 'swiftc-macos', 'UNPROVISIONED', 'swiftc absent'));
         cells.push(cell(prof.id, 'apple/Generated/*.swift', 'swiftc-ios', 'UNPROVISIONED', 'swiftc absent'));
@@ -236,7 +237,9 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
 
       // .NET C# offline build
       const csFiles = ['SpinaDefaults.g.cs', ...(isCabi ? ['SpinaKernelBridge.g.cs'] : []), ...(isAdaptive ? ['SpinaAdaptive.generated.cs'] : [])].map((f) => path.join(appDir, 'windows/Generated', f));
-      if (csFiles.some((f) => !fs.existsSync(f))) cells.push(cell(prof.id, 'windows/Generated/*.cs', 'dotnet-props', 'FAIL', 'missing generated .cs file(s)'));
+      const badCs = csFiles.filter((f) => !fs.existsSync(f) || fs.statSync(f).size === 0);
+      if (isAdaptive && badCs.length === 0) { const cc = path.join(outDir, 'AdaptiveConsumer.cs'); fs.writeFileSync(cc, 'using Spina.Generated;\npublic static class AdaptiveConsumer { public static int P => SpinaAdaptive.Classify(840, 1100, SpinaPosture.Tabletop).EffectivePaneCount; }\n'); csFiles.push(cc); }
+      if (badCs.length > 0) cells.push(cell(prof.id, 'windows/Generated/*.cs', 'dotnet-props', 'FAIL', `missing or empty .cs file(s): ${badCs.map((f) => path.basename(f)).join(', ')}`));
       else if (tools.dotnet.status !== 'FOUND') cells.push(cell(prof.id, 'windows/Generated/*.cs', 'dotnet-props', 'UNPROVISIONED', 'dotnet absent'));
       else {
         const propsPath = path.join(appDir, 'windows/Generated/SpinaKernelBridge.props');
@@ -253,9 +256,10 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       // TypeScript strict --noEmit (zero DOM lib)
       const tsReq = ['web/generated/spina-defaults.generated.ts', ...(isCabi ? ['web/generated/spina-kernel-bridge.generated.ts'] : []), ...(isAdaptive ? ['web/generated/spina-adaptive.generated.ts'] : []), ...(isRt ? ['web/src/spina-audio-worklet.ts'] : [])];
       const tsFiles = tsReq.map((r) => path.join(appDir, r));
-      if (tsFiles.some((f) => !fs.existsSync(f))) cells.push(cell(prof.id, 'web/**/*.ts', 'tsc-strict-nodom', 'FAIL', 'missing required web TypeScript file(s)'));
+      if (tsFiles.some((f) => !fs.existsSync(f) || fs.statSync(f).size === 0)) cells.push(cell(prof.id, 'web/**/*.ts', 'tsc-strict-nodom', 'FAIL', 'missing or empty required web TypeScript file(s)'));
       else if (tools.tsc.status !== 'FOUND') cells.push(cell(prof.id, 'web/**/*.ts', 'tsc-strict-nodom', 'UNPROVISIONED', 'tsc absent'));
       else {
+        if (isAdaptive) { const tc = path.join(outDir, 'adaptive_consumer.ts'); fs.writeFileSync(tc, `import { classifyAdaptive } from ${JSON.stringify(path.join(appDir, 'web/generated/spina-adaptive.generated'))};\nexport const _p: number = classifyAdaptive(840, 1100, 'tabletop').effectivePaneCount;\n`); tsFiles.push(tc); }
         const rt = execSafe('tsc', ['--noEmit', '--strict', '--target', 'ES2022', '--module', 'ESNext', '--lib', 'ES2022', ...tsFiles], { timeout: 30000 });
         cells.push(cell(prof.id, 'web/**/*.ts', 'tsc-strict-nodom', rt.ok ? 'PASS' : 'FAIL', rt.ok ? '' : (rt.stdout || rt.stderr)));
       }

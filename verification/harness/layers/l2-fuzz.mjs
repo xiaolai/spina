@@ -256,7 +256,7 @@ export function runLayer2({ seed = 0x5f3759df, totalCases = 1250, toolchains }) 
       const s1 = canonicalJsonSha(doc), s2 = canonicalJsonSha(reDoc);
       const mustFail = i % 13 === 0 || i % 17 === 0 || i % 19 === 0 || i % 23 === 0 || i % 29 === 0 || doc.color.dark.primary.$value === 'bad';
       const isValidDim = ({ $value: v }) => (typeof v === 'string' ? /^\d+(?:\.\d+)?px$/.test(v) : v && typeof v === 'object' && typeof v.value === 'number' && v.value >= 0 && v.unit === 'px');
-      const isValidDur = ({ $value: v }) => (typeof v === 'string' ? (/^\d+(?:\.\d+)?(?:ms|s)$/.test(v) && (v.endsWith('s') && !v.endsWith('ms') ? Number.parseFloat(v) * 1000 : Number.parseFloat(v)) <= 2147483647) : v && typeof v === 'object' && typeof v.value === 'number' && v.value >= 0 && v.value <= 2147483647 && (v.unit === 'ms' || v.unit === 's'));
+      const isValidDur = ({ $value: v }) => (typeof v === 'string' ? (/^\d+(?:\.\d+)?(?:ms|s)$/.test(v) && (v.endsWith('s') && !v.endsWith('ms') ? Number.parseFloat(v) * 1000 : Number.parseFloat(v)) <= 2147483647) : v && typeof v === 'object' && typeof v.value === 'number' && v.value >= 0 && (v.unit === 's' ? v.value * 1000 : v.value) <= 2147483647 && (v.unit === 'ms' || v.unit === 's'));
       const spKeys = Object.keys(doc.space), noSpCol = new Set(spKeys.map((k) => k.toLowerCase())).size === spKeys.length;
       const expectValid = !mustFail && noSpCol && doc.color.dark.primary.$value !== 'bad' && Object.values(doc.space).every(isValidDim) && isValidDur(doc.motion.fast);
       let out1;
@@ -372,6 +372,8 @@ export function runLayer2({ seed = 0x5f3759df, totalCases = 1250, toolchains }) 
         if (JSON.stringify(out1) !== JSON.stringify(out2)) { counts.non_idempotent++; failures.push({ kind: 'adaptive', id: i, property: 'idempotency', reason: 'second emit drifted' }); continue; }
         if (s1 !== s2 || JSON.stringify(out1) !== JSON.stringify(reordered)) { counts.order_drift++; failures.push({ kind: 'adaptive', id: i, property: 'generated_body_order_invariance', reason: 'reordered keys drifted' }); continue; }
       } catch (err) { counts.crashes++; failures.push({ kind: 'adaptive', id: i, property: 'second_gen_throw', reason: String(err?.message).slice(0, 160) }); continue; }
+      const expPaths = ['apple/Generated/SpinaAdaptive.generated.swift', 'android/generated/SpinaAdaptive.generated.kt', 'harmony/generated/SpinaAdaptive.generated.ets', 'windows/Generated/SpinaAdaptive.generated.cs', 'linux/generated/spina-adaptive.generated.css', 'linux/generated/spina_adaptive.rs', 'web/generated/spina-adaptive.generated.ts', 'web/generated/spina-adaptive.generated.css'];
+      if (expPaths.some((rp) => !out1.some((o) => o.relPath === rp && o.content.length > 0))) { counts.crashes++; failures.push({ kind: 'adaptive', id: i, property: 'missing_outputs', reason: 'adaptive generator omitted required outputs' }); continue; }
       for (const o of out1) { if (o.relPath.endsWith('.rs')) batches.rust.push(o.content); if (o.relPath.endsWith('.swift')) batches.swift.push(o.content); if (o.relPath.endsWith('.ts')) batches.ts.push(o.content); if (o.relPath.endsWith('.cs')) batches.cs.push(o.content); }
       counts.accepted++; counts.passed++;
     }

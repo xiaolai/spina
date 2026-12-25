@@ -263,56 +263,216 @@ export function extractGoImports(goSource) {
   return [...new Set(imports)];
 }
 
-/** Replace quoted/template string literal contents while keeping template `${...}` code visible. */
-export function maskStrings(s) {
+/** Replace quoted/template string literal contents while keeping executable interpolations, Rust lifetimes, and JS regex literals intact. */
+export function maskStrings(s, { lang = 'c' } = {}) {
   let out = '';
-  for (let i = 0; i < s.length; i++) {
+  let prevSig = '';
+  let prevWord = '';
+  let lastWordBeforeParen = '';
+  const parenStack = [];
+  let afterCtrlParen = false;
+  const n = s.length;
+  let i = 0;
+
+  const scanInterp = (closeChar, startIdx) => {
+    let j = startIdx;
+    let d = 1;
+    while (j < n && d > 0) {
+      const c = s[j];
+      if (c === '"' || c === "'") {
+        j++;
+        while (j < n) { if (s[j] === '\\') j += 2; else if (s[j++] === c) break; }
+        continue;
+      }
+      if (c === '`') {
+        j++;
+        while (j < n) { if (s[j] === '\\') j += 2; else if (s[j++] === '`') break; }
+        continue;
+      }
+      if (c === '/' && s[j + 1] === '/') { while (j < n && s[j] !== '\n') j++; continue; }
+      if (c === '/' && s[j + 1] === '*') { j += 2; while (j < n && !(s[j] === '*' && s[j + 1] === '/')) j++; j += 2; continue; }
+      if (c === (closeChar === ')' ? '(' : '{')) d++;
+      else if (c === closeChar) d--;
+      j++;
+    }
+    return { next: j, inner: s.slice(startIdx, Math.max(startIdx, j - 1)) };
+  };
+
+  while (i < n) {
     const q = s[i];
-    if (q === '"' || q === "'") {
+    const next = s[i + 1];
+    // JS regex literal (prevents `/'/g` from acting as an opening quote).
+    if (lang === 'js' && q === '/' && next !== '/' && next !== '*'
+      && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
+      afterCtrlParen = false;
+      out += s[i++];
+      let inCls = false;
+      while (i < n && !isJsTerm(s[i])) {
+        if (s[i] === '\\' && i + 1 < n) { out += s[i] + s[i + 1]; i += 2; continue; }
+        const c = s[i++];
+        out += c;
+        if (c === '[') inCls = true;
+        else if (c === ']') inCls = false;
+        else if (c === '/' && !inCls) break;
+      }
+      prevSig = '/';
+      prevWord = '';
+      continue;
+    }
+    if (q === '"') {
+      const isCsharpInterp = lang === 'c' && i > 0 && s[i - 1] === '$';
+      const allowDollarBrace = lang === 'kotlin' || lang === 'js' || isCsharpInterp;
+      const allowSwiftInterp = lang === 'swift';
+      const allowCsharpBrace = isCsharpInterp;
       i++;
-      while (i < s.length) {
+      const chunks = [];
+      while (i < n) {
+        if (s[i] === '\\') {
+          if (allowSwiftInterp && s[i + 1] === '(') {
+            const r = scanInterp(')', i + 2);
+            chunks.push(maskStrings(r.inner, { lang }));
+            i = r.next;
+            continue;
+          }
+          i += 2;
+          continue;
+        }
+        if (allowDollarBrace && s[i] === '$' && s[i + 1] === '{') {
+          const r = scanInterp('}', i + 2);
+          chunks.push(maskStrings(r.inner, { lang }));
+          i = r.next;
+          continue;
+        }
+        if (allowCsharpBrace && s[i] === '{') {
+          if (s[i + 1] === '{') { i += 2; continue; }
+          const r = scanInterp('}', i + 1);
+          chunks.push(maskStrings(r.inner, { lang }));
+          i = r.next;
+          continue;
+        }
+        if (s[i] === '"') { i++; break; }
+        i++;
+      }
+      out += chunks.length > 0 ? `"" ${chunks.join(' ')} ` : '""';
+      prevSig = '"'; prevWord = ''; afterCtrlParen = false;
+      continue;
+    }
+    if (q === "'") {
+      if (lang === 'rust') {
+        // Distinguish Rust char literals ('a', '\n', '\x41', '\u{1f}') from lifetimes ('static).
+        if (next === '\\') {
+          let j = i + 2;
+          while (j < n && j < i + 10 && s[j] !== "'" && s[j] !== '\n') j++;
+          if (j < n && s[j] === "'") { out += '""'; i = j + 1; prevSig = "'"; prevWord = ''; continue; }
+        } else if (i + 2 < n && s[i + 2] === "'") {
+          out += '""'; i += 3; prevSig = "'"; prevWord = ''; continue;
+        }
+        out += s[i++]; prevSig = "'"; prevWord = ''; continue;
+      }
+      i++;
+      while (i < n) {
         if (s[i] === '\\') i += 2;
-        else if (s[i] === q) break;
+        else if (s[i] === "'" || s[i] === '\n') { i++; break; }
         else i++;
       }
       out += '""';
-    } else if (q === '`') {
+      prevSig = "'"; prevWord = ''; afterCtrlParen = false;
+      continue;
+    }
+    if (q === '`') {
       i++;
-      while (i < s.length) {
+      const chunks = [];
+      while (i < n) {
         if (s[i] === '\\') { i += 2; continue; }
-        if (s[i] === '`') break;
+        if (s[i] === '`') { i++; break; }
         if (s[i] === '$' && s[i + 1] === '{') {
-          i += 2; let d = 1; const start = i;
-          while (i < s.length && d > 0) {
-            const c = s[i];
-            if (c === '"' || c === "'") { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === c) break; } continue; }
-            if (c === '`') { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === '`') break; } continue; }
-            if (c === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
-            if (c === '/' && s[i + 1] === '*') { i += 2; while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++; i += 2; continue; }
-            if (c === '{') d++; else if (c === '}') d--;
-            i++;
-          }
-          out += ' ' + maskStrings(s.slice(start, Math.max(start, i - 1))) + ' ';
+          const r = scanInterp('}', i + 2);
+          chunks.push(maskStrings(r.inner, { lang }));
+          i = r.next;
           continue;
         }
         i++;
       }
-      out += ' ';
-    } else out += q;
+      out += chunks.length > 0 ? `"" ${chunks.join(' ')} ` : ' ';
+      prevSig = '`'; prevWord = ''; afterCtrlParen = false;
+      continue;
+    }
+    if (isIdentCh(q)) {
+      let j = i;
+      while (j < n && isIdentCh(s[j])) j++;
+      prevWord = s.slice(i, j);
+      lastWordBeforeParen = prevWord;
+      prevSig = prevWord[prevWord.length - 1];
+      afterCtrlParen = false;
+      out += prevWord;
+      i = j;
+      continue;
+    }
+    if (lang === 'js') {
+      if (q === '(') { parenStack.push(CTRL_COND_KW.has(lastWordBeforeParen)); lastWordBeforeParen = ''; afterCtrlParen = false; }
+      else if (q === ')') { afterCtrlParen = Boolean(parenStack.pop()); }
+      else if (!/\s/.test(q)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
+    }
+    if (!/\s/.test(q)) { prevSig = q; prevWord = ''; }
+    out += s[i++];
   }
   return out;
 }
 
-/** Fold adjacent quoted string concatenations like `"user" + "Agent"` -> `"userAgent"`. */
+/**
+ * Fold adjacent quoted string literal concatenations (including mixed quotes: `"user" + 'Agent'`)
+ * strictly at code token boundaries — never mutates text inside an enclosing string literal.
+ */
 export function foldStrConcat(s) {
+  const readLit = (src, start) => {
+    const q = src[start];
+    let j = start + 1;
+    let val = '';
+    while (j < src.length) {
+      if (src[j] === '\\' && j + 1 < src.length) { val += src[j] + src[j + 1]; j += 2; continue; }
+      if (src[j] === q) return { q, val, end: j + 1 };
+      val += src[j++];
+    }
+    return null;
+  };
   let cur = s;
-  for (let i = 0; i < 16; i++) {
-    const next = cur.replace(
-      /"((?:\\.|[^"\\])*)"\s*\+\s*"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'\s*\+\s*'((?:\\.|[^'\\])*)'/g,
-      (_, a, b, c, d) => (a !== undefined ? `"${a}${b}"` : `'${c}${d}'`),
-    );
-    if (next === cur) break;
-    cur = next;
+  for (let pass = 0; pass < 16; pass++) {
+    let out = '';
+    let changed = false;
+    let i = 0;
+    while (i < cur.length) {
+      const ch = cur[i];
+      if (ch === '"' || ch === "'") {
+        const first = readLit(cur, i);
+        if (!first) { out += ch; i++; continue; }
+        let acc = first.val;
+        let end = first.end;
+        let qStyle = first.q;
+        let k = end;
+        while (k < cur.length) {
+          let w = k;
+          while (w < cur.length && /\s/.test(cur[w])) w++;
+          if (cur[w] !== '+') break;
+          w++;
+          while (w < cur.length && /\s/.test(cur[w])) w++;
+          if (cur[w] !== '"' && cur[w] !== "'") break;
+          const next = readLit(cur, w);
+          if (!next) break;
+          const normNext = qStyle === '"' ? next.val.replace(/(?<!\\)"/g, '\\"') : next.val.replace(/(?<!\\)'/g, "\\'");
+          acc += normNext;
+          end = next.end;
+          k = end;
+          changed = true;
+        }
+        out += changed && k !== first.end ? `${qStyle}${acc}${qStyle}` : cur.slice(i, first.end);
+        i = end;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    cur = out;
+    if (!changed) break;
   }
   return cur;
 }

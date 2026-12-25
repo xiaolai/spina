@@ -203,8 +203,10 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     }
     if (Object.hasOwn(adaptiveRaw, 'contract')) {
       const ac = adaptiveRaw.contract;
+      const rawParts = typeof ac === 'string' ? ac.split('/') : [];
+      const hasRawTraversal = rawParts.includes('..') || rawParts.includes('.');
       const norm = typeof ac === 'string' ? path.posix.normalize(ac.replace(/\\/g, '/')) : '';
-      if (typeof ac !== 'string' || ac.trim() === '' || ac.includes('\\') || path.isAbsolute(ac) || path.win32.isAbsolute(ac) || /^[a-zA-Z]:/.test(ac) || ac.startsWith('-') || norm === '..' || norm.startsWith('../') || norm.includes('/../') || !ADAPTIVE_CONTRACT_RE.test(norm)) {
+      if (typeof ac !== 'string' || ac.trim() === '' || ac.includes('\\') || hasRawTraversal || path.isAbsolute(ac) || path.win32.isAbsolute(ac) || /^[a-zA-Z]:/.test(ac) || ac.startsWith('-') || !ADAPTIVE_CONTRACT_RE.test(norm)) {
         errors.push(`adaptive.contract must match ${ADAPTIVE_CONTRACT_RE} with no traversal: ${JSON.stringify(ac)}`);
       } else {
         adaptiveContract = norm;

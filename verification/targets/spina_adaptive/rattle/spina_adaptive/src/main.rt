@@ -100,6 +100,14 @@ pub fn adaptive_validate_tier_spec(
     ensures { result ≡ 0 → (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (44 ≤ min_touch_target) × (nav_pattern ≤ 4) }
     ensures { (result ≡ 0) × (tier ≡ 0) → pane_count ≡ 1 }
     ensures { (result ≡ 0) × (is_android_or_harmony ≡ 1) → 48 ≤ min_touch_target }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (44 ≤ min_touch_target) × (is_android_or_harmony ≡ 0) × (4 < nav_pattern) → result ≡ 6 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (48 ≤ min_touch_target) × (is_android_or_harmony ≡ 1) × (4 < nav_pattern) → result ≡ 6 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (44 ≤ min_touch_target) × (is_android_or_harmony ≡ 0) × (4 < nav_pattern) → result ≡ 6 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (48 ≤ min_touch_target) × (is_android_or_harmony ≡ 1) × (4 < nav_pattern) → result ≡ 6 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (44 ≤ min_touch_target) × (is_android_or_harmony ≡ 0) × (nav_pattern ≤ 4) → result ≡ 0 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (48 ≤ min_touch_target) × (is_android_or_harmony ≡ 1) × (nav_pattern ≤ 4) → result ≡ 0 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (44 ≤ min_touch_target) × (is_android_or_harmony ≡ 0) × (nav_pattern ≤ 4) → result ≡ 0 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (48 ≤ min_touch_target) × (is_android_or_harmony ≡ 1) × (nav_pattern ≤ 4) → result ≡ 0 }
 {
     if 4 < tier {
         1
@@ -130,6 +138,7 @@ pub fn adaptive_effective_panes(
     ensures { (1 ≤ tier) × (posture ≡ 1) → result ≡ 2 }
     ensures { (2 ≤ tier) × (posture ≡ 2) × (base_panes < 2) → result ≡ 2 }
     ensures { (2 ≤ tier) × (posture ≡ 2) × (2 ≤ base_panes) × (base_panes ≤ 3) → result ≡ base_panes }
+    ensures { (tier ≡ 1) × (posture ≡ 2) × (1 ≤ base_panes) × (base_panes ≤ 3) → result ≡ base_panes }
     ensures { (1 ≤ tier) × (posture ≡ 0) × (1 ≤ base_panes) × (base_panes ≤ 3) → result ≡ base_panes }
 {
     if tier == 0 {

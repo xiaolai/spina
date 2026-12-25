@@ -167,5 +167,9 @@ function main() {
   process.exit(scorecard.overall_verdict === 'FAIL' ? 1 : 0);
 }
 
-const isEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+let isEntry = false;
+if (process.argv[1]) {
+  try { isEntry = fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); }
+  catch { isEntry = path.resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
+}
 if (isEntry) main();

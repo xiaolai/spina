@@ -39,7 +39,7 @@ for (const v of doc.vectors) {
   if (got !== v.expected) divergences.push({ id: v.id, action: v.action, expected: v.expected, got });
 }
 console.log(JSON.stringify({ total: doc.vectors.length, divergences }));
-process.exit(divergences.length === 0 ? 0 : 1);
+process.exitCode = divergences.length === 0 ? 0 : 1;
 """
 
 
@@ -80,6 +80,16 @@ def verify_vectors_sha() -> Path:
         raise RuntimeError("proof_receipt.json disagrees with target.json or vectors.json")
     required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}
     rec_inputs = receipt.get("inputs") or {}
+    ora_sha = receipt.get("oracle_sha256")
+    ora_done = receipt.get("oracle_completed_at")
+    vec_frozen = receipt.get("vectors_frozen_at")
+    actual_ora_sha = hashlib.sha256((HERE / "oracle.py").read_bytes()).hexdigest()
+    if not hex64(ora_sha) or ora_sha != actual_ora_sha or target.get("oracle_sha256") != ora_sha:
+        raise RuntimeError("proof_receipt.json oracle_sha256 mismatch or missing")
+    if not (isinstance(ora_done, str) and isinstance(vec_frozen, str) and ora_done <= vec_frozen):
+        raise RuntimeError("proof_receipt.json missing or out-of-order oracle_completed_at <= vectors_frozen_at")
+    if target.get("oracle_completed_at") != ora_done or target.get("vectors_frozen_at") != vec_frozen:
+        raise RuntimeError("proof_receipt.json disagrees with target.json oracle/freeze timestamps")
     if set(rec_inputs.keys()) != required_inputs:
         raise RuntimeError(f"proof_receipt.json inputs mismatch: {sorted(rec_inputs.keys())}")
     rattle_dir = HERE / "rattle" / "spina_adaptive"
@@ -107,7 +117,7 @@ def run_mutants(vec_path: Path) -> tuple[int, int, list[dict]]:
             troot = Path(td)
             shutil.copytree(REPO_ROOT / "src", troot / "src")
             target = (troot / m["file"]).resolve()
-            if not str(target).startswith(str(troot.resolve()) + "/"):
+            if not target.is_relative_to(troot.resolve()):
                 raise RuntimeError(f"Mutant {m['id']}: path escapes temp root: {m['file']}")
             src = target.read_text(encoding="utf-8")
             if src.count(m["old"]) != 1:
@@ -142,7 +152,13 @@ def main() -> int:
 
     if not args.no_mutate:
         if not rep_ok:
-            raise SystemExit("ERROR: baseline replay failed; refusing to score mutants")
+            report["ok"] = False
+            report["error"] = "baseline replay failed; refusing to score mutants"
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"ERROR: {report['error']}: {rep_data}")
+            return 1
         killed, total, m_results = run_mutants(vec_path)
         if total == 0:
             raise SystemExit("ERROR: mutations.json is empty")
@@ -156,7 +172,10 @@ def main() -> int:
         print(json.dumps(report, indent=2))
     else:
         if "replay" in report:
-            print(f"replay (REAL_IMPL): {report['replay']['total'] - len(report['replay']['divergences'])}/{report['replay']['total']} matched (0 divergence={report['replay_ok']})")
+            if "divergences" in report["replay"] and "total" in report["replay"]:
+                print(f"replay (REAL_IMPL): {report['replay']['total'] - len(report['replay']['divergences'])}/{report['replay']['total']} matched (0 divergence={report['replay_ok']})")
+            else:
+                print(f"replay (REAL_IMPL): ERROR {report['replay'].get('error', report['replay'])}")
         if "mutants_total" in report:
             print(f"mutants: {report['mutants_killed']}/{report['mutants_total']} killed")
             for m in report["mutants"]:

@@ -128,19 +128,19 @@ export function validateAdaptiveContract(doc, config = {}) {
     if (t.id !== expectedId) {
       throw new Error(`adaptive.tiers[${i}].id must be "${expectedId}" (got ${JSON.stringify(t.id)})`);
     }
-    if (!Number.isInteger(t.min_width) || t.min_width < 0) {
-      throw new Error(`adaptive.tiers[${i}].min_width must be a non-negative integer`);
+    if (!Number.isSafeInteger(t.min_width) || t.min_width < 0 || t.min_width > 4096) {
+      throw new Error(`adaptive.tiers[${i}].min_width must be a safe integer in [0, 4096]`);
     }
     if (Object.hasOwn(t, 'max_width') && t.max_width !== null) {
-      if (!Number.isInteger(t.max_width) || t.max_width < 0) {
-        throw new Error(`adaptive.tiers[${i}].max_width must be a non-negative integer or null`);
+      if (!Number.isSafeInteger(t.max_width) || t.max_width < 0 || t.max_width > 16384) {
+        throw new Error(`adaptive.tiers[${i}].max_width must be a safe integer in [0, 16384] or null`);
       }
       if (i === 4) {
         throw new Error('adaptive.tiers[4] ("wide") is half-open to infinity; omit max_width or set null');
       }
     }
-    if (!Number.isInteger(t.pane_count) || !Number.isInteger(t.gutter) || !Number.isInteger(t.min_touch_target)) {
-      throw new Error(`adaptive.tiers[${i}] pane_count, gutter, and min_touch_target must be integers`);
+    if (!Number.isSafeInteger(t.pane_count) || !Number.isSafeInteger(t.gutter) || !Number.isSafeInteger(t.min_touch_target) || t.min_touch_target > 1024) {
+      throw new Error(`adaptive.tiers[${i}] pane_count, gutter, and min_touch_target must be safe integers (min_touch_target <= 1024)`);
     }
     const densityIdx = typeof t.density === 'string' ? ADAPTIVE_DENSITIES.indexOf(t.density) : -1;
     const navIdx = typeof t.nav_pattern === 'string' ? ADAPTIVE_NAV_PATTERNS.indexOf(t.nav_pattern) : -1;
