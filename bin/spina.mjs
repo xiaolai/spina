@@ -15,7 +15,7 @@ import { buildGateReceipt, jsonEnvelope } from '../src/lifecycle.mjs';
 import { runAdopt } from '../src/adopt.mjs';
 import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runUpgrade } from '../src/ops.mjs';
-import { gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
+import { checkHooksInstallable, gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
 
 const COMMANDS = {
@@ -165,10 +165,22 @@ function main() {
       if (opts.withCi !== 'github' && opts.withCi !== 'legion') preErrors.push(`Unknown CI provider "${opts.withCi}" (expected "github" or "legion")`);
       else {
         const ciRel = opts.withCi === 'github' ? '.github/workflows/spina.yml' : '.legion/verification.yaml';
-        if (fs.existsSync(path.join(targetDir, ciRel))) preErrors.push(`Refusing to overwrite existing CI file "${ciRel}"`);
+        const ciAbs = path.join(targetDir, ciRel);
+        if (fs.existsSync(ciAbs)) preErrors.push(`Refusing to overwrite existing CI file "${ciRel}"`);
+        let cur = path.dirname(ciAbs);
+        while (cur !== targetDir && cur.startsWith(targetDir + path.sep)) {
+          if (fs.existsSync(cur) && (fs.lstatSync(cur).isSymbolicLink() || !fs.lstatSync(cur).isDirectory())) {
+            preErrors.push(`Invalid CI parent path "${path.relative(targetDir, cur)}" (must be a regular directory)`);
+            break;
+          }
+          cur = path.dirname(cur);
+        }
       }
     }
-    if (opts.withHooks && !gitState(targetDir).inGit) preErrors.push('--with-hooks requires an existing git repository (run "git init" first)');
+    if (opts.withHooks) {
+      const hkPre = checkHooksInstallable(targetDir, {});
+      if (!hkPre.ok) preErrors.push(...hkPre.errors);
+    }
     if (preErrors.length > 0) { emit(fullCmd, opts, { ok: false, errors: preErrors }, () => {}); return; }
     const existedBefore = fs.existsSync(targetDir);
     const platforms = opts.platforms ? opts.platforms.split(',').map((s) => s.trim()).filter(Boolean) : [];

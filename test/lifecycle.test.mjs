@@ -139,10 +139,11 @@ test('Real abi build & abi verify compile 7-symbol core/src/lib.rs (host-aware),
     assert.equal(runCli(['init', 'abidemo', '--dir', dir, '--archetype', 'inproc', '--all']).status, 0);
     const cfg = loadSpinaConfig(dir).config;
     const coreShaBefore = hashCoreSources(dir, cfg);
+    const hasSdk = (n) => { if (process.platform !== 'darwin') return false; try { return fs.existsSync(execFileSync('xcrun', ['--sdk', n, '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return false; } };
     const targets = new Set(detectLocalRustTargets());
     const expectedBuilt = [
-      ...(process.platform === 'darwin' && targets.has('aarch64-apple-ios') ? ['ios'] : []),
-      ...(process.platform === 'darwin' ? ['macos'] : []),
+      ...(process.platform === 'darwin' && targets.has('aarch64-apple-ios') && hasSdk('iphoneos') ? ['ios'] : []),
+      ...(process.platform === 'darwin' && hasSdk('macosx') ? ['macos'] : []),
       ...(process.platform === 'linux' ? ['linux'] : []),
       ...(targets.has('wasm32-unknown-unknown') ? ['web'] : []),
     ].sort();
@@ -204,15 +205,27 @@ int main(void) {
       fs.writeFileSync(manifestPath, origManifest);
     }
 
-    // P0-3: failed build leaves previous valid binaries intact
-    const macDylib = path.join(dir, 'generated/artifacts/macos.dylib');
-    const macBefore = fs.existsSync(macDylib) ? fs.readFileSync(macDylib) : null;
-    const libPath = path.join(dir, 'core/src/lib.rs');
-    const origLib = fs.readFileSync(libPath, 'utf8');
-    fs.writeFileSync(libPath, origLib + '\n#[no_mangle] pub fn broken() { let x = ; }\n');
-    assert.equal(runCli(['abi', 'build', '--platforms', 'macos', '--dir', dir, '--json']).status, 1);
-    if (macBefore) assert.equal(Buffer.compare(fs.readFileSync(macDylib), macBefore), 0);
-    fs.writeFileSync(libPath, origLib);
+    // P0-3: unowned/edited artifact refused; publication failure rolls back original binary via rename
+    if (expectedBuilt.length > 0) {
+      const testPlat = expectedBuilt[0];
+      const ext = testPlat === 'web' ? 'wasm' : (testPlat === 'linux' ? 'so' : 'dylib');
+      const artPath = path.join(dir, `generated/artifacts/${testPlat}.${ext}`);
+      const origArt = fs.readFileSync(artPath);
+      fs.appendFileSync(artPath, Buffer.from([0xee]));
+      const unownedRes = runCli(['abi', 'build', '--platforms', testPlat, '--dir', dir, '--json']);
+      assert.equal(unownedRes.status, 1);
+      assert.match(JSON.parse(unownedRes.stdout).errors.join('\n'), /unowned or locally edited/i);
+      fs.writeFileSync(artPath, origArt); // restore owned bytes
+
+      // Force manifest publication failure (EISDIR) AFTER staging & swap -> original binary restored byte-for-byte
+      fs.rmSync(manifestPath);
+      fs.mkdirSync(manifestPath);
+      const rbRes = runCli(['abi', 'build', '--platforms', testPlat, '--dir', dir, '--json']);
+      assert.equal(rbRes.status, 1);
+      assert.equal(Buffer.compare(fs.readFileSync(artPath), origArt), 0);
+      fs.rmSync(manifestPath, { recursive: true, force: true });
+      fs.writeFileSync(manifestPath, origManifest);
+    }
 
     // Tamper with binary -> abi verify fails closed
     if (expectedBuilt.includes('web')) {
@@ -414,18 +427,32 @@ test('adopt dry-run & write, gate run/install-hooks/init-ci, read-only ledger, d
 test('Audit R1 regressions: receipt safety, ratchet alias/strict cap/legacy migration, XML banner diff, init rollback, Cargo ABI, ledger limit/delete', () => {
   const root = mkTmp();
   try {
-    // P1-11: init --with-hooks outside git fails cleanly with no directory created
+    // P1-11: init --with-hooks outside git AND inside existing git with foreign hook leave zero partial files
     const noGit = path.join(root, 'nogit');
     assert.equal(runCli(['init', 'nogit', '--dir', noGit, '--with-hooks', '--json']).status, 1);
     assert.ok(!fs.existsSync(noGit));
+    const foreignRepo = path.join(root, 'foreign');
+    fs.mkdirSync(foreignRepo, { recursive: true });
+    git(foreignRepo, ['init', '-q']);
+    git(foreignRepo, ['config', '--local', 'core.hooksPath', path.join(foreignRepo, '.git/hooks')]);
+    fs.writeFileSync(path.join(foreignRepo, '.git/hooks/pre-push'), '#!/bin/sh\necho keep-me\n');
+    assert.equal(runCli(['init', 'foreign', '--dir', foreignRepo, '--with-ci', 'github', '--with-hooks', '--json']).status, 1);
+    assert.ok(!fs.existsSync(path.join(foreignRepo, 'spina.toml')));
+    assert.ok(!fs.existsSync(path.join(foreignRepo, '.github/workflows/spina.yml')));
 
-    // P0-5 / P1-14: --receipt refuses to overwrite spina.toml and handles invalid parent as JSON error
+    // P0-5 / P1-14: --receipt refuses to overwrite spina.toml, unrelated JSON with fake fields, and directories
     const dir = path.join(root, 'reg');
     assert.equal(runCli(['init', 'reg', '--dir', dir, '--platforms', 'macos,android,windows,web']).status, 0);
     const origToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
     const badRec = runCli(['check', '--receipt', path.join(dir, 'spina.toml'), '--dir', dir, '--json']);
     assert.equal(badRec.status, 1);
     assert.equal(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'), origToml);
+    const fakeJsonPath = path.join(root, 'user-data.json');
+    const fakeJsonBody = JSON.stringify({ schema_version: 1, verdict: 'PASS', digest_sha256: '0'.repeat(64), important_user_data: 42 });
+    fs.writeFileSync(fakeJsonPath, fakeJsonBody);
+    const badFake = runCli(['check', '--receipt', fakeJsonPath, '--dir', dir, '--json']);
+    assert.equal(badFake.status, 1);
+    assert.equal(fs.readFileSync(fakeJsonPath, 'utf8'), fakeJsonBody);
     const badDirRec = runCli(['check', '--receipt', dir, '--dir', dir, '--json']);
     assert.equal(badDirRec.status, 1);
     assert.match(JSON.parse(badDirRec.stdout).errors.join('\n'), /non-file/i);
@@ -493,13 +520,30 @@ test('Audit R1 regressions: receipt safety, ratchet alias/strict cap/legacy migr
     const ledDel = JSON.parse(runCli(['ledger', '--limit', '1', '--dir', dir, '--json']).stdout);
     assert.equal(ledDel.events[0].ratchet_deltas['store_files../apple/Sources/AliasStore.swift']?.next, null);
 
-    // P0-2 / P1-10: real Cargo cdylib build (creates Cargo.lock on first build) passes abi verify immediately
-    const cDir = path.join(root, 'cargoabi');
-    assert.equal(runCli(['init', 'cargoabi', '--dir', cDir, '--archetype', 'inproc', '--platforms', 'macos']).status, 0);
-    fs.writeFileSync(path.join(cDir, 'core/Cargo.toml'), '[package]\nname = "cargoabi_core"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\ncrate-type = ["cdylib"]\n');
-    const cBuild = runCli(['abi', 'build', '--dir', cDir, '--json']);
-    assert.equal(cBuild.status, 0, cBuild.stdout + cBuild.stderr);
-    assert.equal(runCli(['abi', 'verify', '--dir', cDir, '--json']).status, 0);
+    // P0-2 / P1-10: real Cargo cdylib build (creates Cargo.lock, ignores competing stale libaaa_stale) passes abi verify
+    const hostPlat = process.platform === 'darwin' ? 'macos' : (process.platform === 'linux' ? 'linux' : null);
+    if (hostPlat) {
+      const triple = process.platform === 'darwin'
+        ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
+        : (process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu');
+      const ext = hostPlat === 'macos' ? 'dylib' : 'so';
+      const cDir = path.join(root, 'cargoabi');
+      assert.equal(runCli(['init', 'cargoabi', '--dir', cDir, '--archetype', 'inproc', '--platforms', hostPlat]).status, 0);
+      fs.writeFileSync(path.join(cDir, 'core/Cargo.toml'), '[package]\nname = "cargoabi_core"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\ncrate-type = ["cdylib"]\n');
+      const staleDir = path.join(cDir, 'core/target', triple, 'release');
+      fs.mkdirSync(staleDir, { recursive: true });
+      const staleBytes = Buffer.from('NOT_THE_RIGHT_LIBRARY');
+      fs.writeFileSync(path.join(staleDir, `libaaa_stale.${ext}`), staleBytes);
+      const cBuild = runCli(['abi', 'build', '--dir', cDir, '--json']);
+      assert.equal(cBuild.status, 0, cBuild.stdout + cBuild.stderr);
+      const cJson = JSON.parse(cBuild.stdout);
+      assert.deepEqual(cJson.built, [hostPlat]);
+      assert.ok(fs.existsSync(path.join(cDir, 'core/Cargo.lock')));
+      assert.notEqual(Buffer.compare(fs.readFileSync(path.join(cDir, `generated/artifacts/${hostPlat}.${ext}`)), staleBytes), 0);
+      const cVer = runCli(['abi', 'verify', '--dir', cDir, '--json']);
+      assert.equal(cVer.status, 0, cVer.stdout + cVer.stderr);
+      assert.deepEqual(JSON.parse(cVer.stdout).verified, [hostPlat]);
+    }
 
     // P0-4: platform remove ignores unchecked non-managed / escaping paths in spina.lock
     const outside = path.join(root, 'secret_outside.txt');

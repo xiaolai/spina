@@ -218,7 +218,7 @@ function mkdirTrackedAdopt(repoRoot, dirPath, createdDirs) {
   }
 }
 
-function writeIfMissingStrict(repoRoot, rel, content, createdDirs = null) {
+function writeIfMissingStrict(repoRoot, rel, content, created, createdDirs) {
   const safe = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
   if (createdDirs) mkdirTrackedAdopt(repoRoot, path.dirname(safe), createdDirs);
   else fs.mkdirSync(path.dirname(safe), { recursive: true });
@@ -229,6 +229,8 @@ function writeIfMissingStrict(repoRoot, rel, content, createdDirs = null) {
     if (err && err.code === 'EEXIST') return false;
     throw err;
   }
+  // Track ownership immediately after O_EXCL creation so write/close failure rolls back cleanly.
+  if (created) created.push(rel);
   try { fs.writeFileSync(fd, content, 'utf8'); } finally { fs.closeSync(fd); }
   return true;
 }
@@ -288,7 +290,7 @@ export function runAdopt(repoRoot, { write = false } = {}) {
   if (write) {
     for (const item of plannedWrites) {
       try {
-        if (writeIfMissingStrict(absRoot, item.rel, item.content, createdDirs)) created.push(item.rel);
+        if (writeIfMissingStrict(absRoot, item.rel, item.content, created, createdDirs)) { /* tracked on O_EXCL */ }
         else skippedExisting.push(item.rel);
       } catch (err) {
         const rbErrors = [];

@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { SPINA_VERSION } from './constants.mjs';
 import { runCheck } from './check.mjs';
 import { hashContractsDir } from './hash.mjs';
-import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, cleanGitEnv } from './lifecycle.mjs';
+import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import { isPlainObject, writeFileAtomicExcl } from './utils.mjs';
 
 const HOOK_MARKER = '# spina-managed-hook';
@@ -43,13 +43,24 @@ export function gitState(repoRoot) {
   return { inGit: true, repoSha, dirty };
 }
 
+const RECEIPT_KEYS = new Set([
+  'schema_version', 'repo_sha', 'dirty', 'spina_version', 'contract_sha256',
+  'mode', 'verdict', 'invariant_fail', 'cell_counts', 'unprovisioned_cells', 'digest_sha256',
+]);
+
 function isExistingSpinaReceipt(abs) {
   try {
     const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
-    return isPlainObject(doc)
-      && doc.schema_version === 1
-      && typeof doc.digest_sha256 === 'string' && /^[0-9a-f]{64}$/.test(doc.digest_sha256)
-      && typeof doc.verdict === 'string' && GATE_RECEIPT_VERDICT_NAMES.includes(doc.verdict);
+    if (!isPlainObject(doc)) return false;
+    const keys = Object.keys(doc);
+    if (keys.length !== RECEIPT_KEYS.size || !keys.every((k) => RECEIPT_KEYS.has(k))) return false;
+    if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'release')) return false;
+    if (typeof doc.dirty !== 'boolean' || typeof doc.invariant_fail !== 'boolean') return false;
+    if (typeof doc.spina_version !== 'string' || !GATE_RECEIPT_VERDICT_NAMES.includes(doc.verdict)) return false;
+    if (!isPlainObject(doc.cell_counts) || !Array.isArray(doc.unprovisioned_cells)) return false;
+    if (typeof doc.digest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(doc.digest_sha256)) return false;
+    const { digest_sha256, ...body } = doc;
+    return canonicalJsonDigest(body) === digest_sha256;
   } catch { return false; }
 }
 
@@ -102,7 +113,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null } = {}) {
   };
 }
 
-export function installHooks(repoRoot, { preCommit = false, prePush = false } = {}) {
+export function checkHooksInstallable(repoRoot, { preCommit = false, prePush = false } = {}) {
   const env = cleanGitEnv();
   let hooksRel;
   try {
@@ -110,9 +121,24 @@ export function installHooks(repoRoot, { preCommit = false, prePush = false } = 
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch (err) {
-    return { ok: false, errors: [`Not a git repository (cannot resolve hooks dir): ${err.message}`] };
+    return { ok: false, hooksDir: null, errors: [`--with-hooks requires an existing git repository: ${err.message}`] };
   }
   const hooksDir = path.resolve(repoRoot, hooksRel);
+  const names = [...(preCommit ? ['pre-commit'] : []), ...(prePush || !preCommit ? ['pre-push'] : [])];
+  const errors = [];
+  for (const name of names) {
+    const abs = path.join(hooksDir, name);
+    if (fs.existsSync(abs) && !fs.readFileSync(abs, 'utf8').includes(HOOK_MARKER)) {
+      errors.push(`Refusing to overwrite existing foreign hook "${abs}" (missing ${HOOK_MARKER} marker)`);
+    }
+  }
+  return { ok: errors.length === 0, hooksDir, errors };
+}
+
+export function installHooks(repoRoot, { preCommit = false, prePush = false } = {}) {
+  const pre = checkHooksInstallable(repoRoot, { preCommit, prePush });
+  if (!pre.ok) return { ok: false, hooks_dir: pre.hooksDir, installed: [], errors: pre.errors };
+  const hooksDir = pre.hooksDir;
   const targets = [];
   if (preCommit) targets.push({ name: 'pre-commit', body: `#!/bin/sh\n${HOOK_MARKER}\nset -eu\nspina gen --check\n` });
   if (prePush || !preCommit) targets.push({ name: 'pre-push', body: `#!/bin/sh\n${HOOK_MARKER}\nset -eu\n# Default dev mode avoids blocking laptops without cross-SDK toolchains (release runs in CI).\nspina gate run --mode dev\n` });
@@ -121,13 +147,6 @@ export function installHooks(repoRoot, { preCommit = false, prePush = false } = 
   const errors = [];
   for (const t of targets) {
     const abs = path.join(hooksDir, t.name);
-    if (fs.existsSync(abs)) {
-      const existing = fs.readFileSync(abs, 'utf8');
-      if (!existing.includes(HOOK_MARKER)) {
-        errors.push(`Refusing to overwrite existing foreign hook "${abs}" (missing ${HOOK_MARKER} marker)`);
-        continue;
-      }
-    }
     try {
       fs.mkdirSync(hooksDir, { recursive: true });
       writeFileAtomicExcl(abs, t.body);
@@ -228,14 +247,15 @@ export function initCi(repoRoot, { provider = 'github' } = {}) {
 }
 
 function showJsonAt(repoRoot, ref, rel, env) {
+  let listed;
   try {
-    const listed = execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', rel], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    listed = execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', rel], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-    if (!listed) return { exists: false, value: null, error: null };
-  } catch {
-    return { exists: false, value: null, error: null };
+  } catch (err) {
+    return { exists: false, value: null, error: `Unavailable history at ${ref}: ${(err.stderr || err.message).toString().trim()}` };
   }
+  if (!listed) return { exists: false, value: null, error: null };
   try {
     const raw = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], {
       env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
@@ -243,6 +263,21 @@ function showJsonAt(repoRoot, ref, rel, env) {
     return { exists: true, value: JSON.parse(raw), error: null };
   } catch (err) {
     return { exists: true, value: null, error: `Failed reading ${ref}:${rel}: ${err.message}` };
+  }
+}
+
+function resolveParentCommit(repoRoot, sha, env) {
+  const out = execFileSync('git', ['-C', repoRoot, 'rev-list', '--parents', '-n', '1', sha], {
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const parts = out.split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return { hasParent: false, parentSha: null, available: true };
+  const parentSha = parts[1];
+  try {
+    execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${parentSha}^{commit}`], { env, stdio: 'ignore' });
+    return { hasParent: true, parentSha, available: true };
+  } catch {
+    return { hasParent: true, parentSha, available: false };
   }
 }
 
@@ -289,19 +324,29 @@ export function readLedger(repoRoot, { limit = 20 } = {}) {
   }).reverse();
 
   let prevRatchet = null;
+  let predUnavailable = false;
   const errors = [];
-  const pred = showJsonAt(repoRoot, `${rows[0].sha}^`, 'spina.ratchet.json', env);
-  if (pred.error) errors.push(pred.error);
-  else if (pred.exists) prevRatchet = pred.value;
+  const pInfo = resolveParentCommit(repoRoot, rows[0].sha, env);
+  if (pInfo.hasParent) {
+    if (!pInfo.available) {
+      predUnavailable = true;
+      errors.push(`Predecessor commit ${pInfo.parentSha.slice(0, 12)} unavailable (shallow history); cannot compute initial deltas`);
+    } else {
+      const pred = showJsonAt(repoRoot, pInfo.parentSha, 'spina.ratchet.json', env);
+      if (pred.error) { predUnavailable = true; errors.push(pred.error); }
+      else if (pred.exists) prevRatchet = pred.value;
+    }
+  }
 
   const events = [];
-  for (const r of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
     const lockRes = showJsonAt(repoRoot, r.sha, 'spina.lock', env);
     const ratchetRes = showJsonAt(repoRoot, r.sha, 'spina.ratchet.json', env);
     if (lockRes.error) errors.push(lockRes.error);
     if (ratchetRes.error) errors.push(ratchetRes.error);
     const currRatchet = ratchetRes.error ? prevRatchet : (ratchetRes.exists ? ratchetRes.value : null);
-    const ratchetDeltas = computeRatchetDeltas(prevRatchet, currRatchet);
+    const ratchetDeltas = (i === 0 && predUnavailable) ? null : computeRatchetDeltas(prevRatchet, currRatchet);
     if (!ratchetRes.error) prevRatchet = currRatchet;
     events.push({
       sha: r.sha,
