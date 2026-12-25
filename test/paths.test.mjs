@@ -210,7 +210,9 @@ test('[paths] codex R1 regressions: root-move cleanup, precedence, stale shell w
     assert.ok(fs.existsSync(oldTokenPath));
     const tomlPath = path.join(root, 'spina.toml');
     fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('apple = "apps/apple"', 'apple = "clients/apple"'));
-    assert.equal(runGen(root, { check: true }).ok, false);
+    const staleCheck = runGen(root, { check: true });
+    assert.equal(staleCheck.ok, false);
+    assert.match(staleCheck.errors.join('\n'), /Obsolete generated artifact remains on disk: apps\/apple\/Generated\/SpinaTokens\.generated\.swift/);
     assert.equal(runGen(root).ok, true);
     assert.equal(fs.existsSync(oldTokenPath), false, 'old apps/apple artifact should be cleaned after root move');
     assert.ok(fs.existsSync(path.join(root, 'clients/apple/Generated/SpinaTokens.generated.swift')));
