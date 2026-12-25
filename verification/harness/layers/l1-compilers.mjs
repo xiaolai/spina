@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { initProject } from '../../../src/scaffold.mjs';
+import { buildAbi, verifyAbi } from '../../../src/abi.mjs';
 import { findDuplicateJsonKey } from '../../../src/utils.mjs';
 import { sha256Text } from '../lib/schema.mjs';
 import { resolveRemoteHost } from '../lib/env.mjs';
@@ -166,12 +167,38 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
         fn(abs);
       };
 
-      // C11 & C++17 header check
+      // C11 & C++17 header check + real 7-symbol cdylib compile & abi verify
       if (isCabi) reqCheck('core/include/spina_kernel.h', 'clang-c11', (hdr) => {
         if (tools.clang.status !== 'FOUND') cells.push(cell(prof.id, 'core/include/spina_kernel.h', 'clang-c11', 'UNPROVISIONED', 'clang absent'));
         else { const r = execSafe('clang', ['-fsyntax-only', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic', '-x', 'c', hdr]); cells.push(cell(prof.id, 'core/include/spina_kernel.h', 'clang-c11', r.ok ? 'PASS' : 'FAIL', r.ok ? '' : (r.stderr || r.stdout))); }
         if (tools.clangpp.status !== 'FOUND') cells.push(cell(prof.id, 'core/include/spina_kernel.h', 'clang++-c++17', 'UNPROVISIONED', 'clang++ absent'));
         else { const r = execSafe('clang++', ['-fsyntax-only', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-x', 'c++', hdr]); cells.push(cell(prof.id, 'core/include/spina_kernel.h', 'clang++-c++17', r.ok ? 'PASS' : 'FAIL', r.ok ? '' : (r.stderr || r.stdout))); }
+      });
+      if (isCabi) reqCheck('core/src/lib.rs', 'spina-abi-build', () => {
+        const wantPlats = [
+          ...(process.platform === 'darwin' ? ['macos', 'ios'] : []),
+          ...(process.platform === 'linux' ? ['linux'] : []),
+          'web',
+        ];
+        if (tools.rustc.status !== 'FOUND') {
+          for (const pl of wantPlats) cells.push(cell(prof.id, `generated/artifacts/${pl}`, `rustc-cdylib-${pl}`, 'UNPROVISIONED', 'rustc absent'));
+          cells.push(cell(prof.id, 'generated/abi-verified.json', 'spina-abi-verify', 'UNPROVISIONED', 'rustc absent'));
+          return;
+        }
+        const bRes = buildAbi(appDir, { platforms: wantPlats });
+        for (const pl of wantPlats) {
+          const isBuilt = (bRes.built ?? []).includes(pl);
+          const unp = (bRes.unprovisioned ?? []).find((u) => u.platform === pl);
+          if (isBuilt) cells.push(cell(prof.id, `generated/artifacts/${pl}`, `rustc-cdylib-${pl}`, 'PASS'));
+          else if (unp) cells.push(cell(prof.id, `generated/artifacts/${pl}`, `rustc-cdylib-${pl}`, 'UNPROVISIONED', unp.reason));
+          else cells.push(cell(prof.id, `generated/artifacts/${pl}`, `rustc-cdylib-${pl}`, 'FAIL', bRes.errors.join('; ')));
+        }
+        if ((bRes.built ?? []).length > 0 && bRes.ok) {
+          const vRes = verifyAbi(appDir);
+          cells.push(cell(prof.id, 'generated/abi-verified.json', 'spina-abi-verify', vRes.ok ? 'PASS' : 'FAIL', vRes.ok ? '' : vRes.errors.join('; ')));
+        } else {
+          cells.push(cell(prof.id, 'generated/abi-verified.json', 'spina-abi-verify', bRes.ok ? 'UNPROVISIONED' : 'FAIL', bRes.ok ? 'no cdylib artifacts built locally' : bRes.errors.join('; ')));
+        }
       });
 
       // Rust checks (inproc has core/generated/spina_defaults.rs; daemon uses Go defaults_gen.go)

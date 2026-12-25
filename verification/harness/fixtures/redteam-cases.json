@@ -49,7 +49,12 @@
     { "id": "A41", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Windows AnalyticsInfo.VersionInfo.DeviceFamily / PrimaryMonitorSize" },
     { "id": "A42", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Linux gdk_monitor_get_geometry / monitor.geometry() / machine-info" },
     { "id": "A43", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "adaptive.json gap/overlap/non-monotonic/nonzero cover" },
-    { "id": "A44", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "adaptive.json unescaped injection string + duplicate JSON key" }
+    { "id": "A44", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "adaptive.json unescaped injection string + duplicate JSON key" },
+
+    { "id": "A45", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "spina upgrade refuses to clobber locally edited generated file" },
+    { "id": "A46", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Ratchet rejects unknown top-level key and tighten never relaxes cap" },
+    { "id": "A47", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "spina gate run --mode release fails closed on dirty working tree" },
+    { "id": "A48", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "spina gate install-hooks refuses to overwrite foreign pre-push hook" }
   ],
   "controls": [
     { "id": "FP01", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "ALLOW", "title": "window: number[] param annotation in AudioWorklet" },
@@ -67,6 +72,8 @@
     { "id": "FP13", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Swift horizontalSizeClass + GeometryReader + comment/string mention" },
     { "id": "FP14", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Android currentWindowAdaptiveInfo + WindowSizeClass + FoldingFeature" },
     { "id": "FP15", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "HarmonyOS display.getFoldStatus() + foldStatusChange + GridRow" },
-    { "id": "FP16", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Web ResizeObserver/matchMedia, Linux AdwBreakpoint, Windows AdaptiveTrigger, neutral names" }
+    { "id": "FP16", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Web ResizeObserver/matchMedia, Linux AdwBreakpoint, Windows AdaptiveTrigger, neutral names" },
+    { "id": "FP17", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "ALLOW", "title": "Banner-only version bump classifies BANNER_ONLY and upgrades cleanly" },
+    { "id": "FP18", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "Clean ratchet tighten lowers shrunk cap and preserves schema_version 1" }
   ]
 }

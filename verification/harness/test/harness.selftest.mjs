@@ -158,6 +158,12 @@ test('compareScorecardDeterminism passes on identical runs (ignoring duration_ms
   assert.match(bad.reason, /canonical_digest_sha256 mismatch/);
 });
 
+test('redteam-cases.json declares complete v0.3.0 manifest (48 attacks, 18 controls)', () => {
+  const spec = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../fixtures/redteam-cases.json'), 'utf8'));
+  assert.equal(spec.attacks.length, 48);
+  assert.equal(spec.controls.length, 18);
+});
+
 test('run.mjs executes main() when invoked through a symlink', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-symcli-'));
   try {

@@ -17,7 +17,11 @@ import { checkRtAndWiringIsolation } from '../../../src/check-rt-wiring.mjs';
 import { checkPlatformBoundary } from '../../../src/check-boundary.mjs';
 import { detectToolchains, evaluateCellMatrix } from '../../../src/cell-matrix.mjs';
 import { cleanGitEnv, execSafe } from '../lib/proc.mjs';
-import { hashContractsDir, hashCoreSources, sha256File } from '../../../src/hash.mjs';
+import { hashContractsDir, hashCoreSources, sha256File, sha256String } from '../../../src/hash.mjs';
+import { runUpgrade, runDiff } from '../../../src/ops.mjs';
+import { ratchetTighten } from '../../../src/ratchet-cli.mjs';
+import { runGate, installHooks } from '../../../src/gate.mjs';
+import { SPINA_VERSION } from '../../../src/constants.mjs';
 import { runAdaptiveAttack, runAdaptiveControl } from './l3-adaptive-cases.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -287,6 +291,38 @@ function runAttack(id, root) {
       && rDir.errors.some((e) => /regular file/i.test(e))
       && rSym.errors.some((e) => /symlink/i.test(e));
   }
+  if (id === 'A45') {
+    const d = initTmp(root, id, { platforms: ['macos', 'web'] });
+    fs.appendFileSync(path.join(d, 'web/generated/spina-tokens.generated.css'), '/* hand edit */\n');
+    const r = runUpgrade(d, {});
+    return !r.ok && (r.conflicts ?? []).length === 1;
+  }
+  if (id === 'A46') {
+    const d = initTmp(root, id, { platforms: ['macos'] });
+    wf(d, 'spina.toml', fs.readFileSync(path.join(d, 'spina.toml'), 'utf8').replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
+    wf(d, 'apple/Sources/BigStore.swift', lines(590));
+    wf(d, 'spina.ratchet.json', JSON.stringify({ schema_version: 1, store_files: { 'apple/Sources/BigStore.swift': 550 }, store_aggregates: {}, go_files: {}, tracked_shell_files: { 'x.ts': 10 } }));
+    const rBad = checkOneOwnerRatchet(d, loadSpinaConfig(d).config);
+    wf(d, 'spina.ratchet.json', JSON.stringify({ schema_version: 1, store_files: { 'apple/Sources/BigStore.swift': 550 }, store_aggregates: {}, go_files: {} }));
+    const rTight = ratchetTighten(d, {});
+    return !rBad.ok && rTight.ok && rTight.ratchet.store_files['apple/Sources/BigStore.swift'] === 550;
+  }
+  if (id === 'A47') {
+    const d = initTmp(root, id, { platforms: ['web'] });
+    gitInitCommit(d, 'init');
+    wf(d, 'README.md', 'dirty\n');
+    const r = runGate(d, { mode: 'release' });
+    return !r.ok && r.verdict === 'FAIL';
+  }
+  if (id === 'A48') {
+    const d = initTmp(root, id, { platforms: ['web'] });
+    gitInitCommit(d, 'init');
+    const localHooks = path.join(d, '.git/hooks');
+    execSafe('git', ['-C', d, 'config', '--local', 'core.hooksPath', localHooks], { env: cleanGitEnv() });
+    wf(d, '.git/hooks/pre-push', '#!/bin/sh\necho foreign\n');
+    const r = installHooks(d, {});
+    return !r.ok && fs.readFileSync(path.join(localHooks, 'pre-push'), 'utf8').includes('foreign');
+  }
   const adp = runAdaptiveAttack(id, root, { initTmp, wf });
   if (adp !== null) return adp;
   throw new Error(`Unknown attack id: ${id}`);
@@ -305,6 +341,29 @@ function runControl(id, root) {
   if (id === 'FP10') { const d = initTmp(root, id); wf(d, 'contracts/i18n/en.json', JSON.stringify({ meta: { $group: true, description: 'D', value: 'V' } })); wf(d, 'contracts/i18n/zh-Hans.json', JSON.stringify({ meta: { $group: true, description: '描', value: '值' } })); return runGen(d).ok; }
   if (id === 'FP11') { const d = initTmp(root, id), tp = path.join(d, 'contracts/tokens.json'), tok = JSON.parse(fs.readFileSync(tp, 'utf8')); tok.space.md = { $value: { value: 16, unit: 'px' }, $type: 'dimension' }; tok.space.copy = { $value: '{space.md}', $type: 'dimension' }; wf(d, 'contracts/tokens.json', JSON.stringify(tok, null, 2) + '\n'); return runGen(d).ok; }
   if (id === 'FP12') { const d = initTmp(root, id, { platforms: ['macos'] }); wf(d, 'spina.toml', fs.readFileSync(path.join(d, 'spina.toml'), 'utf8') + 'ratchet_file = "spina.ratchet.json"\n'); wf(d, 'spina.ratchet.json', JSON.stringify({ store_files: { 'apple/Sources/S.swift': 600 }, store_aggregates: {}, go_files: {} })); wf(d, 'spina.ratchet.json.prev', JSON.stringify({ store_files: { 'apple/Sources/S.swift': 605 }, store_aggregates: {}, go_files: {} })); return checkOneOwnerRatchet(d, loadSpinaConfig(d).config).ok; }
+  if (id === 'FP17') {
+    const d = initTmp(root, id, { platforms: ['web'] });
+    const cssRel = 'web/generated/spina-tokens.generated.css';
+    const cssAbs = path.join(d, cssRel);
+    const oldCss = fs.readFileSync(cssAbs, 'utf8').replace(`spina ${SPINA_VERSION}`, 'spina 0.1.1');
+    fs.writeFileSync(cssAbs, oldCss);
+    const lp = path.join(d, 'spina.lock');
+    const lk = JSON.parse(fs.readFileSync(lp, 'utf8'));
+    lk.spina_version = '0.1.1';
+    lk.generated[cssRel] = sha256String(oldCss);
+    fs.writeFileSync(lp, JSON.stringify(lk, null, 2) + '\n');
+    const df = runDiff(d);
+    const up = runUpgrade(d, {});
+    return df.ok && df.summary.BANNER_ONLY === 1 && df.summary.LOCAL_EDIT_CONFLICT === 0 && up.ok;
+  }
+  if (id === 'FP18') {
+    const d = initTmp(root, id, { platforms: ['macos'] });
+    wf(d, 'spina.toml', fs.readFileSync(path.join(d, 'spina.toml'), 'utf8').replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
+    wf(d, 'apple/Sources/LegStore.swift', lines(520));
+    wf(d, 'spina.ratchet.json', JSON.stringify({ schema_version: 1, store_files: { 'apple/Sources/LegStore.swift': 560 }, store_aggregates: {}, go_files: {} }));
+    const r = ratchetTighten(d, {});
+    return r.ok && r.ratchet.schema_version === 1 && r.ratchet.store_files['apple/Sources/LegStore.swift'] === 520;
+  }
   const adp = runAdaptiveControl(id, root, { initTmp, wf });
   if (adp !== null) return adp;
   throw new Error(`Unknown control id: ${id}`);
@@ -312,8 +371,8 @@ function runControl(id, root) {
 
 export function runLayer3({ toolchains }) {
   const t0 = performance.now();
-  const reqAttacks = Array.from({ length: 44 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`);
-  const reqControls = Array.from({ length: 16 }, (_, i) => `FP${String(i + 1).padStart(2, '0')}`);
+  const reqAttacks = Array.from({ length: 48 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`);
+  const reqControls = Array.from({ length: 18 }, (_, i) => `FP${String(i + 1).padStart(2, '0')}`);
   let spec;
   try { spec = JSON.parse(fs.readFileSync(CASES_PATH, 'utf8')); } catch (err) {
     return { layer: 3, name: 'Adversarial Red-Team Suite', status: 'FAIL', counts: { attacks_total: 0, attacks_caught: 0, attacks_escaped: 0, fp_total: 0, fp_triggered: 0, infra_errors: 1 }, results: [{ id: 'MANIFEST', status: 'INFRA_ERROR', error: err.message }], duration_ms: Math.round(performance.now() - t0) };
@@ -323,7 +382,7 @@ export function runLayer3({ toolchains }) {
   const cIds = okArr(spec?.controls) ? spec.controls.map((x) => x.id) : [];
   const hasAllReq = reqAttacks.every((k) => aIds.includes(k)) && reqControls.every((k) => cIds.includes(k));
   if (!okArr(spec?.attacks) || !okArr(spec?.controls) || !hasAllReq || new Set([...aIds, ...cIds]).size !== aIds.length + cIds.length) {
-    return { layer: 3, name: 'Adversarial Red-Team Suite', status: 'FAIL', counts: { attacks_total: aIds.length, attacks_caught: 0, attacks_escaped: 0, fp_total: cIds.length, fp_triggered: 0, infra_errors: 1 }, results: [{ id: 'MANIFEST', status: 'INFRA_ERROR', error: 'invalid or incomplete redteam-cases.json (requires A01-A44, FP01-FP16)' }], duration_ms: Math.round(performance.now() - t0) };
+    return { layer: 3, name: 'Adversarial Red-Team Suite', status: 'FAIL', counts: { attacks_total: aIds.length, attacks_caught: 0, attacks_escaped: 0, fp_total: cIds.length, fp_triggered: 0, infra_errors: 1 }, results: [{ id: 'MANIFEST', status: 'INFRA_ERROR', error: 'invalid or incomplete redteam-cases.json (requires A01-A48, FP01-FP18)' }], duration_ms: Math.round(performance.now() - t0) };
   }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-harness-l3-'));
   const results = [];

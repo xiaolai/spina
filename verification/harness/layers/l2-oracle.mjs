@@ -1,5 +1,5 @@
 /**
- * Full 16/16 Python differential oracle parity check (10 spina_invariants + 6 spina_adaptive)
+ * Full 20/20 Python differential oracle parity check (10 spina_invariants + 6 spina_adaptive + 4 spina_lifecycle)
  * and adaptive.json fuzz case generator for Layer 2.
  */
 
@@ -8,6 +8,7 @@ import { resolveCellStatus, evaluateMatrixGate } from '../../../src/cell-matrix.
 import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from '../../../src/check-ratchet.mjs';
 import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from '../../../src/adaptive.mjs';
 import { decideAdaptiveGuard } from '../../../src/check-adaptive.mjs';
+import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from '../../../src/lifecycle.mjs';
 import { execSafe } from '../lib/proc.mjs';
 
 const TIER_IDS = ['cover', 'compact', 'medium_fold', 'expanded', 'wide'];
@@ -55,6 +56,9 @@ export function checkFullOracleParity(rng) {
     tier: rng.int(0, 5), panes: rng.int(0, 4), density: rng.int(0, 3), gutter: rng.pick([3, 4, 16, 64, 65]),
     touch: rng.pick([43, 44, 47, 48, 52]), nav: rng.int(0, 5), isAH: rng.int(0, 1), posture: rng.int(0, 3),
     inC: rng.int(0, 1), isT: rng.int(0, 1), isG: rng.int(0, 1), isA: rng.int(0, 1), isH: rng.int(0, 1),
+    upgBanner: rng.int(0, 2), upgContract: rng.int(0, 2), upgSemantic: rng.int(0, 2), upgLocal: rng.int(0, 2),
+    prevCap: rng.pick([0, 500, 600, 1200]), measuredLoc: rng.pick([0, 480, 550, 600, 750, 1201]),
+    dirty: rng.int(0, 2), remCount: rng.int(0, 3), isTccDep: rng.int(0, 2), hasEdits: rng.int(0, 2),
   }));
   const py = `import json,sys
 out=[]
@@ -75,7 +79,11 @@ for c in json.loads(sys.stdin.read()):
   ep = 1 if c["tier"]==0 else (2 if c["posture"]==1 else (2 if (c["posture"]==2 and c["tier"]>=2 and c["panes"]<2) else (1 if c["panes"]<1 else (3 if c["panes"]>3 else c["panes"]))))
   ha = c["posture"]==1 or c["posture"]==2
   gd2 = 2 if c["inC"]==1 else (3 if c["isT"]==1 else (4 if c["isG"]==1 else (1 if c["isH"]==1 else (4 if c["isA"]==1 else 0))))
-  out.append([ac,sc,eb,et,cs,mv,ov,sb,gd,rm,bp,ct,ts,ep,ha,gd2])
+  ud = 4 if c["upgLocal"]>0 else (2 if c["upgContract"]>0 else (3 if c["upgSemantic"]>0 else (1 if c["upgBanner"]>0 else 0)))
+  rt = c["measuredLoc"] if c["measuredLoc"]<c["prevCap"] else c["prevCap"]
+  gv = 1 if c["failCount"]>0 else (1 if (c["mode"]==1 and (c["unprovCount"]>0 or c["dirty"]>0)) else (2 if c["unprovCount"]>0 else 0))
+  pr = 1 if c["remCount"]<1 else (2 if c["isTccDep"]>0 else (3 if c["hasEdits"]>0 else 0))
+  out.append([ac,sc,eb,et,cs,mv,ov,sb,gd,rm,bp,ct,ts,ep,ha,gd2,ud,rt,gv,pr])
 print(json.dumps(out))`;
   const r = execSafe('python3', ['-c', py], { input: JSON.stringify(cases), timeout: 10000 });
   if (!r.ok) return 1;
@@ -98,7 +106,11 @@ print(json.dumps(out))`;
       || adaptiveValidateTierSpec(c.tier, c.panes, c.density, c.gutter, c.touch, c.nav, c.isAH) !== e[12]
       || adaptiveEffectivePanes(c.tier, c.posture, c.panes) !== e[13]
       || adaptiveHingeAvoidance(c.posture) !== e[14]
-      || decideAdaptiveGuard(c.inC, c.isT, c.isG, c.isA, c.isH) !== e[15]) div++;
+      || decideAdaptiveGuard(c.inC, c.isT, c.isG, c.isA, c.isH) !== e[15]
+      || classifyUpgradeDrift(c.upgBanner, c.upgContract, c.upgSemantic, c.upgLocal) !== e[16]
+      || tightenRatchetCap(c.prevCap, c.measuredLoc) !== e[17]
+      || computeGateReceiptVerdict(c.mode, c.failCount, c.unprovCount, c.dirty) !== e[18]
+      || canRemovePlatform(c.remCount, c.isTccDep, c.hasEdits) !== e[19]) div++;
   }
   return div;
 }
