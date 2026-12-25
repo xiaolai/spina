@@ -1,134 +1,270 @@
 #!/usr/bin/env node
 /**
- * Spina Phase 0 CLI MVP — Day-1 Contract, Codegen & Guard Kit (Decision #398).
- * Declarative command-table parser. Zero runtime dependencies. Zero `--skip-*` flags.
+ * Spina v0.3.0 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
+ * Declarative noun-verb command table. Zero external dependencies. Zero `--skip-*` flags.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { SPINA_VERSION } from '../src/constants.mjs';
-import { initProject, addPlatforms } from '../src/scaffold.mjs';
+import { initProject, addPlatforms, removePlatforms, initAdaptive } from '../src/scaffold.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
+import { hashContractsDir } from '../src/hash.mjs';
+import { buildGateReceipt, jsonEnvelope } from '../src/lifecycle.mjs';
+import { runAdopt } from '../src/adopt.mjs';
+import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
+import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runUpgrade } from '../src/ops.mjs';
+import { gitState, initCi, installHooks, readLedger, runGate } from '../src/gate.mjs';
+import { buildAbi, verifyAbi } from '../src/abi.mjs';
+import { writeFileAtomicExcl } from '../src/utils.mjs';
 
 const COMMANDS = {
   init: {
-    flags: { '--audio-rt': 'audioRt', '--all': 'all', '--adaptive': 'adaptive' },
-    values: {
-      '--dir': 'dir', '--archetype': 'archetype', '--bridge': 'bridge',
-      '--transport': 'transport', '--timeline-diff': 'timelineDiff',
-      '--tokens': 'tokens', '--i18n': 'i18n', '--schema': 'schema', '--platforms': 'platforms',
-    },
+    flags: { '--audio-rt': 'audioRt', '--all': 'all', '--adaptive': 'adaptive', '--with-hooks': 'withHooks', '--dry-run': 'dryRun', '--json': 'json' },
+    values: { '--dir': 'dir', '--archetype': 'archetype', '--bridge': 'bridge', '--transport': 'transport', '--timeline-diff': 'timelineDiff', '--tokens': 'tokens', '--i18n': 'i18n', '--schema': 'schema', '--platforms': 'platforms', '--with-ci': 'withCi' },
     positional: 'single',
   },
-  'add-platform': { flags: {}, values: { '--dir': 'dir' }, positional: 'multi' },
-  gen: { flags: { '--check': 'check' }, values: { '--dir': 'dir' }, positional: 'none' },
-  check: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode' }, positional: 'none' },
+  adopt: { flags: { '--dry-run': 'dryRun', '--write': 'write', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+  'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
+  gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+  check: { flags: { '--json': 'json', '--explain': 'explain' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt' }, positional: 'none' },
+  diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+  upgrade: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--pin': 'pin', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+  doctor: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+  status: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+  ledger: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--limit': 'limit' }, positional: 'none' },
+  platform: {
+    sub: {
+      list: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      add: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
+      remove: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
+    },
+  },
+  adaptive: {
+    sub: {
+      init: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--compact-height-max': 'compactHeightMax' }, positional: 'none' },
+      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+    },
+  },
+  ratchet: {
+    sub: {
+      init: { flags: { '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      tighten: { flags: { '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+    },
+  },
+  gate: {
+    sub: {
+      run: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode', '--receipt': 'receipt' }, positional: 'none' },
+      'install-hooks': { flags: { '--pre-commit': 'preCommit', '--pre-push': 'prePush', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      'init-ci': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--provider': 'provider' }, positional: 'none' },
+    },
+  },
+  abi: {
+    sub: {
+      build: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--platforms': 'platforms' }, positional: 'none' },
+      verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+    },
+  },
+};
+
+const EXPLAIN = {
+  INV_SPINA_CLEAN_GEN: 'Run "spina gen" (or "spina diff" to inspect banner vs semantic drift and resolve local edits).',
+  INV_ONE_OWNER_RATCHET: 'Keep stores <=500 LOC/file (<=1200 aggregate) and Go <=1000 LOC, or shrink caps with "spina ratchet tighten".',
+  INV_RT_AND_WIRING_ISOLATION: 'Ensure core-rt is #![no_std] with zero catch_unwind, AudioWorklet has zero DOM, and commands are wired.',
+  INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: 'Keep macos-tcc macOS-only, HarmonyOS DTOs @Sendable, and avoid forked secret catalogs.',
+  INV_ADAPTIVE_NO_DEVICE_HARDCODE: 'Replace device-model/screen checks with adaptive window size class APIs.',
+  INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
 };
 
 function usage() {
-  console.log(`spina ${SPINA_VERSION} — Day-1 pure-native Contract, Codegen & Guard Kit
+  console.log(`spina ${SPINA_VERSION} — pure-native Contract, Codegen, Lifecycle & Guard Kit
 
 Usage:
-  spina init <name> [--dir <path>] [--archetype inproc|daemon]
-                    [--bridge cabi-bytes|uniffi] [--audio-rt] [--adaptive]
-                    [--transport loopback-http|uds] [--timeline-diff none|vector-diff]
-                    [--tokens dtcg|none] [--i18n json|none] [--schema json-lossless|protobuf]
-                    [--all | --platforms <p1,p2,...>]
-  spina add-platform <p...> [--dir <path>]
-  spina gen [--check] [--dir <path>]
-  spina check [--mode dev|release] [--json] [--dir <path>]
-  spina --version | -v
-  spina --help | -h`);
+  spina init <name> [--dir <p>] [--archetype inproc|daemon] [--bridge cabi-bytes|uniffi]
+                    [--audio-rt] [--adaptive] [--all | --platforms <csv>] [--with-ci github|legion]
+                    [--with-hooks] [--dry-run] [--json]
+  spina adopt [--dir <p>] [--dry-run | --write] [--json]
+  spina gen [--check] [--dry-run] [--dir <p>] [--json]
+  spina check [--mode dev|release] [--only <csv>] [--explain] [--receipt <file>] [--dir <p>] [--json]
+  spina platform list|add <p...>|remove <p...> [--dir <p>] [--json]   (alias: add-platform)
+  spina adaptive init [--compact-height-max <240..720>] | status [--dir <p>] [--json]
+  spina ratchet init|status|tighten [--dry-run] [--dir <p>] [--json]
+  spina diff [--dir <p>] [--json]
+  spina upgrade [--check] [--dry-run] [--pin] [--dir <p>] [--json]
+  spina doctor [--dir <p>] [--json]
+  spina status [--dir <p>] [--json]
+  spina gate run [--mode dev|release] [--receipt <file>] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
+  spina ledger [--limit <N>] [--dir <p>] [--json]
+  spina abi build [--platforms <csv>] | verify [--dir <p>] [--json]
+  spina --version | -v  |  spina --help | -h`);
 }
 
-function parseCommandArgs(spec, argv) {
+function parseArgs(spec, argv) {
   const opts = {};
   const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (Object.hasOwn(spec.flags, a)) {
-      opts[spec.flags[a]] = true;
-    } else if (Object.hasOwn(spec.values, a)) {
+    if (Object.hasOwn(spec.flags, a)) opts[spec.flags[a]] = true;
+    else if (Object.hasOwn(spec.values, a)) {
       const val = argv[++i];
       if (!val || val.startsWith('-')) return { ok: false, error: `${a} requires a value` };
       opts[spec.values[a]] = val;
-    } else if (a.startsWith('-')) {
-      return { ok: false, error: `unknown option: ${a}` };
-    } else {
-      if (spec.positional === 'none' || (spec.positional === 'single' && positionals.length > 0)) {
-        return { ok: false, error: `unexpected positional arg: ${a}` };
-      }
-      positionals.push(a);
-    }
+    } else if (a.startsWith('-')) return { ok: false, error: `unknown option: ${a}` };
+    else if (spec.positional === 'none' || (spec.positional === 'single' && positionals.length > 0)) return { ok: false, error: `unexpected positional arg: ${a}` };
+    else positionals.push(a);
   }
   return { ok: true, opts, positionals };
 }
 
+function emit(cmdName, opts, res, printHuman) {
+  if (opts.json) console.log(JSON.stringify(jsonEnvelope(cmdName, res.ok, res), null, 2));
+  else if (!res.ok) (res.errors ?? []).forEach((e) => console.error(`ERR ${e}`));
+  else printHuman();
+  process.exitCode = res.ok ? 0 : 1;
+}
+
+function failUsage(msg, isJson) {
+  if (isJson) console.log(JSON.stringify(jsonEnvelope('usage', false, { errors: [msg] }), null, 2));
+  else console.error(`ERR ${msg}`);
+  process.exitCode = 2;
+}
+
 function main() {
   const argv = process.argv.slice(2);
+  const wantJson = argv.includes('--json');
   const skip = argv.find((a) => a.startsWith('--skip'));
   if (skip) {
-    console.error(`ERR spina forbids skip flags (${skip}); use spina.ratchet.json for monotonic legacy baselines.`);
-    process.exitCode = 2;
+    failUsage(`spina forbids skip flags (${skip}); use spina.ratchet.json for monotonic legacy baselines.`, wantJson);
     return;
   }
   const cmd = argv[0];
   if (!cmd || cmd === '--help' || cmd === '-h') { usage(); return; }
   if (cmd === '--version' || cmd === '-v') { console.log(SPINA_VERSION); return; }
-  if (!Object.hasOwn(COMMANDS, cmd)) {
-    console.error(`ERR unknown command: ${cmd}`);
-    usage();
-    process.exitCode = 2;
-    return;
+  if (!Object.hasOwn(COMMANDS, cmd)) { failUsage(`unknown command: ${cmd}`, wantJson); if (!wantJson) usage(); return; }
+
+  let fullCmd = cmd, spec = COMMANDS[cmd], rest = argv.slice(1);
+  if (spec.sub) {
+    const sub = rest[0];
+    if (!sub || !Object.hasOwn(spec.sub, sub)) { failUsage(`expected "${cmd}" subcommand: ${Object.keys(spec.sub).join('|')}`, wantJson); return; }
+    fullCmd = `${cmd} ${sub}`;
+    spec = spec.sub[sub];
+    rest = rest.slice(1);
   }
-  const parsed = parseCommandArgs(COMMANDS[cmd], argv.slice(1));
-  if (!parsed.ok) {
-    console.error(`ERR ${parsed.error}`);
-    process.exitCode = 2;
-    return;
-  }
+  const parsed = parseArgs(spec, rest);
+  if (!parsed.ok) { failUsage(parsed.error, wantJson); return; }
   const { opts, positionals } = parsed;
   const dir = opts.dir ? path.resolve(opts.dir) : process.cwd();
 
-  if (cmd === 'init') {
+  if (fullCmd === 'init') {
     const name = positionals[0];
-    if (!name) { console.error('ERR spina init requires <name>'); process.exitCode = 2; return; }
-    const targetDir = opts.dir ? path.resolve(opts.dir) : path.resolve(process.cwd(), name);
+    if (!name) { failUsage('spina init requires <name>', opts.json); return; }
+    const targetDir = opts.dir ? dir : path.resolve(process.cwd(), name);
     const platforms = opts.platforms ? opts.platforms.split(',').map((s) => s.trim()).filter(Boolean) : [];
     const res = initProject(targetDir, { ...opts, name, platforms });
-    if (!res.ok) { res.errors.forEach((e) => console.error(`ERR ${e}`)); process.exitCode = 1; return; }
-    console.log(`OK init ${res.config.app_name} (${res.config.archetype}) -> ${targetDir} [${res.config.platforms.join(', ')}] (${res.generated_count} generated)`);
+    if (res.ok && !opts.dryRun && opts.withCi) { const ci = initCi(targetDir, { provider: opts.withCi }); if (!ci.ok) { emit(fullCmd, opts, ci, () => {}); return; } res.ci = ci.path; }
+    if (res.ok && !opts.dryRun && opts.withHooks) { const hk = installHooks(targetDir, {}); if (!hk.ok) { emit(fullCmd, opts, hk, () => {}); return; } res.hooks = hk.installed; }
+    emit(fullCmd, opts, res, () => console.log(res.dry_run
+      ? `DRY-RUN init ${res.config.app_name} -> ${targetDir} (${res.planned_files.length} planned)`
+      : `OK init ${res.config.app_name} (${res.config.archetype}) -> ${targetDir} [${res.config.platforms.join(', ')}] (${res.generated_count} generated)`));
     return;
   }
-  if (cmd === 'add-platform') {
-    const res = addPlatforms(dir, positionals);
-    if (!res.ok) { res.errors.forEach((e) => console.error(`ERR ${e}`)); process.exitCode = 1; return; }
-    console.log(`OK platforms -> [${res.platforms.join(', ')}] (${res.generated_count} generated)`);
+  if (fullCmd === 'adopt') {
+    if (opts.dryRun && opts.write) { failUsage('--dry-run and --write are mutually exclusive', opts.json); return; }
+    const res = runAdopt(dir, { write: Boolean(opts.write) });
+    emit(fullCmd, opts, res, () => console.log(`${res.mode === 'write' ? 'OK' : 'DRY-RUN'} adopt ${res.app_name} (${res.detected_archetype}) [${res.detected_platforms.join(', ')}] create=${res.mode === 'write' ? res.created.length : res.would_create.length} skipped=${res.skipped_existing.length} ratchet=${res.ratchet_entry_count}`));
     return;
   }
-  if (cmd === 'gen') {
-    const res = runGen(dir, { check: Boolean(opts.check) });
-    if (!res.ok) { res.errors.forEach((e) => console.error(`ERR ${e}`)); process.exitCode = 1; return; }
-    console.log(opts.check
-      ? `OK gen --check clean (contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`
-      : `OK gen (${res.written.length} updated, contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`);
-    return;
-  }
-  const mode = opts.mode ?? 'dev';
-  const res = runCheck(dir, { mode });
-  if (opts.json) {
-    console.log(JSON.stringify(res, null, 2));
-  } else {
-    console.log(`${res.ok ? 'PASS' : 'FAIL'} spina check --mode ${mode}${res.app_name ? ` (${res.app_name})` : ''}`);
-    for (const [k, v] of Object.entries(res.invariants)) {
-      const tag = v.verdict ?? (v.ok ? 'PASS' : 'FAIL');
-      const note = tag === 'NOT_APPLICABLE' && v.skipped_reason ? ` (${v.skipped_reason})` : '';
-      console.log(`  [${tag}] ${k}${note}`);
+  if (fullCmd === 'gen') {
+    if (opts.dryRun) {
+      const d = runDiff(dir);
+      const res = d.ok ? { ok: true, dry_run: true, create: d.entries.filter((e) => e.status === 'NEW_FILE').map((e) => e.path), update: d.entries.filter((e) => ['BANNER_ONLY', 'CONTRACT_DRIFT', 'SEMANTIC_GEN_DRIFT'].includes(e.status)).map((e) => e.path), remove: d.entries.filter((e) => e.status === 'OBSOLETE_FILE').map((e) => e.path), unchanged: d.entries.filter((e) => e.status === 'CLEAN').map((e) => e.path), conflicts: d.entries.filter((e) => e.status === 'LOCAL_EDIT_CONFLICT').map((e) => e.path), errors: [] } : d;
+      emit(fullCmd, opts, res, () => console.log(`DRY-RUN gen create=${res.create.length} update=${res.update.length} remove=${res.remove.length} unchanged=${res.unchanged.length} conflicts=${res.conflicts.length}`));
+      return;
     }
-    for (const w of res.cell_matrix?.warnings ?? []) console.log(`  WARN ${w}`);
-    for (const e of res.errors) console.error(`  ERR ${e}`);
+    const res = runGen(dir, { check: Boolean(opts.check) });
+    emit(fullCmd, opts, res, () => console.log(opts.check
+      ? `OK gen --check clean (contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`
+      : `OK gen (${res.written.length} updated, contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`));
+    return;
   }
-  process.exitCode = res.ok ? 0 : 1;
+  if (fullCmd === 'check') {
+    const mode = opts.mode ?? 'dev';
+    if (mode === 'release' && opts.only) { failUsage('--only is forbidden in --mode release (partial release checks are blocked)', opts.json); return; }
+    const res = runCheck(dir, { mode });
+    const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
+    if (onlySet) {
+      for (const [k, v] of Object.entries(res.invariants)) {
+        if (!onlySet.has(k)) res.invariants[k] = { ...v, display_status: 'NOT_REQUESTED' };
+      }
+    }
+    if (opts.explain) {
+      res.explanations = Object.fromEntries(Object.entries(res.invariants).filter(([, v]) => !v.ok).map(([k]) => [k, EXPLAIN[k] ?? 'Inspect error details above.']));
+    }
+    if (opts.receipt) {
+      let cSha = null;
+      try { cSha = hashContractsDir(dir).contractSha256; } catch {}
+      const gs = gitState(dir);
+      const rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
+      const rAbs = path.resolve(opts.receipt);
+      if (fs.existsSync(rAbs) && fs.lstatSync(rAbs).isSymbolicLink()) { failUsage(`Refusing to overwrite symlink receipt: ${rAbs}`, opts.json); return; }
+      writeFileAtomicExcl(rAbs, JSON.stringify(rec, null, 2) + '\n');
+      res.receipt_path = rAbs;
+    }
+    if (opts.json) console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, res), null, 2));
+    else {
+      console.log(`${res.ok ? 'PASS' : 'FAIL'} spina check --mode ${mode}${res.app_name ? ` (${res.app_name})` : ''}`);
+      for (const [k, v] of Object.entries(res.invariants)) {
+        const tag = v.display_status ?? v.verdict ?? (v.ok ? 'PASS' : 'FAIL');
+        const note = tag === 'NOT_APPLICABLE' && v.skipped_reason ? ` (${v.skipped_reason})` : '';
+        console.log(`  [${tag}] ${k}${note}`);
+        if (opts.explain && !v.ok && EXPLAIN[k]) console.log(`    HINT ${EXPLAIN[k]}`);
+      }
+      for (const w of res.cell_matrix?.warnings ?? []) console.log(`  WARN ${w}`);
+      for (const e of res.errors) console.error(`  ERR ${e}`);
+    }
+    process.exitCode = res.ok ? 0 : 1;
+    return;
+  }
+  if (fullCmd === 'platform list') { const res = runPlatformList(dir); emit(fullCmd, opts, res, () => console.log(`OK platforms [${res.platforms.join(', ')}] touch_floor=${res.min_touch_target_floor} adaptive=${res.adaptive_enabled}`)); return; }
+  if (fullCmd === 'platform add' || fullCmd === 'add-platform') { const res = addPlatforms(dir, positionals); emit('platform add', opts, res, () => console.log(`OK platforms -> [${res.platforms.join(', ')}] (${res.generated_count} generated)`)); return; }
+  if (fullCmd === 'platform remove') { const res = removePlatforms(dir, positionals); emit(fullCmd, opts, res, () => console.log(`OK removed [${res.removed.join(', ')}] -> [${res.platforms.join(', ')}]`)); return; }
+  if (fullCmd === 'adaptive init') {
+    const chm = opts.compactHeightMax !== undefined ? Number(opts.compactHeightMax) : null;
+    if (chm !== null && !Number.isInteger(chm)) { failUsage('--compact-height-max must be an integer', opts.json); return; }
+    const res = initAdaptive(dir, { compactHeightMax: chm });
+    emit(fullCmd, opts, res, () => console.log(`OK adaptive init (${res.contract}, compact_height_max=${res.compact_height_max}, ${res.generated_count} generated)`));
+    return;
+  }
+  if (fullCmd === 'adaptive status') { const res = runAdaptiveStatus(dir); emit(fullCmd, opts, res, () => console.log(res.enabled ? `OK adaptive enabled (${res.contract}) breakpoints=[${res.breakpoints.join(', ')}] findings=${res.hardcode_findings}` : 'NOT_APPLICABLE adaptive contract not enabled')); return; }
+  if (fullCmd === 'ratchet init') { const res = ratchetInit(dir, { dryRun: Boolean(opts.dryRun) }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet init ${res.ratchet_file} (${res.entry_count} entries)\n  NEXT ${res.next_step}`)); return; }
+  if (fullCmd === 'ratchet status') { const res = ratchetStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK ratchet ${res.ratchet_file ?? '(none)'} ok=${res.summary.ok} tightenable=${res.summary.tightenable} over=${res.summary.over_cap} gone=${res.summary.gone} reclaimable=${res.summary.reclaimable_loc}`)); return; }
+  if (fullCmd === 'ratchet tighten') { const res = ratchetTighten(dir, { dryRun: Boolean(opts.dryRun) }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet tighten lowered=${res.lowered.length} removed=${res.removed.length} unchanged=${res.unchanged_count}`)); return; }
+  if (fullCmd === 'diff') { const res = runDiff(dir); emit(fullCmd, opts, res, () => console.log(`OK diff (${res.app_name}) lock=${res.lock_spina_version ?? 'none'} ` + Object.entries(res.summary).map(([k, v]) => `${k}=${v}`).join(' '))); return; }
+  if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin) }); emit(fullCmd, opts, res, () => console.log(`OK upgrade (${res.mode})`)); return; }
+  if (fullCmd === 'doctor') { const res = runDoctor(dir); emit(fullCmd, opts, res, () => console.log(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
+  if (fullCmd === 'status') { const res = runStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status}`)); return; }
+  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', receiptPath: opts.receipt ?? null }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
+  if (fullCmd === 'gate install-hooks') { const res = installHooks(dir, { preCommit: Boolean(opts.preCommit), prePush: Boolean(opts.prePush) }); emit(fullCmd, opts, res, () => console.log(`OK installed hooks: ${res.installed.join(', ')}`)); return; }
+  if (fullCmd === 'gate init-ci') { const res = initCi(dir, { provider: opts.provider ?? 'github' }); emit(fullCmd, opts, res, () => console.log(`OK initialized ${res.provider} CI: ${res.path}`)); return; }
+  if (fullCmd === 'ledger') {
+    const limit = opts.limit !== undefined ? Number(opts.limit) : 20;
+    if (!Number.isInteger(limit) || limit <= 0) { failUsage('--limit must be a positive integer', opts.json); return; }
+    const res = readLedger(dir, { limit });
+    emit(fullCmd, opts, res, () => { for (const ev of res.events) console.log(`${ev.sha.slice(0, 8)} ${ev.date.slice(0, 10)} spina=${ev.spina_version ?? '-'} ${ev.subject}`); });
+    return;
+  }
+  if (fullCmd === 'abi build') {
+    const platforms = opts.platforms ? opts.platforms.split(',').map((s) => s.trim()).filter(Boolean) : null;
+    const res = buildAbi(dir, { platforms });
+    emit(fullCmd, opts, res, () => console.log(`OK abi build [${res.built.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] -> ${res.manifest_path}`));
+    return;
+  }
+  if (fullCmd === 'abi verify') {
+    const res = verifyAbi(dir);
+    emit(fullCmd, opts, res, () => console.log(`OK abi verify [${res.verified.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}]`));
+  }
 }
 
 main();

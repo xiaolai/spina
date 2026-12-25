@@ -28,6 +28,7 @@ import { assertNoSymlinkEscape } from './hash.mjs';
 
 const TOP_LEVEL_KEYS = new Set([
   'schema_version',
+  'spina_version',
   'app_name',
   'archetype',
   'platforms',
@@ -38,6 +39,8 @@ const TOP_LEVEL_KEYS = new Set([
   'viewports',
   'paths',
 ]);
+
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
 
 const CORE_KEYS = new Set([
   'bridge',
@@ -166,6 +169,15 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   if (raw.schema_version !== undefined && raw.schema_version !== SPINA_SCHEMA_VERSION) {
     errors.push(`Unsupported schema_version: ${JSON.stringify(raw.schema_version)} (expected ${SPINA_SCHEMA_VERSION})`);
+  }
+
+  let spinaVersionPin = null;
+  if (Object.hasOwn(raw, 'spina_version')) {
+    if (typeof raw.spina_version !== 'string' || !SEMVER_RE.test(raw.spina_version)) {
+      errors.push(`Invalid spina_version pin: ${JSON.stringify(raw.spina_version)} (expected semver like "0.3.0")`);
+    } else {
+      spinaVersionPin = raw.spina_version;
+    }
   }
 
   const appName = raw.app_name;
@@ -373,6 +385,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   const expanded = {
     schema_version: SPINA_SCHEMA_VERSION,
+    ...(spinaVersionPin ? { spina_version: spinaVersionPin } : {}),
     app_name: typeof appName === 'string' ? appName : '',
     archetype: archetypeStr,
     platforms: ALL_PLATFORMS.filter((p) => platforms.includes(p)),

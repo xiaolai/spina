@@ -72,7 +72,7 @@ function normalizeRatchetKey(section, key) {
 
 const ALLOWED_RATCHET_SET = new Set(ALLOWED_RATCHET_KEYS);
 
-function validateRatchetObject(obj, label) {
+export function validateRatchetObject(obj, label) {
   if (!isPlainObject(obj)) return `${label} must be a plain JSON object`;
   for (const k of Object.keys(obj)) {
     if (!ALLOWED_RATCHET_SET.has(k)) {

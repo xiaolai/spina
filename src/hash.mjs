@@ -237,6 +237,7 @@ export function generatedBanner(contractSha256, style = 'slash') {
 export function formatSpinaToml(config) {
   const lines = [
     `schema_version = ${config.schema_version}`,
+    ...(config.spina_version ? [`spina_version = ${JSON.stringify(config.spina_version)}`] : []),
     `app_name = ${JSON.stringify(config.app_name)}`,
     `archetype = ${JSON.stringify(config.archetype)}`,
     `platforms = [${config.platforms.map((p) => JSON.stringify(p)).join(', ')}]`,

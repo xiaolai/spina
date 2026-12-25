@@ -14,11 +14,174 @@ import {
   SPINA_SCHEMA_VERSION,
   resolvePaths,
 } from './constants.mjs';
-import { defaultAdaptiveDoc } from './adaptive.mjs';
+import { defaultAdaptiveDoc, loadAdaptiveContract } from './adaptive.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
-import { formatSpinaToml, assertNoSymlinkEscape } from './hash.mjs';
-import { runGen } from './gen.mjs';
-import { writeFileAtomicExcl } from './utils.mjs';
+import { formatSpinaToml, assertNoSymlinkEscape, sha256File } from './hash.mjs';
+import { buildAllArtifacts, runGen } from './gen.mjs';
+import { DEFAULT_VIEWPORTS, REMOVE_PLATFORM_CODES, canRemovePlatform } from './lifecycle.mjs';
+import { readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
+
+const CABI_CORE_LIB_RS = `//! Control-plane reducer crate (cabi-bytes v1).
+//! catch_unwind is mandatory at extern "C" boundaries only (never in core-rt).
+
+use std::mem::ManuallyDrop;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
+use std::slice;
+
+#[repr(C)]
+pub struct SpinaKernelHandle {
+    _priv: [u8; 0],
+}
+
+#[repr(C)]
+pub struct SpinaBuf {
+    pub ptr: *mut u8,
+    pub len: usize,
+    pub cap: usize,
+}
+
+struct KernelState {
+    open: bool,
+}
+
+pub fn handle_command(cmd: &str) -> &str {
+    if cmd == "spina.ping" {
+        "pong"
+    } else {
+        "unknown"
+    }
+}
+
+fn empty_buf() -> SpinaBuf {
+    SpinaBuf { ptr: ptr::null_mut(), len: 0, cap: 0 }
+}
+
+fn vec_to_buf(bytes: Vec<u8>) -> SpinaBuf {
+    if bytes.is_empty() {
+        return empty_buf();
+    }
+    let mut owned = ManuallyDrop::new(bytes);
+    SpinaBuf { ptr: owned.as_mut_ptr(), len: owned.len(), cap: owned.capacity() }
+}
+
+#[no_mangle]
+pub extern "C" fn spina_kernel_abi_version() -> u32 {
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn spina_kernel_open(
+    cfg_ptr: *const u8,
+    cfg_len: usize,
+    out_handle: *mut *mut SpinaKernelHandle,
+    out_buf: *mut SpinaBuf,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out_handle.is_null() || out_buf.is_null() || (cfg_len > 0 && cfg_ptr.is_null()) {
+            return -1;
+        }
+        let state = Box::new(KernelState { open: true });
+        // Safety: out_handle and out_buf validated non-null above.
+        unsafe {
+            *out_handle = Box::into_raw(state) as *mut SpinaKernelHandle;
+            *out_buf = empty_buf();
+        }
+        0
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spina_kernel_dispatch(
+    handle: *mut SpinaKernelHandle,
+    cmd_ptr: *const u8,
+    cmd_len: usize,
+    out_buf: *mut SpinaBuf,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_buf.is_null() || (cmd_len > 0 && cmd_ptr.is_null()) {
+            return -1;
+        }
+        // Safety: handle originates from spina_kernel_open; pointers validated above.
+        let cmd_bytes = if cmd_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(cmd_ptr, cmd_len) }
+        };
+        let cmd = std::str::from_utf8(cmd_bytes).unwrap_or("");
+        let reply = handle_command(cmd).as_bytes().to_vec();
+        unsafe {
+            *out_buf = vec_to_buf(reply);
+        }
+        0
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spina_kernel_snapshot(
+    handle: *mut SpinaKernelHandle,
+    out_buf: *mut SpinaBuf,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_buf.is_null() {
+            return -1;
+        }
+        // Safety: handle originates from spina_kernel_open; out_buf validated non-null.
+        let state = unsafe { &*(handle as *const KernelState) };
+        let payload = if state.open { b"{\\"open\\":true}".to_vec() } else { b"{\\"open\\":false}".to_vec() };
+        unsafe {
+            *out_buf = vec_to_buf(payload);
+        }
+        0
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spina_kernel_poll_effects(
+    handle: *mut SpinaKernelHandle,
+    _max_items: u32,
+    out_buf: *mut SpinaBuf,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_buf.is_null() {
+            return -1;
+        }
+        // Safety: out_buf validated non-null above.
+        unsafe {
+            *out_buf = empty_buf();
+        }
+        0
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spina_kernel_close(handle: *mut SpinaKernelHandle) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            // Safety: handle originates from Box::into_raw in spina_kernel_open.
+            unsafe {
+                drop(Box::from_raw(handle as *mut KernelState));
+            }
+        }
+    }));
+}
+
+#[no_mangle]
+pub extern "C" fn spina_buf_free(buf: SpinaBuf) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !buf.ptr.is_null() && buf.cap > 0 {
+            // Safety: buf originates from vec_to_buf (ManuallyDrop<Vec<u8>>).
+            unsafe {
+                drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
+            }
+        }
+    }));
+}
+`;
 
 function mkdirTracked(targetDir, dirPath, createdDirs) {
   const missing = [];
@@ -171,17 +334,8 @@ export function initProject(targetDir, opts) {
   if (opts.macosUnifiedTcc !== undefined) raw.core.macos_unified_tcc = opts.macosUnifiedTcc;
   if (opts.timelineDiff !== undefined) raw.core.timeline_diff = opts.timelineDiff;
   if (opts.adaptive) {
-    const vpDefaults = {
-      ios: ['phone', 'fold_cover', 'fold_inner', 'tablet'],
-      android: ['phone', 'fold_cover', 'fold_inner', 'fold_tabletop', 'tablet'],
-      harmony: ['phone', 'fold_cover', 'fold_inner', 'tablet'],
-      macos: ['window_compact', 'window_standard', 'window_wide'],
-      windows: ['window_compact', 'window_standard', 'window_wide'],
-      linux: ['window_compact', 'window_standard', 'window_wide'],
-      web: ['mobile', 'tablet', 'desktop'],
-    };
     raw.adaptive = { enabled: true, contract: DEFAULT_ADAPTIVE_CONTRACT_PATH, compact_height_max: DEFAULT_COMPACT_HEIGHT_MAX };
-    raw.viewports = Object.fromEntries(platforms.filter((p) => Object.hasOwn(vpDefaults, p)).map((p) => [p, vpDefaults[p]]));
+    raw.viewports = Object.fromEntries(platforms.filter((p) => Object.hasOwn(DEFAULT_VIEWPORTS, p)).map((p) => [p, [...DEFAULT_VIEWPORTS[p]]]));
   }
 
   const validated = validateAndExpandConfig(raw);
@@ -204,6 +358,18 @@ export function initProject(targetDir, opts) {
     }
   }
   const config = reuseConfig ?? validated.config;
+  if (opts.dryRun) {
+    const p = resolvePaths(config);
+    const planned = ['spina.toml', 'contracts/schema_v1.json', 'contracts/surfaces.json', 'contracts/brand.json'];
+    if (config.contracts.tokens === 'dtcg') planned.push('contracts/tokens.json');
+    if (config.contracts.i18n === 'json') planned.push('contracts/i18n/en.json', 'contracts/i18n/zh-Hans.json');
+    if (config.adaptive?.enabled) planned.push(config.adaptive.contract);
+    if (config.archetype === 'inproc') planned.push(`${p.core}/src/lib.rs`);
+    else planned.push(`${p.daemon}/go.mod`, `${p.daemon}/internal/service/ping/ping.go`, `${p.daemon}/internal/gateway/http.go`);
+    if (config.archetype === 'inproc' && config.core.audio_rt) planned.push(`${p.core_rt}/src/lib.rs`);
+    if (config.archetype === 'daemon' && config.core.macos_unified_tcc && config.platforms.includes('macos')) planned.push('packaging/macos-tcc/README.md');
+    return { ok: true, dry_run: true, config, planned_files: planned.sort(), generated_count: 0, targetDir };
+  }
   const created = [];
   const createdDirs = [];
   const rollback = () => {
@@ -236,12 +402,10 @@ export function initProject(targetDir, opts) {
 
     const p = resolvePaths(config);
     if (config.archetype === 'inproc') {
-      writeIfMissing(
-        targetDir,
-        path.join(targetDir, p.core, 'src', 'lib.rs'),
-        '// Control-plane reducer crate (catch_unwind mandatory at extern "C" boundaries only).\npub fn handle_command(cmd: &str) -> &str { if cmd == "spina.ping" { "pong" } else { "unknown" } }\n',
-        created, createdDirs,
-      );
+      const libSrc = config.core.bridge === 'cabi-bytes'
+        ? CABI_CORE_LIB_RS
+        : '// Control-plane reducer crate (UniFFI profile).\npub fn handle_command(cmd: &str) -> &str { if cmd == "spina.ping" { "pong" } else { "unknown" } }\n';
+      writeIfMissing(targetDir, path.join(targetDir, p.core, 'src', 'lib.rs'), libSrc, created, createdDirs);
     } else {
       writeIfMissing(targetDir, path.join(targetDir, p.daemon, 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`, created, createdDirs);
       writeIfMissing(targetDir, path.join(targetDir, p.daemon, 'internal', 'service', 'ping', 'ping.go'), 'package ping\n\nconst Command = "spina.ping"\n', created, createdDirs);
@@ -279,15 +443,38 @@ export function addPlatforms(repoRoot, newPlatforms) {
     return { ok: false, errors: [err.message] };
   }
   const hasExplicitTcc = cfgResult.config._explicitTcc === true || /^\s*macos_unified_tcc\s*=/m.test(prevToml);
+  const nextViewports = { ...(cfgResult.config.viewports ?? {}) };
+  if (cfgResult.config.adaptive?.enabled) {
+    for (const pl of newPlatforms) {
+      if (!Object.hasOwn(nextViewports, pl) && Object.hasOwn(DEFAULT_VIEWPORTS, pl)) {
+        nextViewports[pl] = [...DEFAULT_VIEWPORTS[pl]];
+      }
+    }
+    if (newPlatforms.some((pl) => pl === 'android' || pl === 'harmony')) {
+      try {
+        const adpDoc = loadAdaptiveContract(repoRoot, cfgResult.config);
+        const low = adpDoc.tiers.find((t) => t.min_touch_target < 48);
+        if (low) {
+          const cPath = cfgResult.config.adaptive.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH;
+          return { ok: false, errors: [`Cannot add android/harmony: ${cPath} tier "${low.id}" has min_touch_target=${low.min_touch_target} (< 48). Raise min_touch_target to >= 48 in ${cPath} before adding android/harmony.`] };
+        }
+      } catch (err) {
+        return { ok: false, errors: [err.message] };
+      }
+    }
+  }
   const updated = {
     ...cfgResult.config,
     platforms: merged,
+    viewports: nextViewports,
     core: {
       ...cfgResult.config.core,
       macos_unified_tcc: cfgResult.config.archetype === 'daemon' && addingMacos && !hasExplicitTcc ? true : cfgResult.config.core.macos_unified_tcc,
     },
   };
   Object.defineProperty(updated, '_explicitTcc', { value: hasExplicitTcc });
+  Object.defineProperty(updated, '_hasAdaptiveSec', { value: cfgResult.config._hasAdaptiveSec });
+  Object.defineProperty(updated, '_hasPathsSec', { value: cfgResult.config._hasPathsSec });
   const created = [];
   const createdDirs = [];
   const rollback = () => {
@@ -305,5 +492,129 @@ export function addPlatforms(repoRoot, newPlatforms) {
     return { ok: true, platforms: merged, generated_count: gen.count };
   } catch (err) {
     return { ok: false, errors: [err.message, ...rollback()] };
+  }
+}
+
+export function removePlatforms(repoRoot, targetPlatforms) {
+  if (!targetPlatforms || targetPlatforms.length === 0) {
+    return { ok: false, errors: ['Specify at least one platform to remove'] };
+  }
+  const cfgResult = loadSpinaConfig(repoRoot);
+  if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors };
+  const config = cfgResult.config;
+  for (const pl of targetPlatforms) {
+    if (!ALL_PLATFORMS.includes(pl)) return { ok: false, errors: [`Unknown platform "${pl}" (allowed: ${ALL_PLATFORMS.join(', ')})`] };
+    if (!config.platforms.includes(pl)) return { ok: false, errors: [`Platform "${pl}" is not currently enabled`] };
+  }
+  const removeSet = new Set(targetPlatforms);
+  const nextPlatforms = config.platforms.filter((pl) => !removeSet.has(pl));
+  const isTccDep = config.archetype === 'daemon' && config.core.macos_unified_tcc && removeSet.has('macos') ? 1 : 0;
+
+  // Detect local edits on generated files that will become obsolete upon removal.
+  let hasLocalEdits = 0;
+  const localEditFiles = [];
+  const nextViewports = { ...(config.viewports ?? {}) };
+  for (const pl of removeSet) delete nextViewports[pl];
+  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports };
+  Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
+  Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
+  Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+
+  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  const prevGen = lockLoaded.ok && lockLoaded.value?.generated ? lockLoaded.value.generated : {};
+  if (nextPlatforms.length > 0 && isTccDep === 0) {
+    try {
+      const nextBundle = buildAllArtifacts(repoRoot, updated);
+      const nextSet = new Set(nextBundle.outputs.map((o) => o.relPath));
+      for (const [oldRel, lockedSha] of Object.entries(prevGen)) {
+        if (nextSet.has(oldRel)) continue;
+        const abs = path.join(repoRoot, oldRel);
+        if (!fs.existsSync(abs) || !fs.lstatSync(abs).isFile()) continue;
+        if (sha256File(abs) !== lockedSha) { hasLocalEdits = 1; localEditFiles.push(oldRel); }
+      }
+    } catch (err) {
+      return { ok: false, errors: [err.message] };
+    }
+  }
+
+  const code = canRemovePlatform(nextPlatforms.length, isTccDep, hasLocalEdits);
+  if (code === REMOVE_PLATFORM_CODES.ERR_LAST_PLATFORM) return { ok: false, code, errors: ['Cannot remove the last remaining platform'] };
+  if (code === REMOVE_PLATFORM_CODES.ERR_MACOS_TCC_DEP) return { ok: false, code, errors: ['Cannot remove "macos" while archetype = "daemon" and core.macos_unified_tcc = true'] };
+  if (code === REMOVE_PLATFORM_CODES.ERR_LOCAL_EDITS) return { ok: false, code, errors: [`Refusing to remove platforms with locally edited generated file(s): ${localEditFiles.join(', ')}`] };
+
+  const tomlPath = path.join(repoRoot, 'spina.toml');
+  let prevToml;
+  try {
+    assertNoSymlinkEscape(repoRoot, tomlPath);
+    prevToml = fs.readFileSync(tomlPath, 'utf8');
+    writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
+    const gen = runGen(repoRoot);
+    if (!gen.ok) {
+      writeFileAtomicExcl(tomlPath, prevToml);
+      return { ok: false, errors: gen.errors };
+    }
+    return { ok: true, removed: [...removeSet], platforms: nextPlatforms, generated_count: gen.count };
+  } catch (err) {
+    if (prevToml !== undefined) { try { writeFileAtomicExcl(tomlPath, prevToml); } catch {} }
+    return { ok: false, errors: [err.message] };
+  }
+}
+
+export function initAdaptive(repoRoot, { compactHeightMax = null } = {}) {
+  const cfgResult = loadSpinaConfig(repoRoot);
+  if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors };
+  const config = cfgResult.config;
+  const chm = compactHeightMax ?? config.adaptive?.compact_height_max ?? DEFAULT_COMPACT_HEIGHT_MAX;
+  if (!Number.isInteger(chm) || chm < 240 || chm > 720) {
+    return { ok: false, errors: [`compact_height_max must be an integer in [240, 720] (got ${compactHeightMax})`] };
+  }
+  const contractRel = config.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH;
+  const contractAbs = path.join(repoRoot, contractRel);
+  try { assertNoSymlinkEscape(repoRoot, contractAbs); } catch (err) { return { ok: false, errors: [err.message] }; }
+
+  const nextViewports = { ...(config.viewports ?? {}) };
+  for (const pl of config.platforms) {
+    if (!Object.hasOwn(nextViewports, pl) && Object.hasOwn(DEFAULT_VIEWPORTS, pl)) {
+      nextViewports[pl] = [...DEFAULT_VIEWPORTS[pl]];
+    }
+  }
+  const updated = {
+    ...config,
+    adaptive: { enabled: true, contract: contractRel, compact_height_max: chm },
+    viewports: nextViewports,
+  };
+  Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
+  Object.defineProperty(updated, '_hasAdaptiveSec', { value: true });
+  Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+  Object.defineProperty(updated.adaptive, 'compact_height_max_explicit', { value: compactHeightMax !== null });
+
+  const contractExisted = fs.existsSync(contractAbs);
+  if (contractExisted) {
+    try { loadAdaptiveContract(repoRoot, updated); }
+    catch (err) { return { ok: false, errors: [`Existing ${contractRel} is invalid; refusing to overwrite: ${err.message}`] }; }
+  }
+
+  const tomlPath = path.join(repoRoot, 'spina.toml');
+  let prevToml;
+  const created = [];
+  const createdDirs = [];
+  try {
+    prevToml = fs.readFileSync(tomlPath, 'utf8');
+    if (!contractExisted) {
+      writeIfMissing(repoRoot, contractAbs, JSON.stringify(defaultAdaptiveDoc(updated.platforms, chm), null, 2) + '\n', created, createdDirs);
+    }
+    writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
+    const gen = runGen(repoRoot);
+    if (!gen.ok) {
+      writeFileAtomicExcl(tomlPath, prevToml);
+      for (const f of created.reverse()) fs.rmSync(f, { force: true });
+      for (const d of createdDirs.reverse()) { try { fs.rmdirSync(d); } catch {} }
+      return { ok: false, errors: gen.errors };
+    }
+    return { ok: true, contract: contractRel, compact_height_max: chm, viewports: nextViewports, generated_count: gen.count };
+  } catch (err) {
+    if (prevToml !== undefined) { try { writeFileAtomicExcl(tomlPath, prevToml); } catch {} }
+    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch {} }
+    return { ok: false, errors: [err.message] };
   }
 }

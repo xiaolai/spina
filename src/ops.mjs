@@ -1,0 +1,391 @@
+/**
+ * Day-2 lifecycle operations: `diff` (3-way classifier), `upgrade`, `doctor`,
+ * `status`, `adaptive status`, and `platform list`.
+ * `diff`, `doctor`, `status`, `adaptive status`, and `platform list` are strictly read-only.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { CABI_BYTES_ABI_VERSION, SPINA_VERSION, isManagedOutputPath, resolvePaths } from './constants.mjs';
+import { loadSpinaConfig } from './config.mjs';
+import { loadAdaptiveContract } from './adaptive.mjs';
+import { checkAdaptive } from './check-adaptive.mjs';
+import { buildAllArtifacts, runGen } from './gen.mjs';
+import { detectLocalRustTargets, detectToolchains, verifyPlatformAbiRecord } from './cell-matrix.mjs';
+import { ratchetStatus } from './ratchet-cli.mjs';
+import { assertNoSymlinkEscape, formatSpinaToml, hashContractsDir, hashCoreSources, inventoryRepo, sha256String } from './hash.mjs';
+import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, stripGeneratedBanner } from './lifecycle.mjs';
+import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
+
+function hasBinary(cmd) {
+  try { execFileSync('which', [cmd], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+function hasSdkPath(sdkName) {
+  if (process.platform !== 'darwin') return false;
+  try {
+    const out = execFileSync('xcrun', ['--sdk', sdkName, '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return Boolean(out && fs.existsSync(out));
+  } catch { return false; }
+}
+
+function hasBannerExact(relPath, content) {
+  if (relPath.endsWith('.json')) {
+    try {
+      const obj = JSON.parse(content);
+      return isPlainObject(obj) && typeof obj._generated === 'string' && EXACT_JSON_GENERATED_RE.test(obj._generated);
+    } catch { return false; }
+  }
+  return content.split(/\r?\n/, 2).some((l) => EXACT_BANNER_LINE_RE.test(l.trim()));
+}
+
+function resolveSecretCatalog() {
+  const root = process.env.LEGION13_ROOT;
+  const cand = root ? path.join(root, 'scripts', 'secret_patterns.json') : null;
+  if (cand && fs.existsSync(cand)) return { status: 'FOUND', path: cand };
+  const fallback = path.join(process.env.HOME || '', 'Legion-13', 'scripts', 'secret_patterns.json');
+  if (fallback && fs.existsSync(fallback)) return { status: 'FOUND', path: fallback };
+  return { status: 'UNPROVISIONED', path: null };
+}
+
+function latestLockCommit(repoRoot) {
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'log', '-n', '1', '--format=%H%x1f%aI%x1f%s', '--', 'spina.lock'], {
+      env: cleanGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!out) return null;
+    const [sha, date, subject] = out.split('\x1f');
+    return { sha, date, subject };
+  } catch { return null; }
+}
+
+function inspectAbiFreshness(repoRoot, config) {
+  if (config.archetype !== 'inproc' || config.core.bridge !== 'cabi-bytes') {
+    return { applicable: false, status: 'NOT_APPLICABLE', verified_platforms: [], errors: [] };
+  }
+  const loaded = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
+  if (!loaded.ok) return { applicable: true, status: 'FAIL', verified_platforms: [], errors: [loaded.error] };
+  if (loaded.missing) return { applicable: true, status: 'UNPROVISIONED', verified_platforms: [], errors: [] };
+  let contractSha;
+  let coreSha;
+  try {
+    contractSha = hashContractsDir(repoRoot).contractSha256;
+    coreSha = hashCoreSources(repoRoot, config);
+  } catch (err) {
+    return { applicable: true, status: 'FAIL', verified_platforms: [], errors: [err.message] };
+  }
+  const doc = loaded.value;
+  if (doc.abi_version !== CABI_BYTES_ABI_VERSION || doc.contract_sha256 !== contractSha || doc.core_sha256 !== coreSha || !isPlainObject(doc.platforms)) {
+    return { applicable: true, status: 'STALE', verified_platforms: [], errors: ['generated/abi-verified.json does not match live abi_version/contract_sha256/core_sha256'] };
+  }
+  const verified = [];
+  const failed = [];
+  const seen = new Set();
+  for (const [plat, rec] of Object.entries(doc.platforms)) {
+    if (verifyPlatformAbiRecord(repoRoot, plat, rec, seen)) verified.push(plat);
+    else failed.push(plat);
+  }
+  return {
+    applicable: true,
+    status: failed.length > 0 ? 'FAIL' : (verified.length > 0 ? 'PASS' : 'UNPROVISIONED'),
+    verified_platforms: verified.sort(cmpCodeUnit),
+    failed_platforms: failed.sort(cmpCodeUnit),
+    errors: failed.length > 0 ? [`ABI verification failed for: ${failed.join(', ')}`] : [],
+  };
+}
+
+/** Strictly read-only 3-way classifier (`spina.lock` vs disk vs fresh regen). */
+export function runDiff(repoRoot) {
+  const cfgRes = loadSpinaConfig(repoRoot);
+  if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors, entries: [], summary: {} };
+  const config = cfgRes.config;
+
+  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  if (!lockLoaded.ok) return { ok: false, errors: [lockLoaded.error], entries: [], summary: {} };
+  const lock = lockLoaded.value;
+
+  let bundle;
+  try { bundle = buildAllArtifacts(repoRoot, config); }
+  catch (err) { return { ok: false, errors: [err.message], entries: [], summary: {} }; }
+
+  const contractChanged = lock && lock.contract_sha256 !== bundle.contractSha256 ? 1 : 0;
+  const currentSet = new Set(bundle.outputs.map((o) => o.relPath));
+  const entries = [];
+  const summary = {
+    CLEAN: 0,
+    NEW_FILE: 0,
+    OBSOLETE_FILE: 0,
+    BANNER_ONLY: 0,
+    CONTRACT_DRIFT: 0,
+    SEMANTIC_GEN_DRIFT: 0,
+    LOCAL_EDIT_CONFLICT: 0,
+  };
+
+  for (const item of bundle.outputs) {
+    const abs = path.join(repoRoot, item.relPath);
+    let diskText = null;
+    try {
+      assertNoSymlinkEscape(repoRoot, abs);
+      if (fs.lstatSync(abs).isFile()) diskText = fs.readFileSync(abs, 'utf8');
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        entries.push({ path: item.relPath, status: 'LOCAL_EDIT_CONFLICT', detail: err.message });
+        summary.LOCAL_EDIT_CONFLICT++;
+        continue;
+      }
+    }
+    if (diskText === null) {
+      entries.push({ path: item.relPath, status: 'NEW_FILE' });
+      summary.NEW_FILE++;
+      continue;
+    }
+    const lockedSha = Object.hasOwn(bundle.previousGeneratedMap, item.relPath) ? bundle.previousGeneratedMap[item.relPath] : null;
+    const diskSha = sha256String(diskText);
+    const localEdit = (lockedSha && diskSha !== lockedSha) || (!lockedSha && !hasBannerExact(item.relPath, diskText)) ? 1 : 0;
+    const dStrip = stripGeneratedBanner(item.relPath, diskText);
+    const gStrip = stripGeneratedBanner(item.relPath, item.content);
+    const bannerChanged = dStrip.bannerLine !== gStrip.bannerLine ? 1 : 0;
+    const semanticChanged = dStrip.body !== gStrip.body ? 1 : 0;
+    const code = classifyUpgradeDrift(bannerChanged, contractChanged, semanticChanged, localEdit);
+    const status = DRIFT_STATUS_NAMES[code];
+    summary[status]++;
+    entries.push({ path: item.relPath, status });
+  }
+
+  const prevCfg = bundle.previousPaths ? { paths: bundle.previousPaths } : null;
+  for (const oldRel of Object.keys(bundle.previousGeneratedMap).sort(cmpCodeUnit)) {
+    if (currentSet.has(oldRel)) continue;
+    if (!isManagedOutputPath(oldRel, config) && !isManagedOutputPath(oldRel, prevCfg)) continue;
+    const abs = path.join(repoRoot, oldRel);
+    try {
+      if (!fs.existsSync(abs) || !fs.lstatSync(abs).isFile()) continue;
+      const diskSha = sha256String(fs.readFileSync(abs, 'utf8'));
+      const status = diskSha !== bundle.previousGeneratedMap[oldRel] ? 'LOCAL_EDIT_CONFLICT' : 'OBSOLETE_FILE';
+      summary[status]++;
+      entries.push({ path: oldRel, status });
+    } catch {}
+  }
+
+  return {
+    ok: true,
+    app_name: config.app_name,
+    lock_spina_version: lock?.spina_version ?? null,
+    pin_spina_version: config.spina_version ?? null,
+    contract_sha256: bundle.contractSha256,
+    lock_contract_sha256: lock?.contract_sha256 ?? null,
+    summary,
+    entries,
+    errors: [],
+  };
+}
+
+export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = false } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot);
+  if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
+  const config = cfgRes.config;
+  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  if (!lockLoaded.ok) return { ok: false, errors: [lockLoaded.error] };
+  const lockVersion = lockLoaded.value?.spina_version ?? null;
+  const pinVersion = config.spina_version ?? null;
+
+  if (check) {
+    const mismatches = [];
+    if (lockVersion !== SPINA_VERSION) mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) !== CLI (${SPINA_VERSION})`);
+    if (pinVersion && pinVersion !== SPINA_VERSION) mismatches.push(`spina.toml spina_version pin (${pinVersion}) !== CLI (${SPINA_VERSION})`);
+    return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_spina_version: lockVersion, pin_spina_version: pinVersion, mismatches, errors: mismatches };
+  }
+
+  const diff = runDiff(repoRoot);
+  if (!diff.ok) return { ok: false, mode: dryRun ? 'dry-run' : 'apply', errors: diff.errors };
+  if (dryRun) return { ok: true, mode: 'dry-run', summary: diff.summary, entries: diff.entries, errors: [] };
+
+  const conflicts = diff.entries.filter((e) => e.status === 'LOCAL_EDIT_CONFLICT');
+  if (conflicts.length > 0) {
+    return {
+      ok: false,
+      mode: 'apply',
+      summary: diff.summary,
+      conflicts: conflicts.map((c) => c.path),
+      errors: conflicts.map((c) => `LOCAL_EDIT_CONFLICT: refusing to overwrite hand-edited file "${c.path}"`),
+    };
+  }
+
+  const shouldPin = pin || Boolean(pinVersion);
+  const tomlPath = path.join(repoRoot, 'spina.toml');
+  const prevToml = shouldPin ? fs.readFileSync(tomlPath, 'utf8') : null;
+  try {
+    if (shouldPin) {
+      const updated = { ...config, spina_version: SPINA_VERSION };
+      Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
+      Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
+      Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+      writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
+    }
+    const gen = runGen(repoRoot);
+    if (!gen.ok) {
+      if (prevToml !== null) writeFileAtomicExcl(tomlPath, prevToml);
+      return { ok: false, mode: 'apply', summary: diff.summary, errors: gen.errors };
+    }
+    return {
+      ok: true,
+      mode: 'apply',
+      pinned: shouldPin ? SPINA_VERSION : null,
+      lock_spina_version_before: lockVersion,
+      lock_spina_version_after: gen.lock.spina_version,
+      written_count: gen.written.length,
+      summary: diff.summary,
+      errors: [],
+    };
+  } catch (err) {
+    if (prevToml !== null) { try { writeFileAtomicExcl(tomlPath, prevToml); } catch {} }
+    return { ok: false, mode: 'apply', errors: [err.message] };
+  }
+}
+
+export function runDoctor(repoRoot) {
+  const rustTargets = detectLocalRustTargets();
+  const tc = detectToolchains().map;
+  const sec = resolveSecretCatalog();
+  const toolStatus = {
+    node: hasBinary('node') ? 'FOUND' : 'UNPROVISIONED',
+    clang: hasBinary('clang') ? 'FOUND' : 'UNPROVISIONED',
+    'clang++': hasBinary('clang++') ? 'FOUND' : 'UNPROVISIONED',
+    rustc: hasBinary('rustc') ? 'FOUND' : 'UNPROVISIONED',
+    cargo: hasBinary('cargo') ? 'FOUND' : 'UNPROVISIONED',
+    wasm32: rustTargets.includes('wasm32-unknown-unknown') ? 'FOUND' : 'UNPROVISIONED',
+    swiftc: hasBinary('swiftc') ? 'FOUND' : 'UNPROVISIONED',
+    macos_sdk: hasSdkPath('macosx') ? 'FOUND' : 'UNPROVISIONED',
+    ios_sdk: hasSdkPath('iphoneos') ? 'FOUND' : 'UNPROVISIONED',
+    xcstringstool: process.platform === 'darwin' && hasBinary('xcrun') ? 'FOUND' : 'UNPROVISIONED',
+    go: hasBinary('go') ? 'FOUND' : 'UNPROVISIONED',
+    dotnet: hasBinary('dotnet') ? 'FOUND' : 'UNPROVISIONED',
+    tsc: hasBinary('tsc') ? 'FOUND' : 'UNPROVISIONED',
+    msgfmt: hasBinary('msgfmt') ? 'FOUND' : 'UNPROVISIONED',
+    xmllint: hasBinary('xmllint') ? 'FOUND' : 'UNPROVISIONED',
+    gtk4: tc.linux ? 'FOUND' : 'UNPROVISIONED',
+    kotlinc: hasBinary('kotlinc') ? 'FOUND' : 'UNPROVISIONED',
+    aapt2: hasBinary('aapt2') ? 'FOUND' : 'UNPROVISIONED',
+    hvigorw: hasBinary('hvigorw') ? 'FOUND' : 'UNPROVISIONED',
+    winui3_xaml: tc.windows ? 'FOUND' : 'UNPROVISIONED',
+    'secret_patterns.json': sec.status,
+  };
+
+  const cfgRes = loadSpinaConfig(repoRoot);
+  if (!cfgRes.ok) {
+    return { ok: false, cli_version: SPINA_VERSION, toolchains: toolStatus, errors: cfgRes.errors };
+  }
+  const config = cfgRes.config;
+  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  const p = resolvePaths(config);
+  const pathsExist = Object.fromEntries(
+    Object.entries(p).map(([k, rel]) => [k, { path: rel, exists: fs.existsSync(path.join(repoRoot, rel)) }]),
+  );
+  const inv = inventoryRepo(path.join(repoRoot, 'contracts'), { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
+  const orphanAdaptive = !config.adaptive?.enabled && fs.existsSync(path.join(repoRoot, 'contracts', 'adaptive.json'));
+  const ratchet = ratchetStatus(repoRoot);
+  const abi = inspectAbiFreshness(repoRoot, config);
+  const errors = [];
+  if (inv.symlinks.length > 0) errors.push(`${inv.symlinks.length} symlink(s) found inside contracts/`);
+  if (orphanAdaptive) errors.push('contracts/adaptive.json exists while [adaptive] is disabled');
+  if (!ratchet.ok) errors.push(...ratchet.errors);
+  if (abi.status === 'FAIL') errors.push(...abi.errors);
+
+  return {
+    ok: errors.length === 0,
+    versions: {
+      cli: SPINA_VERSION,
+      spina_toml_pin: config.spina_version ?? null,
+      spina_lock: lockLoaded.ok && lockLoaded.value ? (lockLoaded.value.spina_version ?? null) : null,
+    },
+    toolchains: toolStatus,
+    rust_targets: rustTargets,
+    paths: pathsExist,
+    contracts: { symlinks: inv.symlinks.length, orphan_adaptive: orphanAdaptive },
+    ratchet: { ok: ratchet.ok, ratchet_file: ratchet.ratchet_file, summary: ratchet.summary ?? null },
+    abi,
+    errors,
+  };
+}
+
+export function runStatus(repoRoot) {
+  const cfgRes = loadSpinaConfig(repoRoot);
+  if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
+  const config = cfgRes.config;
+  const diff = runDiff(repoRoot);
+  const ratchet = ratchetStatus(repoRoot);
+  const abi = inspectAbiFreshness(repoRoot, config);
+  const lockCommit = latestLockCommit(repoRoot);
+  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  return {
+    ok: diff.ok && ratchet.ok && abi.status !== 'FAIL',
+    app_name: config.app_name,
+    archetype: config.archetype,
+    platforms: config.platforms,
+    spina_version: {
+      cli: SPINA_VERSION,
+      pin: config.spina_version ?? null,
+      lock: lockLoaded.ok && lockLoaded.value ? (lockLoaded.value.spina_version ?? null) : null,
+    },
+    contract_sha256: diff.contract_sha256 ?? null,
+    contract_sha256_short: diff.contract_sha256 ? diff.contract_sha256.slice(0, 12) : null,
+    adaptive_enabled: Boolean(config.adaptive?.enabled),
+    drift_summary: diff.ok ? diff.summary : null,
+    ratchet: ratchet.summary ?? null,
+    abi: { status: abi.status, verified_platforms: abi.verified_platforms },
+    last_lock_commit: lockCommit,
+    errors: [...(diff.ok ? [] : diff.errors), ...(ratchet.ok ? [] : ratchet.errors), ...abi.errors],
+  };
+}
+
+export function runAdaptiveStatus(repoRoot) {
+  const cfgRes = loadSpinaConfig(repoRoot);
+  if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
+  const config = cfgRes.config;
+  if (!config.adaptive?.enabled) {
+    return {
+      ok: true,
+      enabled: false,
+      verdict: 'NOT_APPLICABLE',
+      contract: config.adaptive?.contract ?? null,
+      breakpoints: null,
+      compact_height_max: config.adaptive?.compact_height_max ?? null,
+      min_touch_target_floors: null,
+      viewports: config.viewports ?? {},
+      hardcode_findings: 0,
+      errors: [],
+    };
+  }
+  let doc;
+  try { doc = loadAdaptiveContract(repoRoot, config); }
+  catch (err) { return { ok: false, enabled: true, errors: [err.message] }; }
+  const guard = checkAdaptive(repoRoot, config);
+  return {
+    ok: guard.ok,
+    enabled: true,
+    contract: config.adaptive.contract,
+    breakpoints: [...doc.tiers.map((t) => t.min_width), null],
+    compact_height_max: doc.compact_height_max,
+    min_touch_target_floors: Object.fromEntries(doc.tiers.map((t) => [t.id, t.min_touch_target])),
+    viewports: config.viewports ?? {},
+    hardcode_findings: guard.findings.length,
+    findings: guard.findings,
+    errors: guard.errors,
+  };
+}
+
+export function runPlatformList(repoRoot) {
+  const cfgRes = loadSpinaConfig(repoRoot);
+  if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
+  const config = cfgRes.config;
+  const isAH = config.platforms.some((p) => p === 'android' || p === 'harmony');
+  return {
+    ok: true,
+    platforms: config.platforms,
+    paths: resolvePaths(config),
+    viewports: config.viewports ?? {},
+    adaptive_enabled: Boolean(config.adaptive?.enabled),
+    min_touch_target_floor: isAH ? 48 : 44,
+    errors: [],
+  };
+}
