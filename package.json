@@ -1,6 +1,6 @@
 {
   "name": "spina",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Day-1 multi-platform pure-native Contract, Codegen & Guard Kit (zero runtime dependency in shipped apps).",
   "type": "module",
   "license": "MIT",
