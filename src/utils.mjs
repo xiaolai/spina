@@ -104,7 +104,7 @@ export function escapeTargetString(s, target) {
     else if (ch === '\r') out += '\\r';
     else if (ch === '\t') out += '\\t';
     else if (target === 'kotlin' && ch === '$') out += '\\$';
-    else if (cu < 0x20 || cu === 0x7f || cu === 0x2028 || cu === 0x2029) {
+    else if (cu < 0x20 || cu === 0x7f || cu === 0x0085 || cu === 0x2028 || cu === 0x2029 || cu === 0xfeff) {
       out += target === 'rust' || target === 'swift'
         ? `\\u{${cu.toString(16)}}`
         : `\\u${cu.toString(16).padStart(4, '0')}`;

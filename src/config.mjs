@@ -178,20 +178,19 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     errors.push(`Invalid core.timeline_diff: ${JSON.stringify(core.timeline_diff)}`);
   }
   if (Object.hasOwn(guards, 'ratchet_file')) {
-    if (typeof guards.ratchet_file !== 'string' || guards.ratchet_file.trim() === '') {
+    const rf = guards.ratchet_file;
+    const norm = typeof rf === 'string' ? path.posix.normalize(rf.replace(/\\/g, '/')) : '';
+    if (typeof rf !== 'string' || rf.trim() === '') {
       errors.push('guards.ratchet_file must be a non-empty string');
-    } else if (path.isAbsolute(guards.ratchet_file) || guards.ratchet_file.startsWith('-') || path.posix.normalize(guards.ratchet_file.split(path.sep).join('/')).startsWith('..')) {
-      errors.push(`guards.ratchet_file must be a safe repo-relative path: ${JSON.stringify(guards.ratchet_file)}`);
+    } else if (path.isAbsolute(rf) || path.win32.isAbsolute(rf) || /^[a-zA-Z]:/.test(rf) || rf.startsWith('-') || norm === '..' || norm.startsWith('../')) {
+      errors.push(`guards.ratchet_file must be a safe repo-relative path: ${JSON.stringify(rf)}`);
     }
   }
   if (Object.hasOwn(guards, 'leak_patterns_ref')) {
     if (typeof guards.leak_patterns_ref !== 'string' || guards.leak_patterns_ref.trim() === '') {
       errors.push('guards.leak_patterns_ref must be a non-empty string');
-    } else {
-      const base = path.posix.basename(guards.leak_patterns_ref.split(path.sep).join('/'));
-      if (base !== 'secret_patterns.json') {
-        errors.push(`guards.leak_patterns_ref must target exact basename "secret_patterns.json" (got ${JSON.stringify(base)})`);
-      }
+    } else if (guards.leak_patterns_ref !== DEFAULT_LEAK_PATTERNS_REF) {
+      errors.push(`guards.leak_patterns_ref must equal ${JSON.stringify(DEFAULT_LEAK_PATTERNS_REF)} (got ${JSON.stringify(guards.leak_patterns_ref)})`);
     }
   }
 
@@ -288,14 +287,19 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 export function loadSpinaConfig(repoRoot, options = {}) {
   const tomlPath = path.join(repoRoot, 'spina.toml');
   let rawText;
+  let fd = null;
   try {
     assertNoSymlinkEscape(repoRoot, tomlPath);
-    rawText = fs.readFileSync(tomlPath, 'utf8');
+    fd = fs.openSync(tomlPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    if (!fs.fstatSync(fd).isFile()) throw new Error('spina.toml must be a regular file');
+    rawText = fs.readFileSync(fd, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       return { ok: false, errors: [`Missing spina.toml at ${tomlPath}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
     }
     return { ok: false, errors: [`Failed to read spina.toml: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+  } finally {
+    if (fd !== null) try { fs.closeSync(fd); } catch {}
   }
   let parsed;
   try {

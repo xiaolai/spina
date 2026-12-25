@@ -14,7 +14,7 @@ import { BUDGET_CODES, LIMITS } from './constants.mjs';
 import { validateSchemaDoc } from './gen-defaults.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { extractGoImports } from './lexer.mjs';
-import { isPlainObject, readJsonSafe } from './utils.mjs';
+import { findDuplicateJsonKey, isPlainObject, readJsonSafe } from './utils.mjs';
 
 export const checkOwnerValid = (ownerCount, hasDefault) => ownerCount === 1 && hasDefault === 1;
 
@@ -43,16 +43,17 @@ function countLoc(absPath) {
 
 function storeBaseName(filePath) {
   const base = path.basename(filePath);
-  const m = base.match(/^([A-Za-z0-9_]*Store)(?:Helper|Manager|Ext|[+._-][A-Za-z0-9_+.-]*)?\.(swift|kt|ets|cs|ts|rs)$/);
+  const m = base.match(/^([A-Za-z0-9_]*Store)(?:Helper|Manager|Ext|[+._-][^/\\]+)?\.(swift|kt|ets|cs|ts|rs)$/);
   if (!m) return null;
   if (/\.(test|spec)\.(ts|kt|swift)$/.test(base) || /(?:Tests\.swift|Test\.kt|_test\.rs)$/.test(base)) return null;
   return m[1];
 }
 
 function storePlatformBucket(rel) {
-  const top = path.posix.dirname(rel).split('/')[0];
-  if (top === 'macos' || top === 'ios' || top === 'apple' || top === 'Sources' || top === 'Extensions') return 'apple';
-  return top === '.' ? 'root' : top;
+  const parts = path.posix.dirname(rel).toLowerCase().split('/');
+  const appleSet = new Set(['macos', 'ios', 'apple', 'shared', 'sources', 'extensions']);
+  if (parts.some((p, idx) => idx <= 1 && appleSet.has(p))) return 'apple';
+  return parts[0] === '.' ? 'root' : parts[0];
 }
 
 function validateRatchetObject(obj, label) {
@@ -79,44 +80,71 @@ function isTrackedInGit(repoRoot, relPosix) {
   }
 }
 
-function readGitRatchetBaseline(repoRoot, ratchetFile) {
+function hasGitDir(repoRoot) {
+  let cur = path.resolve(repoRoot);
+  while (true) {
+    if (fs.existsSync(path.join(cur, '.git'))) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function readGitRatchetBaseline(repoRoot, ratchetFile, mode) {
   const relPosix = ratchetFile.split(path.sep).join('/');
   const explicitRef = process.env.SPINA_RATCHET_BASE_REF?.trim() || '';
   if (explicitRef.startsWith('-')) {
     return { inGit: false, explicitRef, text: null, ref: null, error: `INV_ONE_OWNER_RATCHET: SPINA_RATCHET_BASE_REF must not start with "-": ${explicitRef}` };
   }
+  const hasDotGit = hasGitDir(repoRoot);
   let inGit = false;
   try {
     execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], { stdio: 'ignore' });
     inGit = true;
-  } catch {
-    return { inGit: false, explicitRef, text: null, ref: null, error: explicitRef ? `INV_ONE_OWNER_RATCHET: SPINA_RATCHET_BASE_REF="${explicitRef}" requires a git repository` : null };
+  } catch (err) {
+    if (explicitRef) return { inGit: false, explicitRef, text: null, ref: null, error: `INV_ONE_OWNER_RATCHET: SPINA_RATCHET_BASE_REF="${explicitRef}" requires a git repository` };
+    if (hasDotGit || mode === 'release' || err?.code === 'ENOENT') {
+      return { inGit: hasDotGit, explicitRef, text: null, ref: null, error: `INV_ONE_OWNER_RATCHET: git unavailable or failed while verifying ratchet baseline` };
+    }
+    return { inGit: false, explicitRef, text: null, ref: null, error: null };
   }
-  const candidates = [];
-  if (explicitRef) {
-    candidates.push(explicitRef);
-  } else {
+  let targetRef = explicitRef;
+  if (!targetRef) {
     for (const base of ['origin/main', 'origin/master', 'main', 'master']) {
       try {
         const mb = execFileSync('git', ['-C', repoRoot, 'merge-base', 'HEAD', base], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
         const head = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-        if (mb && mb !== head && !candidates.includes(mb)) candidates.push(mb);
+        if (mb && mb !== head) { targetRef = mb; break; }
       } catch {}
     }
-    try {
-      const dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', relPosix], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      candidates.push(dirty.length > 0 ? 'HEAD' : 'HEAD~1');
-    } catch {
-      candidates.push('HEAD~1');
+    if (!targetRef) {
+      try {
+        const dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', relPosix], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        targetRef = dirty.length > 0 ? 'HEAD' : 'HEAD~1';
+      } catch {
+        targetRef = 'HEAD~1';
+      }
     }
   }
-  for (const ref of candidates) {
-    try {
-      const text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${relPosix}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      return { inGit, explicitRef, text, ref, error: null };
-    } catch {}
+  try {
+    const text = execFileSync('git', ['-C', repoRoot, 'show', `${targetRef}:./${relPosix}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return { inGit, explicitRef, text, ref: targetRef, error: null };
+  } catch {
+    return { inGit, explicitRef, text: null, ref: targetRef, error: null };
   }
-  return { inGit, explicitRef, text: null, ref: null, error: null };
+}
+
+function parseGitBaseline(gitBase, ratchetFile) {
+  try {
+    const dup = findDuplicateJsonKey(gitBase.text);
+    if (dup !== null) return { error: `INV_ONE_OWNER_RATCHET: duplicate JSON key "${dup}" in ${gitBase.ref}:${ratchetFile}` };
+    const parsed = JSON.parse(gitBase.text);
+    const pErr = validateRatchetObject(parsed, `${gitBase.ref}:${ratchetFile}`);
+    if (pErr) return { error: `INV_ONE_OWNER_RATCHET: ${pErr}` };
+    return { value: parsed };
+  } catch (err) {
+    return { error: `INV_ONE_OWNER_RATCHET: invalid baseline JSON in ${gitBase.ref}:${ratchetFile}: ${err.message}` };
+  }
 }
 
 function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
@@ -127,7 +155,7 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
   } catch (err) {
     return { data: null, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${err.message}`], warnings: [] };
   }
-  const loaded = readJsonSafe(abs, ratchetFile);
+  const loaded = readJsonSafe(abs, ratchetFile, { rejectDuplicateKeys: true });
   if (!loaded.ok) return { data: null, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${loaded.error}`], warnings: [] };
   const data = loaded.value;
   const shapeErr = validateRatchetObject(data, ratchetFile);
@@ -135,7 +163,7 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
 
   const prevRel = `${ratchetFile}.prev`;
   const prevPath = path.join(repoRoot, prevRel);
-  const gitBase = readGitRatchetBaseline(repoRoot, ratchetFile);
+  const gitBase = readGitRatchetBaseline(repoRoot, ratchetFile, mode);
   if (gitBase.error) return { data, prev: null, errors: [gitBase.error], warnings: [] };
 
   if (gitBase.inGit && fs.existsSync(prevPath) && isTrackedInGit(repoRoot, prevRel.split(path.sep).join('/'))) {
@@ -146,24 +174,24 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
   const warnings = [];
   if (gitBase.explicitRef) {
     if (gitBase.text === null) return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ratchet baseline ${gitBase.explicitRef}:${ratchetFile} not found`], warnings: [] };
-    try { prev = JSON.parse(gitBase.text); } catch (err) { return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: invalid baseline JSON in ${gitBase.ref}:${ratchetFile}: ${err.message}`], warnings: [] }; }
-    const pErr = validateRatchetObject(prev, `${gitBase.ref}:${ratchetFile}`);
-    if (pErr) return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${pErr}`], warnings: [] };
+    const pb = parseGitBaseline(gitBase, ratchetFile);
+    if (pb.error) return { data, prev: null, errors: [pb.error], warnings: [] };
+    prev = pb.value;
   } else if (fs.existsSync(prevPath) && !gitBase.inGit) {
     let safePrev;
     try { safePrev = assertNoSymlinkEscape(repoRoot, prevPath); } catch (err) { return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${err.message}`], warnings: [] }; }
-    const pLoaded = readJsonSafe(safePrev, prevRel);
+    const pLoaded = readJsonSafe(safePrev, prevRel, { rejectDuplicateKeys: true });
     if (!pLoaded.ok) return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${pLoaded.error}`], warnings: [] };
     const pErr = validateRatchetObject(pLoaded.value, prevRel);
     if (pErr) return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${pErr}`], warnings: [] };
     prev = pLoaded.value;
   } else if (gitBase.text !== null) {
-    try { prev = JSON.parse(gitBase.text); } catch (err) { return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: invalid baseline JSON in ${gitBase.ref}:${ratchetFile}: ${err.message}`], warnings: [] }; }
-    const pErr = validateRatchetObject(prev, `${gitBase.ref}:${ratchetFile}`);
-    if (pErr) return { data, prev: null, errors: [`INV_ONE_OWNER_RATCHET: ${pErr}`], warnings: [] };
+    const pb = parseGitBaseline(gitBase, ratchetFile);
+    if (pb.error) return { data, prev: null, errors: [pb.error], warnings: [] };
+    prev = pb.value;
   } else {
-    const msg = `INV_ONE_OWNER_RATCHET: no git baseline found for ${ratchetFile} (set SPINA_RATCHET_BASE_REF)`;
-    if (mode === 'release') return { data, prev: null, errors: [msg], warnings: [] };
+    const msg = `INV_ONE_OWNER_RATCHET: no git baseline found at ${gitBase.ref ?? 'base'}:${ratchetFile} (set SPINA_RATCHET_BASE_REF)`;
+    if (mode === 'release' || gitBase.inGit) return { data, prev: null, errors: [msg], warnings: [] };
     warnings.push(msg);
   }
   return { data, prev, errors: [], warnings };
@@ -186,12 +214,31 @@ function verifyRatchetMonotonic(prev, curr, errors) {
 
 const isPkgOrSub = (relDir, name) => relDir === name || relDir.startsWith(`${name}/`);
 
-function parseGoModules(repoRoot) {
+const GO_STDLIB_ROOTS = new Set([
+  'archive', 'bufio', 'bytes', 'cmp', 'compress', 'container', 'context', 'crypto',
+  'database', 'debug', 'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go',
+  'hash', 'html', 'image', 'index', 'io', 'iter', 'log', 'maps', 'math', 'mime', 'net',
+  'os', 'path', 'plugin', 'reflect', 'regexp', 'runtime', 'slices', 'sort', 'strconv',
+  'strings', 'sync', 'syscall', 'testing', 'text', 'time', 'unicode', 'unique', 'unsafe', 'weak',
+]);
+
+function parseGoModules(repoRoot, errors) {
   const mods = [];
   for (const candidate of [path.join(repoRoot, 'go.mod'), path.join(repoRoot, 'daemon', 'go.mod')]) {
     if (!fs.existsSync(candidate)) continue;
-    const m = fs.readFileSync(candidate, 'utf8').match(/^module\s+(\S+)/m);
-    if (m) mods.push({ modRoot: m[1].replace(/\/$/, ''), mod: m[1].replace(/\/$/, '') + '/', baseDir: path.dirname(candidate) });
+    const raw = fs.readFileSync(candidate, 'utf8');
+    const m = raw.match(/^\s*module\s+("(?:\\.|[^"\\])*"|\S+)/m);
+    if (!m) {
+      errors.push(`Go ArchDAG: unparseable go.mod missing valid module directive (${path.relative(repoRoot, candidate)})`);
+      continue;
+    }
+    let modName = m[1];
+    if (modName.startsWith('"')) {
+      try { modName = JSON.parse(modName); } catch { errors.push(`Go ArchDAG: invalid quoted module path in ${path.relative(repoRoot, candidate)}`); continue; }
+    }
+    const clean = modName.replace(/\/$/, '');
+    const replaced = new Set([...raw.matchAll(/^\s*replace\s+(\S+)\s+/gm)].map((rm) => rm[1].replace(/^"|"$/g, '')));
+    mods.push({ modRoot: clean, mod: clean + '/', baseDir: path.dirname(candidate), replaced });
   }
   return mods;
 }
@@ -224,15 +271,16 @@ function findImportCycle(graph) {
 }
 
 function checkGoArchDag(repoRoot, errors) {
-  const modules = parseGoModules(repoRoot);
+  const modules = parseGoModules(repoRoot, errors);
+  const normLayer = (d) => (d === 'daemon' ? '' : d.startsWith('daemon/') ? d.slice(7) : d);
   let checked = 0;
   for (const modInfo of modules) {
     const graph = {};
     for (const abs of inventoryRepo(modInfo.baseDir).files) {
       if (!abs.endsWith('.go') || abs.endsWith('_test.go')) continue;
       const rel = path.relative(modInfo.baseDir, abs).split(path.sep).join('/');
-      const relDir = path.dirname(rel) === '.' ? '' : path.dirname(rel);
-      const pkg = relDir ? `${modInfo.mod}${relDir}` : modInfo.modRoot;
+      const relDir = normLayer(path.dirname(rel) === '.' ? '' : path.dirname(rel));
+      const pkg = path.dirname(rel) === '.' ? modInfo.modRoot : `${modInfo.mod}${path.dirname(rel)}`;
       const allImports = extractGoImports(fs.readFileSync(abs, 'utf8'));
       const localImports = allImports.filter((imp) => imp === modInfo.modRoot || imp.startsWith(modInfo.mod));
       graph[pkg] = [...new Set([...(graph[pkg] ?? []), ...localImports])];
@@ -240,20 +288,24 @@ function checkGoArchDag(repoRoot, errors) {
 
       if (isPkgOrSub(relDir, 'pkg/brand')) {
         for (const imp of allImports) {
-          if (imp.includes('.') || localImports.includes(imp)) {
+          const root = imp.split('/')[0];
+          const isLocal = localImports.includes(imp);
+          const isReplaced = [...modInfo.replaced].some((r) => imp === r || imp.startsWith(`${r}/`));
+          if (!GO_STDLIB_ROOTS.has(root) || isLocal || isReplaced) {
             errors.push(`Go ArchDAG Layer 0 violation: ${rel} must be stdlib-only (imported ${imp})`);
           }
         }
       }
       for (const imp of localImports) {
+        const impRel = normLayer(imp.slice(modInfo.mod.length));
         if ((isPkgOrSub(relDir, 'internal/service') || isPkgOrSub(relDir, 'internal/gateway'))
-          && (imp.startsWith(`${modInfo.mod}internal/server`) || imp.startsWith(`${modInfo.mod}internal/extensions`))) {
+          && (isPkgOrSub(impRel, 'internal/server') || isPkgOrSub(impRel, 'internal/extensions'))) {
           errors.push(`Go ArchDAG layer violation: ${rel} must not import ${imp}`);
         }
-        if (isPkgOrSub(relDir, 'internal/service') && imp.startsWith(`${modInfo.mod}internal/gateway`)) {
+        if (isPkgOrSub(relDir, 'internal/service') && isPkgOrSub(impRel, 'internal/gateway')) {
           errors.push(`Go ArchDAG Layer 2 violation: ${rel} must not import transport ${imp}`);
         }
-        if (isPkgOrSub(relDir, 'internal/service') && imp.startsWith(`${modInfo.mod}internal/service/`) && imp !== pkg) {
+        if (isPkgOrSub(relDir, 'internal/service') && impRel.startsWith('internal/service/') && imp !== pkg) {
           errors.push(`Go ArchDAG sibling isolation violation: ${rel} must not import sibling ${imp}`);
         }
       }

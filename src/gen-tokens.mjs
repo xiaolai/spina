@@ -59,7 +59,12 @@ export function resolveTokenRef(root, rawValue, seen = new Set(), inheritedType 
       throw new Error(`Unresolved token reference: ${rawValue}`);
     }
     cur = cur[p];
-    if (isPlainObject(cur) && typeof cur.$type === 'string') type = cur.$type;
+    if (isPlainObject(cur) && typeof cur.$type === 'string') {
+      if (type !== null && cur.$type !== type) {
+        throw new Error(`Incompatible token alias $type ${JSON.stringify(cur.$type)} (expected ${JSON.stringify(type)}) in ${rawValue}`);
+      }
+      type = cur.$type;
+    }
   }
   if (isPlainObject(cur) && Object.hasOwn(cur, '$value')) {
     return resolveTokenRef(root, cur.$value, seen, type);

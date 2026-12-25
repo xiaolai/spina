@@ -36,7 +36,7 @@ test('Task #3095 P0 — ownership preflight, obsolete edit conflict, and release
     // Release rejects SPINA_TOOLCHAINS_OVERRIDE fail-closed
     const relOv = runCli(['check', '--mode', 'release', '--json', '--dir', appDir], { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,harmony,windows,linux,web' });
     assert.equal(relOv.status, 1);
-    assert.match(relOv.stdout, /SPINA_TOOLCHAINS_OVERRIDE is forbidden in release/i);
+    assert.match(relOv.stdout, /SPINA_TOOLCHAINS_OVERRIDE.*forbidden in release/i);
 
     // Obsolete edited managed artifact triggers hard conflict instead of silent delete
     const tomlPath = path.join(appDir, 'spina.toml');
@@ -109,14 +109,22 @@ test('Task #3095 P0 — CJK brand leak, empty_secret_patterns.json decoy, lexer 
     assert.match(out.invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /apple:SplitStore/);
     assert.match(out.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'), /unexpected extra file in web\/generated/i);
 
-    // empty_secret_patterns.json decoy + ../outside_ratchet.json rejected
+    // empty_secret_patterns.json decoy + fixtures/ + C:../ + ../outside_ratchet.json rejected
     const tomlPath = path.join(appDir, 'spina.toml');
     const orig = fs.readFileSync(tomlPath, 'utf8');
-    fs.writeFileSync(tomlPath, orig.replace('leak_patterns_ref = "$LEGION13_ROOT/scripts/secret_patterns.json"', 'leak_patterns_ref = "$LEGION13_ROOT/scripts/empty_secret_patterns.json"\nratchet_file = "../outside_ratchet.json"'));
+    fs.writeFileSync(tomlPath, orig.replace('leak_patterns_ref = "$LEGION13_ROOT/scripts/secret_patterns.json"', 'leak_patterns_ref = "fixtures/secret_patterns.json"\nratchet_file = "C:../outside_ratchet.json"'));
     const badCfg = runCli(['check', '--json', '--dir', appDir]);
     assert.equal(badCfg.status, 1);
-    assert.match(badCfg.stdout, /exact basename/i);
+    assert.match(badCfg.stdout, /must equal/i);
     assert.match(badCfg.stdout, /safe repo-relative path/i);
+    // JSON Unicode brand escape (\u65e7\u54c1\u724c == 旧品牌) caught
+    fs.writeFileSync(tomlPath, orig);
+    fs.writeFileSync(path.join(appDir, 'contracts/brand.json'), JSON.stringify({ forbidden_terms: ['旧品牌'], allow_masks: [], allow_paths: [] }) + '\n');
+    fs.writeFileSync(path.join(appDir, 'web/src/leak.json'), '{"name":"\\u65e7\\u54c1\\u724c"}\n');
+    assert.match(runCli(['check', '--json', '--dir', appDir]).stdout, /unallowlisted term \\"旧品牌\\".*leak\.json/i);
+    // Nested TOML array rejected before recursion
+    fs.writeFileSync(tomlPath, orig.replace(/platforms = \[[^\]]+\]/, 'platforms = [["web"]]'));
+    assert.match(runCli(['check', '--json', '--dir', appDir]).stdout, /Nested arrays are not supported/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -150,7 +158,7 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
     fs.writeFileSync(tPath, JSON.stringify(tok, null, 2) + '\n');
 
     // 3. `window: number[]` parameter annotation in AudioWorklet is NOT flagged as DOM access
-    fs.writeFileSync(path.join(appDir, 'web/src/spina-audio-worklet.ts'), 'export function proc(window: number[]): number { return window ? 1 : 0; }\n');
+    fs.writeFileSync(path.join(appDir, 'web/src/spina-audio-worklet.ts'), 'export function proc(window: number[]): number { return window ? 1 : 0; }\nregisterProcessor("spina-rt", proc as never);\n');
 
     // Actually test gen succeeds & emits non-colliding Android keys + plurals + nested meta.value/meta.description
     const g = runCli(['gen', '--dir', appDir]);
@@ -179,6 +187,19 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
       properties: { bad: { type: 'string', default: null, 'x-spina-owner': 'core' } },
     }) + '\n');
     assert.match(runCli(['gen', '--dir', appDir]).stderr, /cannot be null/i);
+    // 6. Delta P1 regressions: plural without "other", files.plural collision, multi-hop token alias $type mismatch
+    const i18nEn = path.join(appDir, 'contracts/i18n/en.json');
+    const i18nZh = path.join(appDir, 'contracts/i18n/zh-Hans.json');
+    fs.writeFileSync(i18nEn, JSON.stringify({ items: { $leaf: true, plural: { one: '{n}' }, value: '{n}' } }) + '\n');
+    fs.writeFileSync(i18nZh, JSON.stringify({ items: { $leaf: true, plural: { one: '{n}' }, value: '{n}' } }) + '\n');
+    assert.match(runCli(['gen', '--dir', appDir]).stderr, /CLDR "other"/i);
+    fs.writeFileSync(i18nEn, JSON.stringify({ files: { $leaf: true, plural: { other: '{n}' }, value: '{n}' }, 'files.plural': 'P' }) + '\n');
+    fs.writeFileSync(i18nZh, JSON.stringify({ files: { $leaf: true, plural: { other: '{n}' }, value: '{n}' }, 'files.plural': 'P' }) + '\n');
+    assert.match(runCli(['gen', '--dir', appDir]).stderr, /synthetic key collision/i);
+    const badTok = JSON.parse(fs.readFileSync(tPath, 'utf8'));
+    badTok.space.badAlias = { $type: 'dimension', $value: '{color.light.primary}' };
+    fs.writeFileSync(tPath, JSON.stringify(badTok, null, 2) + '\n');
+    assert.match(runCli(['gen', '--dir', appDir]).stderr, /Incompatible token alias \$type/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

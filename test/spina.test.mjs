@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
+import { hashContractsDir } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,19 +73,19 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     assert.ok(devParsed.cell_matrix.counts.unprovisioned > 0);
     assert.equal(devParsed.invariants.INV_NO_SILENT_SKIP.verdict, 'UNPROVISIONED');
 
-    // Once compiled ABI manifest matches, release check passes via explicit toolchains map.
+    // Once compiled ABI manifest matches current contract_sha256, dev check with explicit toolchains passes cleanly
+    // while release mode strictly rejects injected toolchains and stale manifests.
     fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
-    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({
-      abi_version: CABI_BYTES_ABI_VERSION,
-      platforms: Object.fromEntries(['macos', 'ios', 'android', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])),
-    }) + '\n');
-    const relRes = runCheck(appDir, {
-      mode: 'release',
-      toolchains: { macos: true, ios: true, android: true, web: true },
-    });
-    assert.equal(relRes.ok, true, JSON.stringify(relRes.errors));
-    assert.equal(relRes.cell_matrix.counts.fail, 0);
-    assert.equal(relRes.cell_matrix.counts.unprovisioned, 0);
+    const abiManifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: hashContractsDir(appDir).contractSha256, platforms: Object.fromEntries(['macos', 'ios', 'android', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])) };
+    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify(abiManifest) + '\n');
+    const tcAll = { macos: true, ios: true, android: true, web: true };
+    const fullDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
+    assert.equal(fullDev.ok, true, JSON.stringify(fullDev.errors));
+    assert.equal(fullDev.cell_matrix.counts.fail, 0);
+    assert.equal(fullDev.cell_matrix.counts.unprovisioned, 0);
+    assert.equal(runCheck(appDir, { mode: 'release', toolchains: tcAll }).ok, false);
+    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({ ...abiManifest, contract_sha256: 'stale' }) + '\n');
+    assert.ok(runCheck(appDir, { mode: 'dev', toolchains: tcAll }).cell_matrix.counts.unprovisioned > 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -112,13 +113,12 @@ test('spina init --archetype inproc --audio-rt --all + add-platform generate Har
     fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
     fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({
       abi_version: CABI_BYTES_ABI_VERSION,
+      contract_sha256: hashContractsDir(appDir).contractSha256,
       platforms: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])),
     }) + '\n');
-    const chk = runCheck(appDir, {
-      mode: 'release',
-      toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true },
-    });
+    const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
     assert.equal(chk.ok, true, JSON.stringify(chk.errors));
+    assert.equal(chk.cell_matrix.counts.unprovisioned, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -138,11 +138,9 @@ test('spina init --archetype daemon --timeline-diff vector-diff --all + add-plat
     assert.ok(fs.existsSync(path.join(appDir, 'harmony/generated/SpinaTokens.generated.ets')));
     assert.ok(fs.existsSync(path.join(appDir, 'linux/generated/spina-tokens.generated.css')));
 
-    const chk = runCheck(appDir, {
-      mode: 'release',
-      toolchains: { macos: true, harmony: true, linux: true, web: true },
-    });
+    const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, harmony: true, linux: true, web: true } });
     assert.equal(chk.ok, true, JSON.stringify(chk.errors));
+    assert.equal(chk.cell_matrix.counts.unprovisioned, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

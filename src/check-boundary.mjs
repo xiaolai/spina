@@ -9,13 +9,22 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_LEAK_PATTERNS_REF } from './constants.mjs';
 import { assertNoSymlinkEscape, inventoryRepo, sha256File } from './hash.mjs';
-import { stripComments } from './lexer.mjs';
+import { langForPath, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:[^;]*\b(?:any|unknown)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const STR_LIT_RE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`/g;
+
+function collectJsonStrings(val, out = []) {
+  if (typeof val === 'string') out.push(val);
+  else if (Array.isArray(val)) for (const x of val) collectJsonStrings(x, out);
+  else if (val && typeof val === 'object') for (const x of Object.values(val)) collectJsonStrings(x, out);
+  return out;
+}
 
 function safeReadText(abs, errors, label) {
   try {
@@ -99,8 +108,9 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
     if (!rel.startsWith('harmony/') || !rel.endsWith('.ets')) continue;
     const raw = safeReadText(abs, errors, rel);
     if (raw === null) continue;
-    const stripped = stripComments(raw);
-    if (HARMONY_ANY_RE.test(stripped)) {
+    const stripped = stripComments(raw, { lang: langForPath(rel) });
+    const typeNorm = stripped.replace(STR_LIT_RE, '""').replace(/([|&]|:\s*|\bas\s+)\s*\r?\n\s*/g, '$1 ');
+    if (HARMONY_ANY_RE.test(typeNorm)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown type`);
     }
     if (HARMONY_HEX_RE.test(stripped)) {
@@ -143,13 +153,21 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
     if (allowPaths.some((p) => rel === p || (p.endsWith('/') && rel.startsWith(p)))) continue;
     let masked = safeReadText(abs, errors, rel);
     if (masked === null) continue;
-    for (const rx of masks) masked = masked.replace(rx, ' ');
+    let extraTexts = [];
+    if (rel.endsWith('.json')) {
+      try { extraTexts = collectJsonStrings(JSON.parse(masked)); } catch {}
+    }
+    const candidates = [masked, ...extraTexts].map((txt) => {
+      let m = txt;
+      for (const rx of masks) m = m.replace(rx, ' ');
+      return m;
+    });
     for (const term of forbidden) {
       const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const rx = CJK_RE.test(term)
         ? new RegExp(esc, 'iu')
         : new RegExp(`(?<![A-Za-z0-9_])${esc}(?![A-Za-z0-9_])`, 'i');
-      if (rx.test(masked)) {
+      if (candidates.some((c) => rx.test(c))) {
         errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): unallowlisted term "${term}" leaked in ${rel}`);
       }
     }
@@ -158,9 +176,8 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
 
 function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warnings, unprovisionedChecks, mode = 'dev') {
   const ref = config.guards.leak_patterns_ref;
-  const base = typeof ref === 'string' ? path.posix.basename(ref.split(path.sep).join('/')) : '';
-  if (base !== 'secret_patterns.json') {
-    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: guards.leak_patterns_ref must reference exact basename "secret_patterns.json" (got ${JSON.stringify(base)})`);
+  if (ref !== DEFAULT_LEAK_PATTERNS_REF) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: guards.leak_patterns_ref must equal ${JSON.stringify(DEFAULT_LEAK_PATTERNS_REF)} (got ${JSON.stringify(ref)})`);
     return;
   }
   for (const abs of allFiles) {
@@ -169,8 +186,13 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: forked local secret_patterns.json forbidden (${rel}); reference external $LEGION13_ROOT/scripts/secret_patterns.json`);
     }
   }
-  const legionRoot = process.env.LEGION13_ROOT || path.join(process.env.HOME || '', 'Legion-13');
-  const resolved = ref.replace('$LEGION13_ROOT', legionRoot);
+  const legionRoot = path.resolve(process.env.LEGION13_ROOT || path.join(process.env.HOME || '', 'Legion-13'));
+  const resolved = path.resolve(legionRoot, 'scripts', 'secret_patterns.json');
+  const rootReal = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : path.resolve(repoRoot);
+  if (resolved === rootReal || resolved.startsWith(rootReal + path.sep)) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): leak_patterns_ref must live outside repository root: ${resolved}`);
+    return;
+  }
   if (!fs.existsSync(resolved)) {
     if (mode === 'release') {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): external leak_patterns_ref missing in release mode: ${resolved}`);
@@ -197,14 +219,22 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       continue;
     }
     const flagSet = new Set();
+    let badFlag = null;
     if (typeof p === 'object' && typeof p?.flags === 'string') {
-      for (const ch of p.flags) if ('imu'.includes(ch)) flagSet.add(ch);
+      for (const ch of p.flags) {
+        if ('imsu'.includes(ch)) flagSet.add(ch);
+        else { badFlag = ch; break; }
+      }
     }
-    while (pat.startsWith('(?')) {
-      const m = pat.match(/^\(\?([im]+)\)/);
+    while (!badFlag && pat.startsWith('(?')) {
+      const m = pat.match(/^\(\?([imsu]+)\)/);
       if (!m) break;
       for (const ch of m[1]) flagSet.add(ch);
       pat = pat.slice(m[0].length);
+    }
+    if (badFlag) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): unsupported flag "${badFlag}" in pattern "${name}"`);
+      continue;
     }
     try {
       compiled.push({ name, rx: new RegExp(pat, [...flagSet].join('')) });
@@ -218,7 +248,10 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   }
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (/\.(?:png|jpg|zip|aar|har|wasm)$/.test(rel)) continue;
+    if (/\.(?:png|jpg|zip|aar|wasm)$/.test(rel)) continue;
+    if (rel.endsWith('.har')) {
+      try { if (fs.readFileSync(abs).includes(0)) continue; } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+    }
     const text = safeReadText(abs, errors, rel);
     if (text === null) continue;
     for (const entry of compiled) {

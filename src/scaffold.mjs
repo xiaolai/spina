@@ -31,44 +31,14 @@ function writeIfMissing(repoRoot, absPath, content, created = null) {
 function defaultTokensDoc() {
   return {
     $schema: 'https://tr.designtokens.org/format/2025.10',
-    space: {
-      xs: { $value: '4px', $type: 'dimension' },
-      sm: { $value: '8px', $type: 'dimension' },
-      md: { $value: '16px', $type: 'dimension' },
-      lg: { $value: '24px', $type: 'dimension' },
-    },
-    radius: {
-      sm: { $value: '6px', $type: 'dimension' },
-      md: { $value: '12px', $type: 'dimension' },
-    },
-    shadow: {
-      sm: { $value: '2px', $type: 'dimension' },
-    },
-    fontSize: {
-      body: { $value: '14px', $type: 'dimension' },
-      title: { $value: '20px', $type: 'dimension' },
-    },
-    motion: {
-      fast: { $value: '150ms', $type: 'duration' },
-      base: { $value: '240ms', $type: 'duration' },
-    },
+    space: { xs: { $value: '4px', $type: 'dimension' }, sm: { $value: '8px', $type: 'dimension' }, md: { $value: '16px', $type: 'dimension' }, lg: { $value: '24px', $type: 'dimension' } },
+    radius: { sm: { $value: '6px', $type: 'dimension' }, md: { $value: '12px', $type: 'dimension' } },
+    shadow: { sm: { $value: '2px', $type: 'dimension' } },
+    fontSize: { body: { $value: '14px', $type: 'dimension' }, title: { $value: '20px', $type: 'dimension' } },
+    motion: { fast: { $value: '150ms', $type: 'duration' }, base: { $value: '240ms', $type: 'duration' } },
     color: {
-      light: {
-        background: { $value: '#FFFFFF', $type: 'color' },
-        onBackground: { $value: '#141414', $type: 'color' },
-        primary: { $value: '#0B57D0', $type: 'color' },
-        onPrimary: { $value: '#FFFFFF', $type: 'color' },
-        surface: { $value: '#F5F7FA', $type: 'color' },
-        onSurface: { $value: '#1E242B', $type: 'color' },
-      },
-      dark: {
-        background: { $value: '#101317', $type: 'color' },
-        onBackground: { $value: '#F0F3F7', $type: 'color' },
-        primary: { $value: '#7CACF8', $type: 'color' },
-        onPrimary: { $value: '#062E6F', $type: 'color' },
-        surface: { $value: '#1B2027', $type: 'color' },
-        onSurface: { $value: '#E2E7EE', $type: 'color' },
-      },
+      light: { background: { $value: '#FFFFFF', $type: 'color' }, onBackground: { $value: '#141414', $type: 'color' }, primary: { $value: '#0B57D0', $type: 'color' }, onPrimary: { $value: '#FFFFFF', $type: 'color' }, surface: { $value: '#F5F7FA', $type: 'color' }, onSurface: { $value: '#1E242B', $type: 'color' } },
+      dark: { background: { $value: '#101317', $type: 'color' }, onBackground: { $value: '#F0F3F7', $type: 'color' }, primary: { $value: '#7CACF8', $type: 'color' }, onPrimary: { $value: '#062E6F', $type: 'color' }, surface: { $value: '#1B2027', $type: 'color' }, onSurface: { $value: '#E2E7EE', $type: 'color' } },
     },
   };
 }
@@ -124,7 +94,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
       writeIfMissing(
         targetDir,
         path.join(targetDir, 'harmony', 'native', 'ohaudio_bridge.cpp'),
-        '#include <ohaudio/native_audiostreambuilder.h>\n// C++ NDK OHAudio RT bypass calling Rust extern "C" SPSC buffer.\nOH_AudioStreamBuilder *spina_builder = nullptr;\n',
+        '#include <ohaudio/native_audiostreambuilder.h>\n// C++ NDK OHAudio RT bypass calling Rust extern "C" SPSC buffer.\nvoid spina_setup_ohaudio(OH_AudioStreamBuilder *b, OH_AudioRenderer_Callbacks cb, void *ctx) { OH_AudioStreamBuilder_SetRendererCallback(b, cb, ctx); }\n',
         created,
       );
     }
@@ -132,7 +102,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
       writeIfMissing(
         targetDir,
         path.join(targetDir, 'web', 'src', 'spina-audio-worklet.ts'),
-        '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\nexport const WORKLET_NAME = "spina-rt";\n',
+        '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\nclass SpinaAudioProcessor { process() { return true; } }\nregisterProcessor("spina-rt", SpinaAudioProcessor as unknown as never);\n',
         created,
       );
     }
@@ -165,77 +135,18 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
   }
 
   // Ensure declared wiring command exists in at least one shell file.
-  if (platforms.has('web')) {
-    writeIfMissing(
-      targetDir,
-      path.join(targetDir, 'web', 'src', 'app.ts'),
-      'export function bootApp(): string {\n  return "spina.ping";\n}\n',
-      created,
-    );
-  } else if (platforms.has('macos') || platforms.has('ios')) {
-    writeIfMissing(
-      targetDir,
-      path.join(targetDir, 'apple', 'Sources', 'AppBoot.swift'),
-      'public func bootApp() -> String { "spina.ping" }\n',
-      created,
-    );
-  } else if (platforms.has('android')) {
-    writeIfMissing(
-      targetDir,
-      path.join(targetDir, 'android', 'src', 'AppBoot.kt'),
-      'fun bootApp(): String = "spina.ping"\n',
-      created,
-    );
-  } else if (platforms.has('linux')) {
-    writeIfMissing(
-      targetDir,
-      path.join(targetDir, 'linux', 'src', 'app.rs'),
-      'pub fn boot_app() -> &\'static str { "spina.ping" }\n',
-      created,
-    );
-  } else if (platforms.has('windows')) {
-    writeIfMissing(
-      targetDir,
-      path.join(targetDir, 'windows', 'AppBoot.cs'),
-      'public static class AppBoot { public static string Boot() => "spina.ping"; }\n',
-      created,
-    );
-  } else if (platforms.has('harmony')) {
-    writeIfMissing(
-      targetDir,
-      path.join(targetDir, 'harmony', 'entry', 'src', 'main', 'ets', 'AppBoot.ets'),
-      'export function bootApp(): string { return "spina.ping"; }\n',
-      created,
-    );
-  }
-}
-
-function writeFileAtomic(repoRoot, absPath, content) {
-  const safe = assertNoSymlinkEscape(repoRoot, absPath);
-  const tmp = path.join(path.dirname(safe), `.spina-tmp-${process.pid}-${Date.now()}`);
-  fs.writeFileSync(tmp, content, 'utf8');
-  fs.renameSync(tmp, safe);
+  const boot = platforms.has('web') ? ['web/src/app.ts', 'export function bootApp(): string { return "spina.ping"; }\n']
+    : (platforms.has('macos') || platforms.has('ios')) ? ['apple/Sources/AppBoot.swift', 'public func bootApp() -> String { "spina.ping" }\n']
+    : platforms.has('android') ? ['android/src/AppBoot.kt', 'fun bootApp(): String = "spina.ping"\n']
+    : platforms.has('linux') ? ['linux/src/app.rs', 'pub fn boot_app() -> &\'static str { "spina.ping" }\n']
+    : platforms.has('windows') ? ['windows/AppBoot.cs', 'public static class AppBoot { public static string Boot() => "spina.ping"; }\n']
+    : platforms.has('harmony') ? ['harmony/entry/src/main/ets/AppBoot.ets', 'export function bootApp(): string { return "spina.ping"; }\n'] : null;
+  if (boot) writeIfMissing(targetDir, path.join(targetDir, boot[0]), boot[1], created);
 }
 
 export function initProject(targetDir, opts) {
   if (opts.all && opts.platforms && opts.platforms.length > 0) {
     return { ok: false, errors: ['--all and --platforms are mutually exclusive'] };
-  }
-  const existingToml = path.join(targetDir, 'spina.toml');
-  let reuseConfig = null;
-  if (existingToml && fs.existsSync(existingToml)) {
-    const existing = loadSpinaConfig(targetDir);
-    if (!existing.ok) return { ok: false, errors: existing.errors };
-    if (existing.config.app_name !== opts.name || (opts.archetype && existing.config.archetype !== opts.archetype)) {
-      return { ok: false, errors: [`Directory already initialized with different app_name/archetype (${existing.config.app_name}/${existing.config.archetype})`] };
-    }
-    if ((opts.audioRt !== undefined && existing.config.core.audio_rt !== opts.audioRt)
-      || (opts.bridge !== undefined && existing.config.core.bridge !== opts.bridge)
-      || (opts.transport !== undefined && existing.config.core.transport !== opts.transport)
-      || (opts.timelineDiff !== undefined && existing.config.core.timeline_diff !== opts.timelineDiff)) {
-      return { ok: false, errors: ['Re-init flags conflict with existing spina.toml'] };
-    }
-    reuseConfig = existing.config;
   }
   const name = opts.name;
   const archetype = opts.archetype ?? 'inproc';
@@ -267,23 +178,48 @@ export function initProject(targetDir, opts) {
   if (opts.timelineDiff !== undefined) raw.core.timeline_diff = opts.timelineDiff;
 
   const validated = validateAndExpandConfig(raw);
-  if (!validated.ok) {
-    return { ok: false, errors: validated.errors };
+  if (!validated.ok) return { ok: false, errors: validated.errors };
+
+  const existingToml = path.join(targetDir, 'spina.toml');
+  let reuseConfig = null;
+  if (fs.existsSync(existingToml)) {
+    const existing = loadSpinaConfig(targetDir);
+    if (!existing.ok) return { ok: false, errors: existing.errors };
+    const ec = existing.config;
+    const reqPlatforms = opts.all || (opts.platforms && opts.platforms.length > 0);
+    const samePlats = !reqPlatforms || ec.platforms.join(',') === validated.config.platforms.join(',');
+    if (ec.app_name !== opts.name || (opts.archetype && ec.archetype !== opts.archetype)
+      || !samePlats
+      || (opts.tokens !== undefined && ec.contracts.tokens !== opts.tokens)
+      || (opts.i18n !== undefined && ec.contracts.i18n !== opts.i18n)
+      || (opts.schema !== undefined && ec.contracts.schema !== opts.schema)
+      || (opts.audioRt !== undefined && ec.core.audio_rt !== opts.audioRt)
+      || (opts.bridge !== undefined && ec.core.bridge !== opts.bridge)
+      || (opts.transport !== undefined && ec.core.transport !== opts.transport)
+      || (opts.macosUnifiedTcc !== undefined && ec.core.macos_unified_tcc !== opts.macosUnifiedTcc)
+      || (opts.timelineDiff !== undefined && ec.core.timeline_diff !== opts.timelineDiff)) {
+      return { ok: false, errors: ['Re-init flags conflict with existing spina.toml'] };
+    }
+    reuseConfig = ec;
   }
   const config = reuseConfig ?? validated.config;
+  const created = [];
+  const rollback = () => {
+    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch {} }
+  };
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
-    writeIfMissing(targetDir, path.join(targetDir, 'spina.toml'), formatSpinaToml(config));
+    writeIfMissing(targetDir, path.join(targetDir, 'spina.toml'), formatSpinaToml(config), created);
     if (config.contracts.tokens === 'dtcg') {
-      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'tokens.json'), JSON.stringify(defaultTokensDoc(), null, 2) + '\n');
+      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'tokens.json'), JSON.stringify(defaultTokensDoc(), null, 2) + '\n', created);
     }
-    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'schema_v1.json'), JSON.stringify(defaultSchemaDoc(), null, 2) + '\n');
-    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'surfaces.json'), JSON.stringify({ commands: ['spina.ping'] }, null, 2) + '\n');
-    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'brand.json'), JSON.stringify({ forbidden_terms: [], allow_masks: [], allow_paths: [] }, null, 2) + '\n');
+    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'schema_v1.json'), JSON.stringify(defaultSchemaDoc(), null, 2) + '\n', created);
+    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'surfaces.json'), JSON.stringify({ commands: ['spina.ping'] }, null, 2) + '\n', created);
+    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'brand.json'), JSON.stringify({ forbidden_terms: [], allow_masks: [], allow_paths: [] }, null, 2) + '\n', created);
     if (config.contracts.i18n === 'json') {
-      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'en.json'), JSON.stringify(defaultI18nEn(config.app_name), null, 2) + '\n');
-      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'zh-Hans.json'), JSON.stringify(defaultI18nZh(config.app_name), null, 2) + '\n');
+      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'en.json'), JSON.stringify(defaultI18nEn(config.app_name), null, 2) + '\n', created);
+      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'zh-Hans.json'), JSON.stringify(defaultI18nZh(config.app_name), null, 2) + '\n', created);
     }
 
     if (config.archetype === 'inproc') {
@@ -291,27 +227,21 @@ export function initProject(targetDir, opts) {
         targetDir,
         path.join(targetDir, 'core', 'src', 'lib.rs'),
         '// Control-plane reducer crate (catch_unwind mandatory at extern "C" boundaries only).\npub fn handle_command(cmd: &str) -> &str { if cmd == "spina.ping" { "pong" } else { "unknown" } }\n',
+        created,
       );
     } else {
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`);
-      writeIfMissing(
-        targetDir,
-        path.join(targetDir, 'daemon', 'internal', 'service', 'ping', 'ping.go'),
-        'package ping\n\nconst Command = "spina.ping"\n',
-      );
-      writeIfMissing(
-        targetDir,
-        path.join(targetDir, 'daemon', 'internal', 'gateway', 'http.go'),
-        `package gateway\n\nimport "example.com/${config.app_name}/daemon/internal/service/ping"\n\nfunc PingCommand() string { return ping.Command }\n`,
-      );
+      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`, created);
+      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'service', 'ping', 'ping.go'), 'package ping\n\nconst Command = "spina.ping"\n', created);
+      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'gateway', 'http.go'), `package gateway\n\nimport "example.com/${config.app_name}/daemon/internal/service/ping"\n\nfunc PingCommand() string { return ping.Command }\n`, created);
     }
 
-    scaffoldPlatformExtras(targetDir, config);
+    scaffoldPlatformExtras(targetDir, config, created);
   } catch (err) {
+    rollback();
     return { ok: false, errors: [err.message] };
   }
   const gen = runGen(targetDir);
-  if (!gen.ok) return { ok: false, errors: gen.errors };
+  if (!gen.ok) { rollback(); return { ok: false, errors: gen.errors }; }
   return { ok: true, config, generated_count: gen.count, targetDir };
 }
 
@@ -346,20 +276,18 @@ export function addPlatforms(repoRoot, newPlatforms) {
   }
   const created = [];
   const rollback = () => {
-    try { writeFileAtomicExcl(tomlPath, prevToml); } catch {}
-    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch {} }
+    const rbErrors = [];
+    try { writeFileAtomicExcl(tomlPath, prevToml); } catch (err) { rbErrors.push(`rollback failed restoring spina.toml: ${err.message}`); }
+    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch (err) { rbErrors.push(`rollback failed removing ${f}: ${err.message}`); } }
+    return rbErrors;
   };
   try {
     writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
     scaffoldPlatformExtras(repoRoot, updated, created);
     const gen = runGen(repoRoot);
-    if (!gen.ok) {
-      rollback();
-      return { ok: false, errors: gen.errors };
-    }
+    if (!gen.ok) return { ok: false, errors: [...gen.errors, ...rollback()] };
     return { ok: true, platforms: merged, generated_count: gen.count };
   } catch (err) {
-    rollback();
-    return { ok: false, errors: [err.message] };
+    return { ok: false, errors: [err.message, ...rollback()] };
   }
 }

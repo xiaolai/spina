@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { inventoryRepo } from './hash.mjs';
-import { stripComments } from './lexer.mjs';
+import { langForPath, stripComments } from './lexer.mjs';
 import { readJsonSafe } from './utils.mjs';
 
 const REQUIRED_RT_LINTS = [
@@ -23,13 +23,13 @@ const REQUIRED_RT_LINTS = [
 ];
 
 const DOM_FORBIDDEN_RE = /\b(?:document|window|navigator|localStorage|sessionStorage)\s*(?:\.|\[)|\btypeof\s+(?:document|window|navigator)\b|\bnew\s+HTMLElement\b/;
-const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_seconds)?(?:_local)?\s*\(/;
-const RAW_LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[\:\:1\])(?::\d+)?/g;
-const SHELL_IMPURE_IMPORT_RE = /^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3)|use\s+(?:rusqlite|sqlx|reqwest))/im;
+const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(/;
+const RAW_LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[\:\:1\])(?::\d+)?/gi;
+const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3)|use\s+(?:rusqlite|sqlx|reqwest))|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|java\.sql)\.)/im;
 const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
 
 const isShellFile = (rel) => SHELL_PREFIXES.some((p) => rel.startsWith(p)) && !/\/generated\//i.test(rel);
-const isCodeFile = (rel) => /\.(?:rs|go|swift|kt|ets|cs|ts|tsx|js|mjs|cpp|cc|h|hpp)$/.test(rel);
+const isCodeFile = (rel) => /\.(?:rs|go|swift|kt|java|ets|cs|ts|tsx|js|mjs|cpp|cc|h|hpp)$/.test(rel);
 
 function safeRead(abs, errors, rel) {
   try {
@@ -55,13 +55,27 @@ function checkCoreRt(repoRoot, config, errors) {
   const libRaw = safeRead(libFile, errors, path.relative(repoRoot, libFile));
   if (libRaw === null) return;
   const libSrc = stripComments(libRaw, { lang: 'rust' });
-  if (!/#!\[no_std\]/.test(libSrc)) {
-    errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt/src/lib.rs must declare #![no_std]');
+  const rootAttrs = [];
+  let depth = 0;
+  for (let i = 0; i < libSrc.length; i++) {
+    if (libSrc[i] === '{') depth++;
+    else if (libSrc[i] === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && libSrc[i] === '#' && libSrc[i + 1] === '!') {
+      const m = libSrc.slice(i).match(/^#!\s*\[([^\]]+)\]/);
+      if (m) { rootAttrs.push(m[1].trim()); i += m[0].length - 1; }
+    }
   }
-  const denyBlocks = [...libSrc.matchAll(/#!\[deny\(([\s\S]*?)\)\]/g)].map((m) => m[1]).join('\n');
+  if (!rootAttrs.some((a) => /^no_std$/.test(a))) {
+    errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt/src/lib.rs must declare crate-root #![no_std]');
+  }
+  const denyTokens = new Set();
+  for (const a of rootAttrs) {
+    const dm = a.match(/^deny\s*\(([\s\S]*)\)$/);
+    if (dm) for (const t of dm[1].split(',')) if (t.trim()) denyTokens.add(t.trim().replace(/\s+/g, ''));
+  }
   for (const lint of REQUIRED_RT_LINTS) {
-    if (!denyBlocks.includes(lint)) {
-      errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt missing required #![deny(...)] lint "${lint}"`);
+    if (!denyTokens.has(lint)) {
+      errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt missing required crate-root #![deny(${lint})]`);
     }
   }
   for (const f of rtFiles) {
@@ -70,8 +84,9 @@ function checkCoreRt(repoRoot, config, errors) {
     if (raw === null) continue;
     const src = stripComments(raw, { lang: 'rust' });
     for (const lint of REQUIRED_RT_LINTS) {
-      if (new RegExp(`#!?\\[allow\\([^)]*${lint}`).test(src)) {
-        errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt must not allow "${lint}" (${rel})`);
+      const esc = lint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect)\\s*\\(|cfg_attr\\s*\\([^)]*(?:allow|expect)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(src)) {
+        errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt must not allow/expect "${lint}" (${rel})`);
       }
     }
     if (/\bcatch_unwind\b/.test(src)) {
@@ -84,7 +99,10 @@ function checkCoreRt(repoRoot, config, errors) {
       if (!abs.endsWith('.rs')) continue;
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       const raw = safeRead(abs, errors, rel);
-      if (raw !== null && GLIB_TIMER_RE.test(stripComments(raw, { lang: 'rust' }))) {
+      if (raw === null) continue;
+      const src = stripComments(raw, { lang: 'rust' });
+      const aliases = [...src.matchAll(/\btimeout_add(?:_[a-z0-9_]+)?\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]);
+      if (GLIB_TIMER_RE.test(src) || aliases.some((a) => new RegExp(`\\b${a}\\s*\\(`).test(src))) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: Linux DSP/audio must not use glib::timeout_add* (${rel}); use pipewire-rs RT callback`);
       }
     }
@@ -95,15 +113,15 @@ function checkCoreRt(repoRoot, config, errors) {
     const hasOhAudio = harmonyFiles.some((f) => {
       if (!/\.(?:cpp|cc|h|hpp)$/.test(f)) return false;
       const raw = safeRead(f, errors, path.relative(repoRoot, f));
-      return raw !== null && /\bOH_AudioStreamBuilder_[A-Za-z0-9_]+\b|#include\s*<ohaudio\//i.test(stripComments(raw));
+      return raw !== null && /\bOH_AudioStreamBuilder_Set(?:Renderer|Capturer)Callback\s*\(/.test(stripComments(raw));
     });
     if (!hasOhAudio) {
-      errors.push('INV_RT_AND_WIRING_ISOLATION: HarmonyOS audio_rt = true requires real C++ NDK OHAudio RT bypass');
+      errors.push('INV_RT_AND_WIRING_ISOLATION: HarmonyOS audio_rt = true requires real C++ NDK OHAudio callback registration');
     }
     for (const abs of harmonyFiles.filter((f) => f.endsWith('.ets'))) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       const raw = safeRead(abs, errors, rel);
-      if (raw !== null && /\bsetInterval\s*\([\s\S]*?(?:audio|dsp|pcm|sample)/i.test(stripComments(raw))) {
+      if (raw !== null && /\bsetInterval\s*\([\s\S]*?(?:audio|dsp|pcm|sample)/i.test(stripComments(raw, { lang: 'js' }))) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: ArkTS JS timer audio DSP forbidden (${rel})`);
       }
     }
@@ -116,6 +134,7 @@ function checkCoreRt(repoRoot, config, errors) {
     if (workletFiles.length === 0) {
       errors.push('INV_RT_AND_WIRING_ISOLATION: Web audio_rt = true requires an AudioWorklet processor module');
     }
+    let hasRegister = false;
     const visited = new Set();
     const queue = [...workletFiles];
     while (queue.length > 0) {
@@ -125,18 +144,25 @@ function checkCoreRt(repoRoot, config, errors) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       const raw = safeRead(abs, errors, rel);
       if (raw === null) continue;
-      const text = stripComments(raw);
+      const text = stripComments(raw, { lang: 'js' });
+      if (/\bregisterProcessor\s*\(/.test(text)) hasRegister = true;
       const m = text.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
-      if (/from\s+['"]wasm-bindgen/.test(text)) {
+      if (/from\s*['"]wasm-bindgen|import\s*\(\s*['"]wasm-bindgen/.test(text)) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" must use zero-DOM wasm32-unknown-unknown, not wasm-bindgen`);
       }
-      for (const imp of text.matchAll(/(?:import|export)\s+(?:[^'"]+\s+from\s+)?['"](\.[^'"]+)['"]/g)) {
-        const base = path.resolve(path.dirname(abs), imp[1]);
-        for (const cand of [base, `${base}.ts`, `${base}.js`, `${base}.mjs`]) {
-          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) { queue.push(cand); break; }
-        }
+      for (const imp of text.matchAll(/(?:\b(?:import|export)\s*(?:[^'";]*?\s*from\s*)?|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g)) {
+        const spec = imp[1];
+        const base = path.resolve(path.dirname(abs), spec);
+        const noExt = base.replace(/\.(?:js|mjs|cjs)$/, '');
+        const cands = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${noExt}.ts`, `${noExt}.tsx`, `${noExt}.mts`, `${noExt}.mjs`, path.join(base, 'index.ts'), path.join(base, 'index.js'), path.join(base, 'index.mjs')];
+        const hit = cands.find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+        if (hit) queue.push(hit);
+        else errors.push(`INV_RT_AND_WIRING_ISOLATION: unresolved relative import "${spec}" in Web AudioWorklet "${rel}"`);
       }
+    }
+    if (workletFiles.length > 0 && !hasRegister) {
+      errors.push('INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet must call registerProcessor(...)');
     }
   }
 }
@@ -155,8 +181,9 @@ function checkWiringReachability(repoRoot, allFiles, errors) {
     if (!isCodeFile(rel)) continue;
     const raw = safeRead(abs, errors, rel);
     if (raw === null) continue;
-    if (rel.startsWith('core/') || rel.startsWith('core-rt/') || rel.startsWith('daemon/')) coreText.push(raw);
-    else if (isShellFile(rel)) shellText.push(raw);
+    const stripped = stripComments(raw, { lang: langForPath(rel) });
+    if (rel.startsWith('core/') || rel.startsWith('core-rt/') || rel.startsWith('daemon/')) coreText.push(stripped);
+    else if (isShellFile(rel)) shellText.push(stripped);
   }
   const coreBlob = coreText.join('\n');
   const shellBlob = shellText.join('\n');
@@ -182,7 +209,7 @@ export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null }
     if (!isCodeFile(rel) || !isShellFile(rel)) continue;
     const raw = safeRead(abs, errors, rel);
     if (raw === null) continue;
-    const stripped = stripComments(raw, { lang: rel.endsWith('.rs') ? 'rust' : rel.endsWith('.go') ? 'go' : 'c' });
+    const stripped = stripComments(raw, { lang: langForPath(rel) });
     const impure = stripped.match(SHELL_IMPURE_IMPORT_RE);
     if (impure) errors.push(`INV_RT_AND_WIRING_ISOLATION (shell-purity): ${rel} directly imports core I/O (${impure[0].trim()})`);
     if (config.archetype === 'daemon') {

@@ -52,6 +52,8 @@ function parseArray(raw, lineNo) {
     } else if (inSingle) {
       buf += ch;
       if (ch === "'") inSingle = false;
+    } else if (ch === '[' || ch === ']') {
+      throw new Error(`Nested arrays are not supported in spina.toml on line ${lineNo}`);
     } else if (ch === ',') {
       const part = buf.trim();
       if (part !== '') items.push(parseValue(part, lineNo));

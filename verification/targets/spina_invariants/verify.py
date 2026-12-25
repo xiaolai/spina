@@ -81,6 +81,12 @@ def verify_vectors_sha() -> Path:
     nc_tot = receipt.get("negative_controls_total", 0)
     if not isinstance(nc_tot, int) or nc_tot <= 0 or receipt.get("negative_controls_caught") != nc_tot:
         raise RuntimeError("proof_receipt.json fails mandatory negative control coverage")
+    ora_tot = receipt.get("oracle_scenarios_total", 0)
+    if not isinstance(ora_tot, int) or ora_tot <= 0 or receipt.get("oracle_scenarios_passed") != ora_tot:
+        raise RuntimeError("proof_receipt.json fails mandatory oracle scenario coverage")
+    target = json.loads((HERE / "target.json").read_text(encoding="utf-8"))
+    if nc_tot != len(target.get("negative_controls") or []) or receipt.get("total_functions") != target.get("total_functions") or receipt.get("ensures_clauses") != target.get("ensures_clauses"):
+        raise RuntimeError("proof_receipt.json counts disagree with target.json")
     required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}
     rec_inputs = receipt.get("inputs") or {}
     if set(rec_inputs.keys()) != required_inputs:

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
+import { hashContractsDir } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
@@ -46,12 +47,14 @@ export function detectToolchains() {
     };
   }
   const isMac = process.platform === 'darwin';
+  const androidHome = process.env.ANDROID_HOME;
+  const devecoHome = process.env.DEVECO_SDK_HOME;
   return {
     map: {
       macos: isMac && hasBinary('swiftc'),
       ios: isMac && hasBinary('xcrun'),
-      android: hasBinary('gradle') || (Boolean(process.env.ANDROID_HOME) && fs.existsSync(process.env.ANDROID_HOME)),
-      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || (Boolean(process.env.DEVECO_SDK_HOME) && fs.existsSync(process.env.DEVECO_SDK_HOME)),
+      android: hasBinary('gradle') || Boolean(androidHome && (fs.existsSync(path.join(androidHome, 'platform-tools', 'adb')) || fs.existsSync(path.join(androidHome, 'cmdline-tools')))),
+      harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(devecoHome && (fs.existsSync(path.join(devecoHome, 'default', 'openharmony', 'toolchains')) || fs.existsSync(path.join(devecoHome, 'hmscore')))),
       windows: hasBinary('dotnet'),
       linux: hasBinary('cargo'),
       web: hasBinary('node'),
@@ -71,15 +74,17 @@ function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed
   return cell;
 }
 
-function loadCompiledAbiManifest(repoRoot) {
+function loadCompiledAbiManifest(repoRoot, contractSha256) {
   const res = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
   if (!res.ok || res.missing || !isPlainObject(res.value)) return null;
-  if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || !isPlainObject(res.value.platforms)) return null;
+  if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || res.value.contract_sha256 !== contractSha256 || !isPlainObject(res.value.platforms)) return null;
   return res.value.platforms;
 }
 
 export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null } = {}) {
-  const detected = toolchains ? { map: toolchains, overrideActive: false } : detectToolchains();
+  const envOverride = Boolean(process.env.SPINA_TOOLCHAINS_OVERRIDE);
+  const injected = toolchains !== null;
+  const detected = injected ? { map: toolchains, overrideActive: true } : detectToolchains();
   const tc = detected.map;
   const cells = [];
   const errors = [];
@@ -88,11 +93,11 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   for (const res of Object.values(invariantResults)) {
     for (const w of res?.warnings ?? []) warnings.push(w);
   }
-  if (detected.overrideActive) {
+  if (envOverride || injected) {
     if (mode === 'release') {
-      errors.push('INV_NO_SILENT_SKIP (release mode): SPINA_TOOLCHAINS_OVERRIDE is forbidden in release checks');
+      errors.push('INV_NO_SILENT_SKIP (release mode): SPINA_TOOLCHAINS_OVERRIDE and injected toolchains are forbidden in release checks');
     } else {
-      warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden by environment)');
+      warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden)');
     }
   }
 
@@ -120,7 +125,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   if (config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
     const headerPath = path.join(repoRoot, 'core', 'include', 'spina_kernel.h');
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
-    const compiledPlatforms = loadCompiledAbiManifest(repoRoot);
+    let contractSha = '';
+    try { contractSha = hashContractsDir(repoRoot).contractSha256; } catch {}
+    const compiledPlatforms = contractSha ? loadCompiledAbiManifest(repoRoot, contractSha) : null;
     const bridgeFiles = {
       macos: 'apple/Generated/SpinaKernelBridge.generated.swift',
       ios: 'apple/Generated/SpinaKernelBridge.generated.swift',

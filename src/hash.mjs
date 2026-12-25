@@ -31,6 +31,9 @@ export function assertNoSymlinkEscape(repoRoot, targetPath) {
   if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
     throw new Error(`Path escapes repository root: ${targetPath}`);
   }
+  if (fs.lstatSync(rootResolved).isSymbolicLink()) {
+    throw new Error(`Symlink rejected for repository root: ${repoRoot}`);
+  }
   const rel = path.relative(rootResolved, resolved);
   if (!rel) return resolved;
   let cur = rootResolved;
@@ -59,7 +62,22 @@ export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwa
   const files = [];
   const symlinks = [];
   const readErrors = [];
-  if (!fs.existsSync(dirPath)) return { files, symlinks, readErrors };
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(dirPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { files, symlinks, readErrors };
+    readErrors.push(`lstat failed for ${dirPath}: ${err.message}`);
+    return { files, symlinks, readErrors };
+  }
+  if (rootStat.isSymbolicLink()) {
+    symlinks.push(dirPath);
+    return { files, symlinks, readErrors };
+  }
+  if (!rootStat.isDirectory()) {
+    readErrors.push(`expected directory at ${dirPath}`);
+    return { files, symlinks, readErrors };
+  }
 
   function walk(cur, depth) {
     let entries;
@@ -98,10 +116,17 @@ export function listFilesSorted(dirPath, opts = {}) {
 /** Compute per-file SHA-256 map and combined bundle digest for `contracts/`. */
 export function hashContractsDir(repoRoot) {
   const contractsDir = path.join(repoRoot, 'contracts');
-  if (fs.existsSync(contractsDir)) {
-    assertNoSymlinkEscape(repoRoot, contractsDir);
+  let st = null;
+  try {
+    st = fs.lstatSync(contractsDir);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
   }
-  const inv = inventoryRepo(contractsDir, { topLevelIgnore: new Set() });
+  if (st !== null) {
+    assertNoSymlinkEscape(repoRoot, contractsDir);
+    if (!st.isDirectory()) throw new Error('contracts must be a directory');
+  }
+  const inv = inventoryRepo(contractsDir, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
   if (inv.symlinks.length > 0) {
     const rel = path.relative(repoRoot, inv.symlinks[0]).split(path.sep).join('/');
     throw new Error(`Symlink rejected inside repository boundary: ${rel}`);

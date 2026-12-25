@@ -29,7 +29,7 @@ function isStructuredLeaf(obj, allowLegacyFlatLeaf = false) {
   if (isPlainObject(obj.plural) && keys.every((k) => k === 'value' || k === 'plural' || k === 'description' || k === '$leaf')) {
     return true;
   }
-  if (allowLegacyFlatLeaf && keys.every((k) => k === 'value' || k === 'description')) {
+  if (allowLegacyFlatLeaf && keys.every((k) => k === 'value' || k === 'description') && (obj.description === undefined || typeof obj.description === 'string')) {
     return true;
   }
   return false;
@@ -88,7 +88,9 @@ function normalizeEntry(entry, loc, key) {
     if (entry.plural !== undefined && entry.plural !== null) {
       if (!isPlainObject(entry.plural)) throw new Error(`${loc}.json key "${key}.plural" must be an object`);
       const pKeys = Object.keys(entry.plural).sort(cmpCodeUnit);
-      if (pKeys.length === 0) throw new Error(`${loc}.json key "${key}.plural" must not be empty`);
+      if (pKeys.length === 0 || !Object.hasOwn(entry.plural, 'other')) {
+        throw new Error(`${loc}.json key "${key}.plural" must include required CLDR "other" fallback`);
+      }
       plural = Object.create(null);
       for (const pk of pKeys) {
         if (!PLURAL_CATEGORIES.has(pk)) {
@@ -160,6 +162,11 @@ export function loadI18nCatalogs(repoRoot) {
     normRes.set(r, k);
   }
   const baseSet = new Set(baseKeys);
+  for (const k of baseKeys) {
+    if (dicts[SOURCE_LOCALE][k].plural && baseSet.has(`${k}.plural`)) {
+      throw new Error(`i18n synthetic key collision: "${k}" has plural variations colliding with key "${k}.plural"`);
+    }
+  }
   const errors = [];
   for (const loc of locales) {
     const locSet = new Set(Object.keys(dicts[loc]));
