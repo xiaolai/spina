@@ -16,6 +16,7 @@ export function langForPath(p) {
 const isJsTerm = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
 const isIdentCh = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
 const REGEX_PREV_KW = new Set(['return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'await', 'yield', 'else', 'do']);
+const CTRL_COND_KW = new Set(['if', 'while', 'for', 'with']);
 
 export function stripComments(src, { lang = 'c' } = {}) {
   let out = '';
@@ -24,6 +25,9 @@ export function stripComments(src, { lang = 'c' } = {}) {
   const nestComments = lang === 'rust' || lang === 'swift' || lang === 'kotlin';
   let prevSig = '';
   let prevWord = '';
+  let lastWordBeforeParen = '';
+  const parenStack = [];
+  let afterCtrlParen = false;
   const tplStack = [];
 
   const scanTemplate = () => {
@@ -99,9 +103,30 @@ export function stripComments(src, { lang = 'c' } = {}) {
         continue;
       }
     }
-    // JS regex literal after expression-prefix punctuation/keyword
+    // C# verbatim strings `@"..."` (doubled quotes, no backslash escapes)
+    if (ch === '@' && next === '"') {
+      out += '@"'; i += 2;
+      while (i < n) {
+        if (src[i] === '"' && src[i + 1] === '"') { out += '""'; i += 2; continue; }
+        const c = src[i++]; out += c;
+        if (c === '"') break;
+      }
+      prevSig = '"'; prevWord = ''; afterCtrlParen = false;
+      continue;
+    }
+    // Swift/Kotlin triple-quoted strings `"""..."""`
+    if ((lang === 'swift' || lang === 'kotlin') && src.startsWith('"""', i)) {
+      const end = src.indexOf('"""', i + 3);
+      const sliceEnd = end === -1 ? n : end + 3;
+      out += src.slice(i, sliceEnd);
+      i = sliceEnd;
+      prevSig = '"'; prevWord = ''; afterCtrlParen = false;
+      continue;
+    }
+    // JS regex literal after expression-prefix punctuation/keyword or control-flow `if (...)`
     if (lang === 'js' && ch === '/' && next !== '/' && next !== '*'
-      && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord))) {
+      && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
+      afterCtrlParen = false;
       out += src[i++];
       let inCls = false;
       while (i < n && !isJsTerm(src[i])) {
@@ -143,10 +168,17 @@ export function stripComments(src, { lang = 'c' } = {}) {
       let j = i;
       while (j < n && isIdentCh(src[j])) j++;
       prevWord = src.slice(i, j);
+      lastWordBeforeParen = prevWord;
       prevSig = prevWord[prevWord.length - 1];
+      afterCtrlParen = false;
       out += prevWord;
       i = j;
       continue;
+    }
+    if (lang === 'js') {
+      if (ch === '(') { parenStack.push(CTRL_COND_KW.has(lastWordBeforeParen)); lastWordBeforeParen = ''; afterCtrlParen = false; }
+      else if (ch === ')') { afterCtrlParen = Boolean(parenStack.pop()); }
+      else if (!/\s/.test(ch)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
     }
     if (!/\s/.test(ch)) { prevSig = ch; prevWord = ''; }
     out += src[i++];
@@ -156,26 +188,71 @@ export function stripComments(src, { lang = 'c' } = {}) {
 
 function decodeGoString(lit) {
   if (lit.startsWith('`')) return lit.slice(1, -1);
-  return lit.slice(1, -1).replace(/\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([0-7]{3})|(.))/g, (_, hx, hu, hU, oct, ch) => {
-    if (hx) return String.fromCharCode(parseInt(hx, 16));
-    if (hu) return String.fromCharCode(parseInt(hu, 16));
-    if (hU) { const cp = parseInt(hU, 16); return cp <= 0x10ffff ? String.fromCodePoint(cp) : '\\U' + hU; }
-    if (oct) return String.fromCharCode(parseInt(oct, 8));
-    return ({ n: '\n', r: '\r', t: '\t', '\\': '\\', '"': '"' })[ch] ?? ch;
-  });
+  const raw = lit.slice(1, -1);
+  const bytes = [];
+  const pushStr = (s) => { for (const b of Buffer.from(s, 'utf8')) bytes.push(b); };
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== '\\' || i + 1 >= raw.length) { pushStr(raw[i]); continue; }
+    const c = raw[++i];
+    if (c === 'x' && /^[0-9A-Fa-f]{2}/.test(raw.slice(i + 1))) { bytes.push(parseInt(raw.slice(i + 1, i + 3), 16)); i += 2; }
+    else if (/[0-7]/.test(c) && /^[0-7]{2}/.test(raw.slice(i + 1))) { bytes.push(parseInt(raw.slice(i, i + 3), 8)); i += 2; }
+    else if (c === 'u' && /^[0-9A-Fa-f]{4}/.test(raw.slice(i + 1))) { pushStr(String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16))); i += 4; }
+    else if (c === 'U' && /^[0-9A-Fa-f]{8}/.test(raw.slice(i + 1))) {
+      const cp = parseInt(raw.slice(i + 1, i + 9), 16);
+      pushStr(cp <= 0x10ffff ? String.fromCodePoint(cp) : '\\U' + raw.slice(i + 1, i + 9));
+      i += 8;
+    } else pushStr(({ n: '\n', r: '\r', t: '\t', '\\': '\\', '"': '"' })[c] ?? c);
+  }
+  return Buffer.from(bytes).toString('utf8');
 }
 
-/** Extract unique decoded Go import paths (supports aliases, `;`, `_`, compact `import"..."`, escapes). */
+/** Extract unique decoded Go import paths from actual Go tokens (never inside strings). */
 export function extractGoImports(goSource) {
-  const cleaned = stripComments(goSource, { lang: 'go' });
+  const s = stripComments(goSource, { lang: 'go' });
   const imports = [];
-  const litPat = '(?:"(?:\\\\.|[^"\\\\])*"|`[^`]*`)';
-  const blockRe = /\bimport\s*\(([\s\S]*?)\)/g;
-  let m;
-  while ((m = blockRe.exec(cleaned)) !== null) {
-    for (const sm of m[1].matchAll(new RegExp(litPat, 'g'))) imports.push(decodeGoString(sm[0]));
+  let i = 0;
+  const n = s.length;
+  const skipWs = () => { while (i < n && (s[i] === ' ' || s[i] === '\t' || s[i] === '\r')) i++; };
+  const readLit = () => {
+    const q = s[i];
+    if (q !== '"' && q !== '`') return null;
+    const start = i++;
+    while (i < n) {
+      if (q === '"' && s[i] === '\\' && i + 1 < n) { i += 2; continue; }
+      if (s[i++] === q) return s.slice(start, i);
+    }
+    return null;
+  };
+  let atStmtStart = true;
+  while (i < n) {
+    const ch = s[i];
+    if (ch === '\n' || ch === ';') { atStmtStart = true; i++; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
+    if (ch === '"' || ch === '`') { readLit(); atStmtStart = false; continue; }
+    if (ch === "'") { i++; while (i < n) { if (s[i] === '\\') i += 2; else if (s[i++] === "'") break; } atStmtStart = false; continue; }
+    if (atStmtStart && s.startsWith('import', i) && !/[\p{L}\p{N}_]/u.test(s[i + 6] ?? '')) {
+      i += 6;
+      skipWs();
+      if (s[i] === '(') {
+        i++;
+        while (i < n && s[i] !== ')') {
+          skipWs();
+          if (s[i] === '"' || s[i] === '`') { const lit = readLit(); if (lit) imports.push(decodeGoString(lit)); }
+          else i++;
+        }
+        if (s[i] === ')') i++;
+      } else {
+        if (s[i] === '.') i++;
+        else if (/[\p{L}_]/u.test(s[i] ?? '')) { while (i < n && /[\p{L}\p{N}_]/u.test(s[i])) i++; }
+        skipWs();
+        const lit = readLit();
+        if (lit) imports.push(decodeGoString(lit));
+      }
+      atStmtStart = false;
+      continue;
+    }
+    atStmtStart = false;
+    i++;
   }
-  const singleRe = new RegExp(`(?:^|[;\\n])\\s*import(?:\\s+(?:[\\p{L}_][\\p{L}\\p{N}_]*|\\.)\\s*|\\s*)(${litPat})`, 'gu');
-  while ((m = singleRe.exec(cleaned)) !== null) imports.push(decodeGoString(m[1]));
   return [...new Set(imports)];
 }

@@ -16,15 +16,30 @@ import { formatSpinaToml, assertNoSymlinkEscape } from './hash.mjs';
 import { runGen } from './gen.mjs';
 import { writeFileAtomicExcl } from './utils.mjs';
 
-function writeIfMissing(repoRoot, absPath, content, created = null) {
-  const safe = assertNoSymlinkEscape(repoRoot, absPath);
-  try {
-    fs.lstatSync(safe);
-    return;
-  } catch (err) {
-    if (!err || err.code !== 'ENOENT') throw err;
+function mkdirTracked(targetDir, dirPath, createdDirs) {
+  const missing = [];
+  let cur = path.resolve(dirPath);
+  const root = path.resolve(targetDir);
+  while (cur !== root && cur.startsWith(root + path.sep) && !fs.existsSync(cur)) {
+    missing.push(cur);
+    cur = path.dirname(cur);
   }
-  writeFileAtomicExcl(safe, content);
+  if (!fs.existsSync(root)) missing.push(root);
+  fs.mkdirSync(dirPath, { recursive: true });
+  if (createdDirs) for (const d of missing.reverse()) createdDirs.push(d);
+}
+
+function writeIfMissing(repoRoot, absPath, content, created = null, createdDirs = null) {
+  const safe = assertNoSymlinkEscape(repoRoot, absPath);
+  mkdirTracked(repoRoot, path.dirname(safe), createdDirs);
+  let fd;
+  try {
+    fd = fs.openSync(safe, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o644);
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return;
+    throw err;
+  }
+  try { fs.writeFileSync(fd, content, 'utf8'); } finally { fs.closeSync(fd); }
   if (created) created.push(safe);
 }
 
@@ -47,7 +62,7 @@ const defaultSchemaDoc = () => ({ schema_version: 1, settings: { autoSyncEnabled
 const defaultI18nEn = (appName) => ({ 'app.greeting': { $leaf: true, description: 'Primary greeting', value: `Welcome to ${appName}, {user}!` }, 'app.title': { $leaf: true, description: 'Application display name', value: appName }, 'status.ready': { $leaf: true, description: 'Idle status label', value: 'Ready' } });
 const defaultI18nZh = (appName) => ({ 'app.greeting': { $leaf: true, description: 'Primary greeting', value: `欢迎使用 ${appName}，{user}！` }, 'app.title': { $leaf: true, description: 'Application display name', value: appName }, 'status.ready': { $leaf: true, description: 'Idle status label', value: '就绪' } });
 
-function scaffoldPlatformExtras(targetDir, config, created = null) {
+function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs = null) {
   const platforms = new Set(config.platforms);
   if (config.archetype === 'inproc' && config.core.audio_rt) {
     writeIfMissing(
@@ -65,14 +80,14 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
         '}',
         '',
       ].join('\n'),
-      created,
+      created, createdDirs,
     );
     if (platforms.has('harmony')) {
       writeIfMissing(
         targetDir,
         path.join(targetDir, 'harmony', 'native', 'ohaudio_bridge.cpp'),
         '#include <ohaudio/native_audiostreambuilder.h>\n// C++ NDK OHAudio RT bypass calling Rust extern "C" SPSC buffer.\nvoid spina_setup_ohaudio(OH_AudioStreamBuilder *b, OH_AudioRenderer_Callbacks cb, void *ctx) { OH_AudioStreamBuilder_SetRendererCallback(b, cb, ctx); }\n',
-        created,
+        created, createdDirs,
       );
     }
     if (platforms.has('web')) {
@@ -80,7 +95,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
         targetDir,
         path.join(targetDir, 'web', 'src', 'spina-audio-worklet.ts'),
         '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\ndeclare class AudioWorkletProcessor { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean; }\ndeclare function registerProcessor(name: string, ctor: new () => AudioWorkletProcessor): void;\nclass SpinaAudioProcessor extends AudioWorkletProcessor { override process(): boolean { return true; } }\nregisterProcessor("spina-rt", SpinaAudioProcessor);\n',
-        created,
+        created, createdDirs,
       );
     }
     if (platforms.has('linux')) {
@@ -88,7 +103,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
         targetDir,
         path.join(targetDir, 'linux', 'src', 'audio_pipewire.rs'),
         '// Linux RT audio runs on pipewire-rs StreamListener::process (never glib::timeout_add*).\n',
-        created,
+        created, createdDirs,
       );
     }
   }
@@ -98,7 +113,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
       targetDir,
       path.join(targetDir, 'packaging', 'macos-tcc', 'README.md'),
       `# macOS-Only Unified TCC Packaging Adapter\n\nLoads \`lib${config.app_name}d.dylib\` via \`dlopen\` on macOS daemon builds only.\nNever link into iOS, Android, HarmonyOS, Windows, Linux, or Web targets.\n`,
-      created,
+      created, createdDirs,
     );
   }
 
@@ -107,7 +122,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
       targetDir,
       path.join(targetDir, 'harmony', 'entry', 'src', 'main', 'ets', 'dto', 'AppStateDTO.ets'),
       '@Sendable\nexport interface AppStateDTO {\n  readonly ready: boolean;\n}\n',
-      created,
+      created, createdDirs,
     );
   }
 
@@ -118,7 +133,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
     : platforms.has('linux') ? ['linux/src/app.rs', 'pub fn boot_app() -> &\'static str { "spina.ping" }\n']
     : platforms.has('windows') ? ['windows/AppBoot.cs', 'public static class AppBoot { public static string Boot() => "spina.ping"; }\n']
     : platforms.has('harmony') ? ['harmony/entry/src/main/ets/AppBoot.ets', 'export function bootApp(): string { return "spina.ping"; }\n'] : null;
-  if (boot) writeIfMissing(targetDir, path.join(targetDir, boot[0]), boot[1], created);
+  if (boot) writeIfMissing(targetDir, path.join(targetDir, boot[0]), boot[1], created, createdDirs);
 }
 
 export function initProject(targetDir, opts) {
@@ -173,30 +188,30 @@ export function initProject(targetDir, opts) {
   }
   const config = reuseConfig ?? validated.config;
   const created = [];
+  const createdDirs = [];
   const rollback = () => {
     const rbErrs = [];
     for (const f of created.reverse()) {
       try { fs.rmSync(f, { force: true }); } catch (err) { rbErrs.push(`rollback failed removing ${f}: ${err.message}`); }
-      let d = path.dirname(f);
-      while (d !== targetDir && d.startsWith(targetDir + path.sep)) {
-        try { fs.rmdirSync(d); d = path.dirname(d); } catch { break; }
-      }
+    }
+    for (const d of createdDirs.reverse()) {
+      try { fs.rmdirSync(d); } catch {}
     }
     return rbErrs;
   };
 
   try {
-    fs.mkdirSync(targetDir, { recursive: true });
-    writeIfMissing(targetDir, path.join(targetDir, 'spina.toml'), formatSpinaToml(config), created);
+    mkdirTracked(targetDir, targetDir, createdDirs);
+    writeIfMissing(targetDir, path.join(targetDir, 'spina.toml'), formatSpinaToml(config), created, createdDirs);
     if (config.contracts.tokens === 'dtcg') {
-      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'tokens.json'), JSON.stringify(defaultTokensDoc(), null, 2) + '\n', created);
+      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'tokens.json'), JSON.stringify(defaultTokensDoc(), null, 2) + '\n', created, createdDirs);
     }
-    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'schema_v1.json'), JSON.stringify(defaultSchemaDoc(), null, 2) + '\n', created);
-    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'surfaces.json'), JSON.stringify({ commands: ['spina.ping'] }, null, 2) + '\n', created);
-    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'brand.json'), JSON.stringify({ forbidden_terms: [], allow_masks: [], allow_paths: [] }, null, 2) + '\n', created);
+    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'schema_v1.json'), JSON.stringify(defaultSchemaDoc(), null, 2) + '\n', created, createdDirs);
+    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'surfaces.json'), JSON.stringify({ commands: ['spina.ping'] }, null, 2) + '\n', created, createdDirs);
+    writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'brand.json'), JSON.stringify({ forbidden_terms: [], allow_masks: [], allow_paths: [] }, null, 2) + '\n', created, createdDirs);
     if (config.contracts.i18n === 'json') {
-      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'en.json'), JSON.stringify(defaultI18nEn(config.app_name), null, 2) + '\n', created);
-      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'zh-Hans.json'), JSON.stringify(defaultI18nZh(config.app_name), null, 2) + '\n', created);
+      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'en.json'), JSON.stringify(defaultI18nEn(config.app_name), null, 2) + '\n', created, createdDirs);
+      writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'zh-Hans.json'), JSON.stringify(defaultI18nZh(config.app_name), null, 2) + '\n', created, createdDirs);
     }
 
     if (config.archetype === 'inproc') {
@@ -204,15 +219,15 @@ export function initProject(targetDir, opts) {
         targetDir,
         path.join(targetDir, 'core', 'src', 'lib.rs'),
         '// Control-plane reducer crate (catch_unwind mandatory at extern "C" boundaries only).\npub fn handle_command(cmd: &str) -> &str { if cmd == "spina.ping" { "pong" } else { "unknown" } }\n',
-        created,
+        created, createdDirs,
       );
     } else {
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`, created);
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'service', 'ping', 'ping.go'), 'package ping\n\nconst Command = "spina.ping"\n', created);
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'gateway', 'http.go'), `package gateway\n\nimport "example.com/${config.app_name}/daemon/internal/service/ping"\n\nfunc PingCommand() string { return ping.Command }\n`, created);
+      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`, created, createdDirs);
+      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'service', 'ping', 'ping.go'), 'package ping\n\nconst Command = "spina.ping"\n', created, createdDirs);
+      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'gateway', 'http.go'), `package gateway\n\nimport "example.com/${config.app_name}/daemon/internal/service/ping"\n\nfunc PingCommand() string { return ping.Command }\n`, created, createdDirs);
     }
 
-    scaffoldPlatformExtras(targetDir, config, created);
+    scaffoldPlatformExtras(targetDir, config, created, createdDirs);
   } catch (err) {
     return { ok: false, errors: [err.message, ...rollback()] };
   }
@@ -234,14 +249,6 @@ export function addPlatforms(repoRoot, newPlatforms) {
   }
   const addingMacos = newPlatforms.includes('macos') && !cfgResult.config.platforms.includes('macos');
   const merged = ALL_PLATFORMS.filter((p) => cfgResult.config.platforms.includes(p) || newPlatforms.includes(p));
-  const updated = {
-    ...cfgResult.config,
-    platforms: merged,
-    core: {
-      ...cfgResult.config.core,
-      macos_unified_tcc: cfgResult.config.archetype === 'daemon' && addingMacos ? true : cfgResult.config.core.macos_unified_tcc,
-    },
-  };
   const tomlPath = path.join(repoRoot, 'spina.toml');
   let prevToml;
   try {
@@ -250,16 +257,27 @@ export function addPlatforms(repoRoot, newPlatforms) {
   } catch (err) {
     return { ok: false, errors: [err.message] };
   }
+  const hasExplicitTcc = /^\s*macos_unified_tcc\s*=/m.test(prevToml);
+  const updated = {
+    ...cfgResult.config,
+    platforms: merged,
+    core: {
+      ...cfgResult.config.core,
+      macos_unified_tcc: cfgResult.config.archetype === 'daemon' && addingMacos && !hasExplicitTcc ? true : cfgResult.config.core.macos_unified_tcc,
+    },
+  };
   const created = [];
+  const createdDirs = [];
   const rollback = () => {
     const rbErrors = [];
     try { writeFileAtomicExcl(tomlPath, prevToml); } catch (err) { rbErrors.push(`rollback failed restoring spina.toml: ${err.message}`); }
     for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch (err) { rbErrors.push(`rollback failed removing ${f}: ${err.message}`); } }
+    for (const d of createdDirs.reverse()) { try { fs.rmdirSync(d); } catch {} }
     return rbErrors;
   };
   try {
     writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
-    scaffoldPlatformExtras(repoRoot, updated, created);
+    scaffoldPlatformExtras(repoRoot, updated, created, createdDirs);
     const gen = runGen(repoRoot);
     if (!gen.ok) return { ok: false, errors: [...gen.errors, ...rollback()] };
     return { ok: true, platforms: merged, generated_count: gen.count };

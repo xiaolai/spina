@@ -42,11 +42,12 @@ test('Task #3095 P0 — ownership preflight, obsolete edit conflict, and release
     const tomlPath = path.join(appDir, 'spina.toml');
     const hdr = path.join(appDir, 'core/include/spina_kernel.h');
     fs.appendFileSync(hdr, '// user edit\n');
+    const hdrBytes = fs.readFileSync(hdr, 'utf8');
     fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('bridge = "cabi-bytes"', 'bridge = "uniffi"'));
     const genConflict = runCli(['gen', '--dir', appDir]);
     assert.equal(genConflict.status, 1);
     assert.match(genConflict.stderr, /Conflict: obsolete managed artifact/i);
-    assert.ok(fs.existsSync(hdr));
+    assert.equal(fs.readFileSync(hdr, 'utf8'), hdrBytes);
 
     // Ownership preflight refuses overwriting unowned handwritten file
     const app2 = path.join(root, 'unowned');
@@ -141,13 +142,13 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
       appName: 'Tonus',
       genres: { '-1': 'Unknown', '1': 'Rock' },
       items: { $leaf: true, plural: { one: '{n} item', other: '{n} items' }, value: '{n} items' },
-      meta: { description: 'Desc text', value: 'Val text' },
+      meta: { $group: true, description: 'Desc text', value: 'Val text' },
     }, null, 2) + '\n');
     fs.writeFileSync(path.join(appDir, 'contracts/i18n/zh-Hans.json'), JSON.stringify({
       appName: 'Tonus',
       genres: { '-1': '未知', '1': '摇滚' },
       items: { $leaf: true, plural: { one: '{n} 项', other: '{n} 项' }, value: '{n} 项' },
-      meta: { description: '描述', value: '数值' },
+      meta: { $group: true, description: '描述', value: '数值' },
     }, null, 2) + '\n');
 
     // 2. DTCG 2025.10 { value, unit } dimension & duration
@@ -197,7 +198,8 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
     fs.writeFileSync(i18nZh, JSON.stringify({ files: { $leaf: true, plural: { other: '{n}' }, value: '{n}' }, 'files.plural': 'P' }) + '\n');
     assert.match(runCli(['gen', '--dir', appDir]).stderr, /synthetic key collision/i);
     const badTok = JSON.parse(fs.readFileSync(tPath, 'utf8'));
-    badTok.space.badAlias = { $type: 'dimension', $value: '{color.light.primary}' };
+    badTok.space.midAlias = { $type: 'dimension', $value: '{color.light.primary}' };
+    badTok.space.badAlias = { $type: 'dimension', $value: '{space.midAlias}' };
     fs.writeFileSync(tPath, JSON.stringify(badTok, null, 2) + '\n');
     assert.match(runCli(['gen', '--dir', appDir]).stderr, /Incompatible token alias \$type/i);
   } finally {

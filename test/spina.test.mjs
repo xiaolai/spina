@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
-import { hashContractsDir } from '../src/hash.mjs';
+import { hashContractsDir, hashCoreSources } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -76,16 +76,20 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     // Once compiled ABI manifest matches current contract_sha256, dev check with explicit toolchains passes cleanly
     // while release mode strictly rejects injected toolchains and stale manifests.
     fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
-    const abiManifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: hashContractsDir(appDir).contractSha256, platforms: Object.fromEntries(['macos', 'ios', 'android', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])) };
+    const abiManifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: hashContractsDir(appDir).contractSha256, core_sha256: hashCoreSources(appDir), platforms: Object.fromEntries(['macos', 'ios', 'android', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])) };
     fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify(abiManifest) + '\n');
     const tcAll = { macos: true, ios: true, android: true, web: true };
     const fullDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
     assert.equal(fullDev.ok, true, JSON.stringify(fullDev.errors));
     assert.equal(fullDev.cell_matrix.counts.fail, 0);
     assert.equal(fullDev.cell_matrix.counts.unprovisioned, 0);
-    assert.equal(runCheck(appDir, { mode: 'release', toolchains: tcAll }).ok, false);
-    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({ ...abiManifest, contract_sha256: 'stale' }) + '\n');
-    assert.ok(runCheck(appDir, { mode: 'dev', toolchains: tcAll }).cell_matrix.counts.unprovisioned > 0);
+    const relInj = runCheck(appDir, { mode: 'release', toolchains: tcAll });
+    assert.equal(relInj.ok, false);
+    assert.match(relInj.errors.join('\n'), /injected toolchains are forbidden in release/i);
+    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({ ...abiManifest, contract_sha256: '0'.repeat(64) }) + '\n');
+    const staleDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
+    assert.equal(staleDev.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'UNPROVISIONED').length, 28);
+    assert.equal(runCheck(appDir, { mode: 'release' }).ok, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -114,6 +118,7 @@ test('spina init --archetype inproc --audio-rt --all + add-platform generate Har
     fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({
       abi_version: CABI_BYTES_ABI_VERSION,
       contract_sha256: hashContractsDir(appDir).contractSha256,
+      core_sha256: hashCoreSources(appDir),
       platforms: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])),
     }) + '\n');
     const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
@@ -176,6 +181,11 @@ test('NEGATIVE CONTROL 1 — INV_SPINA_CLEAN_GEN fails on edited output and fork
     assert.equal(drift.status, 1);
     assert.equal(JSON.parse(drift.stdout).invariants.INV_SPINA_CLEAN_GEN.ok, false);
 
+    const editedCss = path.join(appDir, 'web/generated/spina-tokens.generated.css');
+    const refused = runCli(['gen', '--dir', appDir]);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /local edits/i);
+    fs.rmSync(editedCss);
     assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
     fs.mkdirSync(path.join(appDir, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(appDir, 'scripts/gen-ui-tokens.mjs'), '// fork\n');

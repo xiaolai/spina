@@ -22,7 +22,7 @@ const REQUIRED_RT_LINTS = [
   'clippy::integer_division',
 ];
 
-const DOM_FORBIDDEN_RE = /\b(?:document|window|navigator|localStorage|sessionStorage)\s*(?:\.|\[)|\btypeof\s+(?:document|window|navigator)\b|\bnew\s+HTMLElement\b/;
+const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage)\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\bnew\s+HTMLElement\b/;
 const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(/;
 const RAW_LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[\:\:1\])(?::\d+)?/gi;
 const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3)|use\s+(?:rusqlite|sqlx|reqwest))|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|java\.sql)\.)/im;
@@ -57,14 +57,15 @@ function checkCoreRt(repoRoot, config, errors) {
   if (libRaw === null) return;
   const libSrc = stripComments(libRaw, { lang: 'rust' });
   const rootAttrs = [];
-  let depth = 0;
-  for (let i = 0; i < libSrc.length; i++) {
-    if (libSrc[i] === '{') depth++;
-    else if (libSrc[i] === '}') depth = Math.max(0, depth - 1);
-    else if (depth === 0 && libSrc[i] === '#' && libSrc[i + 1] === '!') {
-      const m = libSrc.slice(i).match(/^#!\s*\[([^\]]+)\]/);
-      if (m) { rootAttrs.push(m[1].trim()); i += m[0].length - 1; }
+  let p = 0;
+  while (p < libSrc.length) {
+    while (p < libSrc.length && /\s/.test(libSrc[p])) p++;
+    if (libSrc[p] === '#' && libSrc[p + 1] === '!') {
+      const rest = libSrc.slice(p);
+      const m = rest.match(/^#!\s*\[([^\]]+)\]/);
+      if (m) { rootAttrs.push(m[1].trim()); p += m[0].length; continue; }
     }
+    break;
   }
   if (!rootAttrs.some((a) => /^no_std$/.test(a))) {
     errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt/src/lib.rs must declare crate-root #![no_std]');
@@ -113,9 +114,11 @@ function checkCoreRt(repoRoot, config, errors) {
   if (config.platforms.includes('harmony')) {
     const harmonyFiles = inventoryRepo(path.join(repoRoot, 'harmony')).files;
     const hasOhAudio = harmonyFiles.some((f) => {
-      if (!/\.(?:cpp|cc|h|hpp)$/.test(f)) return false;
+      if (!/\.(?:cpp|cc|c|mm)$/.test(f)) return false;
       const raw = safeRead(f, errors, path.relative(repoRoot, f));
-      return raw !== null && /\bOH_AudioStreamBuilder_Set(?:Renderer|Capturer)Callback\s*\(/.test(stripComments(raw));
+      if (raw === null) return false;
+      const stripped = stripComments(raw);
+      return /(?<!\b(?:void|int|int32_t|OH_AudioStream_Result|extern)\s+)\bOH_AudioStreamBuilder_Set(?:Renderer|Capturer)Callback\s*\(/.test(stripped);
     });
     if (!hasOhAudio) {
       errors.push('INV_RT_AND_WIRING_ISOLATION: HarmonyOS audio_rt = true requires real C++ NDK OHAudio callback registration');
@@ -123,8 +126,16 @@ function checkCoreRt(repoRoot, config, errors) {
     for (const abs of harmonyFiles.filter((f) => f.endsWith('.ets'))) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       const raw = safeRead(abs, errors, rel);
-      if (raw !== null && /\bsetInterval\s*\([\s\S]*?(?:audio|dsp|pcm|sample)/i.test(stripComments(raw, { lang: 'js' }))) {
-        errors.push(`INV_RT_AND_WIRING_ISOLATION: ArkTS JS timer audio DSP forbidden (${rel})`);
+      if (raw === null) continue;
+      const ets = stripComments(raw, { lang: 'js' });
+      for (const sm of ets.matchAll(/\bsetInterval\s*\(/g)) {
+        let j = sm.index + sm[0].length;
+        let d = 1;
+        while (j < ets.length && d > 0) { if (ets[j] === '(') d++; else if (ets[j] === ')') d--; j++; }
+        if (/(?:audio|dsp|pcm|sample)/i.test(ets.slice(sm.index + sm[0].length, j))) {
+          errors.push(`INV_RT_AND_WIRING_ISOLATION: ArkTS JS timer audio DSP forbidden (${rel})`);
+          break;
+        }
       }
     }
   }
@@ -147,10 +158,10 @@ function checkCoreRt(repoRoot, config, errors) {
       const raw = safeRead(abs, errors, rel);
       if (raw === null) continue;
       const text = stripComments(raw, { lang: 'js' });
-      if (/(?<!function\s)\bregisterProcessor\s*\(/.test(text)) hasRegister = true;
+      if (/(?<!function\s)(?<!\{\s*)\bregisterProcessor\s*\([^)]*\)\s*(?!\{)/.test(text)) hasRegister = true;
       const m = text.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
-      if (/from\s*['"]wasm-bindgen|import\s*\(\s*['"]wasm-bindgen/.test(text)) {
+      if (/\bimport\s*(?:[^'";]*?\s*from\s*|\(\s*)?['"]wasm-bindgen/.test(text)) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" must use zero-DOM wasm32-unknown-unknown, not wasm-bindgen`);
       }
       for (const imp of text.matchAll(/(?:\b(?:import|export)\s*(?:[^'";]*?\s*from\s*)?|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g)) {

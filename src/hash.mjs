@@ -107,10 +107,29 @@ export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwa
 }
 
 export function listFilesSorted(dirPath, opts = {}) {
-  return inventoryRepo(dirPath, {
+  const inv = inventoryRepo(dirPath, {
     topLevelIgnore: opts.ignore ?? TOP_LEVEL_IGNORE,
     alwaysIgnore: new Set(['.git', 'node_modules']),
-  }).files;
+  });
+  if (inv.readErrors.length > 0) throw new Error(inv.readErrors.join('; '));
+  return opts.includeSymlinks ? [...inv.files, ...inv.symlinks].sort(cmpCodeUnit) : inv.files;
+}
+
+/** Deterministic SHA-256 over `core/` and `core-rt/` sources to bind ABI verification evidence. */
+export function hashCoreSources(repoRoot) {
+  const bundle = crypto.createHash('sha256');
+  for (const sub of ['core', 'core-rt']) {
+    const dir = path.join(repoRoot, sub);
+    const inv = inventoryRepo(dir, { topLevelIgnore: new Set(['target']), alwaysIgnore: new Set(['.git', 'node_modules']) });
+    if (inv.readErrors.length > 0) throw new Error(inv.readErrors[0]);
+    for (const abs of inv.files) {
+      if (!/\.(?:rs|h|hpp|c|cpp|toml)$/.test(abs)) continue;
+      const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+      if (rel.startsWith('core/generated/') || rel.startsWith('core/include/')) continue;
+      bundle.update(`${rel}\0${sha256File(abs)}\n`, 'utf8');
+    }
+  }
+  return bundle.digest('hex');
 }
 
 /** Compute per-file SHA-256 map and combined bundle digest for `contracts/`. */

@@ -92,7 +92,7 @@ function collectDraft2020Entries(props, prefix, inheritedOwner, entries, normSee
       throw new Error(`INV_ONE_OWNER_RATCHET: property "${prefix}${seg}" has invalid x-spina-owner ${JSON.stringify(owner)}`);
     }
     const fullKey = `${prefix}${seg}`;
-    if (isPlainObject(node.properties)) {
+    if (isPlainObject(node.properties) && !Object.hasOwn(node, 'default') && (node.type === undefined || node.type === 'object')) {
       collectDraft2020Entries(node.properties, `${fullKey}.`, owner, entries, normSeen);
       continue;
     }
@@ -105,7 +105,6 @@ function collectDraft2020Entries(props, prefix, inheritedOwner, entries, normSee
       throw new Error(`INV_ONE_OWNER_RATCHET: property "${fullKey}" with default must declare x-spina-owner ("core"|"shell")`);
     }
     validateTypedDefault(fullKey, resolved.type, node.default, resolved.nullable, node);
-    if (node.default === null) continue;
     recordEntry(entries, normSeen, fullKey, resolved.type, owner, node.default, resolved.nullable);
   }
 }
@@ -149,7 +148,6 @@ export function validateSchemaDoc(schemaDoc) {
       throw new Error(`schema_v1.json setting "${key}" is missing canonical default`);
     }
     validateTypedDefault(key, spec.type, spec.default, spec.nullable === true, spec);
-    if (spec.default === null) continue;
     recordEntry(entries, normSeen, key, spec.type, owners[0], spec.default, spec.nullable === true);
   }
   return entries;
@@ -160,7 +158,17 @@ const fmtFloat = (val) => {
   return s.includes('.') || s.includes('e') || s.includes('E') ? s : `${s}.0`;
 };
 
+function fmtType(lang, e) {
+  const base = LANG_TYPES[lang][e.type];
+  if (e.defaultValue !== null) return base;
+  if (lang === 'rust') return `Option<${base}>`;
+  if (lang === 'go') return `*${base}`;
+  if (lang === 'ts') return `${base} | null`;
+  return `${base}?`;
+}
+
 function fmtVal(lang, type, val) {
+  if (val === null) return lang === 'rust' ? 'None' : lang === 'go' ? 'nil' : 'null';
   if (type === 'bool') return val ? 'true' : 'false';
   if (type === 'int') return lang === 'kotlin' || lang === 'cs' ? `${val}L` : String(val);
   if (type === 'float') return fmtFloat(val);
@@ -176,42 +184,42 @@ export function generateDefaults(config, schemaDoc, contractSha256) {
   if (config.archetype === 'inproc') {
     outputs.push({
       relPath: 'core/generated/spina_defaults.rs',
-      content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${LANG_TYPES.rust[e.type]} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
+      content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${fmtType('rust', e)} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
     });
   } else {
     outputs.push({
       relPath: 'daemon/internal/generated/defaults_gen.go',
-      content: [banner, 'package generated', '', 'const (', ...entries.map((e) => `\tDefault${toPascal(e.key)} ${LANG_TYPES.go[e.type]} = ${fmtVal('go', e.type, e.defaultValue)} // owner: ${e.owner}`), ')', ''].join('\n'),
+      content: [banner, 'package generated', '', ...entries.map((e) => `${e.defaultValue === null ? 'var' : 'const'} Default${toPascal(e.key)} ${fmtType('go', e)} = ${fmtVal('go', e.type, e.defaultValue)} // owner: ${e.owner}`), ''].join('\n'),
     });
   }
   if (platforms.has('macos') || platforms.has('ios')) {
     outputs.push({
       relPath: 'apple/Generated/SpinaDefaults.generated.swift',
-      content: [banner, 'public enum SpinaDefaults {', ...entries.map((e) => `    public static let ${toCamel(e.key)}: ${LANG_TYPES.swift[e.type]} = ${fmtVal('swift', e.type, e.defaultValue)} // owner: ${e.owner}`), '}', ''].join('\n'),
+      content: [banner, 'public enum SpinaDefaults {', ...entries.map((e) => `    public static let ${toCamel(e.key)}: ${fmtType('swift', e)} = ${fmtVal('swift', e.type, e.defaultValue)} // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('android')) {
     outputs.push({
       relPath: 'android/generated/SpinaDefaults.generated.kt',
-      content: [banner, `package com.spina.${safeKotlinPkg(config.app_name)}.generated`, '', 'object SpinaDefaults {', ...entries.map((e) => `    const val ${toSnakeUpper(e.key)}: ${LANG_TYPES.kotlin[e.type]} = ${fmtVal('kotlin', e.type, e.defaultValue)} // owner: ${e.owner}`), '}', ''].join('\n'),
+      content: [banner, `package com.spina.${safeKotlinPkg(config.app_name)}.generated`, '', 'object SpinaDefaults {', ...entries.map((e) => `    ${e.defaultValue === null ? 'val' : 'const val'} ${toSnakeUpper(e.key)}: ${fmtType('kotlin', e)} = ${fmtVal('kotlin', e.type, e.defaultValue)} // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('harmony')) {
     outputs.push({
       relPath: 'harmony/generated/SpinaDefaults.generated.ets',
-      content: [banner, 'export class SpinaDefaults {', ...entries.map((e) => `  static readonly ${toCamel(e.key)}: ${LANG_TYPES.ts[e.type]} = ${fmtVal('ts', e.type, e.defaultValue)}; // owner: ${e.owner}`), '}', ''].join('\n'),
+      content: [banner, "export enum SpinaDefaultsOwner { CORE = 'core', SHELL = 'shell' }", 'export class SpinaDefaults {', ...entries.map((e) => `  static readonly ${toCamel(e.key)}: ${fmtType('ts', e)} = ${fmtVal('ts', e.type, e.defaultValue)}; // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('windows')) {
     outputs.push({
       relPath: 'windows/Generated/SpinaDefaults.g.cs',
-      content: [banner, 'namespace Spina.Generated;', 'public static class SpinaDefaults {', ...entries.map((e) => `    public const ${LANG_TYPES.cs[e.type]} ${toPascal(e.key)} = ${fmtVal('cs', e.type, e.defaultValue)}; // owner: ${e.owner}`), '}', ''].join('\n'),
+      content: [banner, 'namespace Spina.Generated;', 'public static class SpinaDefaults {', ...entries.map((e) => `    public ${e.defaultValue === null && e.type !== 'string' ? 'static readonly' : 'const'} ${fmtType('cs', e)} ${toPascal(e.key)} = ${fmtVal('cs', e.type, e.defaultValue)}; // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('linux')) {
     outputs.push({
       relPath: 'linux/generated/spina_defaults.rs',
-      content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${LANG_TYPES.rust[e.type]} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
+      content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${fmtType('rust', e)} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
     });
   }
   if (platforms.has('web')) {

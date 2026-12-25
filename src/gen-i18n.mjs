@@ -15,20 +15,32 @@ import { isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
 const SOURCE_LOCALE = 'en';
 const BCP47_RE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?$/;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/;
+const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/;
 
 const extractPlaceholders = (str) => [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort();
 
 const PLURAL_CATEGORIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
+const LEAF_FIELDS = new Set(['value', 'plural', 'description', '$leaf']);
 
-function isStructuredLeaf(obj, allowLegacyFlatLeaf = false) {
+function isStructuredLeaf(obj, allowLegacyFlatLeaf = false, loc = '', fullKey = '') {
   if (!isPlainObject(obj) || typeof obj.value !== 'string') return false;
-  if (obj.description !== undefined && typeof obj.description !== 'string') return false;
-  if (obj.$leaf === true) return true;
+  if (obj.$group === true) return false;
   const keys = Object.keys(obj);
+  if (obj.$leaf === true) {
+    for (const k of keys) if (!LEAF_FIELDS.has(k)) throw new Error(`${loc}.json key "${fullKey}" explicit $leaf forbids unknown field "${k}"`);
+    if (obj.description !== undefined && typeof obj.description !== 'string') throw new Error(`${loc}.json key "${fullKey}.description" must be a string`);
+    return true;
+  }
   if (keys.length === 1 && keys[0] === 'value') return true;
-  if (isPlainObject(obj.plural) && keys.every((k) => k === 'value' || k === 'plural' || k === 'description' || k === '$leaf')) return true;
-  return allowLegacyFlatLeaf && keys.every((k) => k === 'value' || k === 'description');
+  if (Object.hasOwn(obj, 'plural') && obj.plural !== undefined && obj.plural !== null && keys.every((k) => LEAF_FIELDS.has(k))) {
+    if (obj.description !== undefined && typeof obj.description !== 'string') throw new Error(`${loc}.json key "${fullKey}.description" must be a string`);
+    return true;
+  }
+  if (keys.length === 2 && keys.every((k) => k === 'value' || k === 'description') && typeof obj.description === 'string') {
+    if (allowLegacyFlatLeaf) return true;
+    throw new Error(`${loc}.json key "${fullKey}" is ambiguous ({description, value} inside nested catalog); add "$leaf": true or "$group": true`);
+  }
+  return false;
 }
 
 function isJsArrayIndexKey(k) {
@@ -48,16 +60,17 @@ function assertSortedKeys(obj, loc, pathLabel) {
 function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null), allowLegacyFlatLeaf = null) {
   assertSortedKeys(obj, loc, prefix);
   const legacyOk = allowLegacyFlatLeaf ?? (
-    prefix === '' && !Object.values(obj).some((v) => isPlainObject(v) && !isStructuredLeaf(v, true))
+    prefix === '' && !Object.values(obj).some((v) => isPlainObject(v) && (v.$group === true || (!isStructuredLeaf(v, true, loc, '<probe>') && Object.keys(v).some((k) => k !== 'value' && k !== 'description'))))
   );
   for (const k of Object.keys(obj)) {
+    if (k === '$group') continue;
     if (k.length === 0) throw new Error(`contracts/i18n/${loc}.json forbids empty key at "${prefix || '<root>'}"`);
     if (RESERVED_KEYS.has(k)) throw new Error(`contracts/i18n/${loc}.json forbids reserved key "${k}"`);
     if (/[\r\n]/.test(k)) throw new Error(`${loc}.json key must not contain newlines: ${JSON.stringify(k)}`);
     const fullKey = prefix ? `${prefix}.${k}` : k;
     const val = obj[k];
-    if (isPlainObject(val) && !isStructuredLeaf(val, legacyOk && prefix === '')) {
-      if (Object.keys(val).length === 0) {
+    if (isPlainObject(val) && !isStructuredLeaf(val, legacyOk && prefix === '', loc, fullKey)) {
+      if (Object.keys(val).filter((x) => x !== '$group').length === 0) {
         throw new Error(`contracts/i18n/${loc}.json nested group "${fullKey}" must not be empty`);
       }
       flattenI18nTree(val, loc, fullKey, out, legacyOk);
@@ -115,7 +128,7 @@ function normalizeResourceId(key, { lower = false } = {}) {
 const xmlEscape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function androidEscape(s) {
-  let out = xmlEscape(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  let out = xmlEscape(s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/'/g, "\\'"));
   if (/^[@?]/.test(out)) out = `\\${out}`;
   return out;
 }

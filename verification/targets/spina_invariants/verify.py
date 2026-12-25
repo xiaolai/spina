@@ -76,26 +76,25 @@ def verify_vectors_sha() -> Path:
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     if receipt.get("vectors_sha256") != actual:
         raise RuntimeError("proof_receipt.json vectors_sha256 mismatch")
-    if receipt.get("proof_escapes") != 0 or receipt.get("oracle_passed") is not True:
+    exact_int = lambda v: type(v) is int
+    if not exact_int(receipt.get("proof_escapes")) or receipt.get("proof_escapes") != 0 or receipt.get("oracle_passed") is not True:
         raise RuntimeError("proof_receipt.json fails mandatory proof_escapes==0 / oracle_passed==True")
-    nc_tot = receipt.get("negative_controls_total", 0)
-    if not isinstance(nc_tot, int) or nc_tot <= 0 or receipt.get("negative_controls_caught") != nc_tot:
+    nc_tot = receipt.get("negative_controls_total")
+    if not exact_int(nc_tot) or nc_tot <= 0 or not exact_int(receipt.get("negative_controls_caught")) or receipt.get("negative_controls_caught") != nc_tot:
         raise RuntimeError("proof_receipt.json fails mandatory negative control coverage")
-    ora_tot = receipt.get("oracle_scenarios_total", 0)
-    if not isinstance(ora_tot, int) or ora_tot <= 0 or receipt.get("oracle_scenarios_passed") != ora_tot:
+    ora_tot = receipt.get("oracle_scenarios_total")
+    if not exact_int(ora_tot) or ora_tot <= 0 or not exact_int(receipt.get("oracle_scenarios_passed")) or receipt.get("oracle_scenarios_passed") != ora_tot:
         raise RuntimeError("proof_receipt.json fails mandatory oracle scenario coverage")
     target = json.loads((HERE / "target.json").read_text(encoding="utf-8"))
     vecs = json.loads(vec_path.read_text(encoding="utf-8"))
     vec_len = len(vecs.get("vectors") if isinstance(vecs, dict) else vecs)
     ncs = target.get("negative_controls") or []
+    req_int_keys = ("total_functions", "ensures_clauses", "oracle_scenarios_total", "oracle_scenarios_passed", "vector_count")
     if (nc_tot != len(ncs) or not all(isinstance(x, dict) and x.get("caught_by_antt") is True for x in ncs)
         or target.get("oracle_passed") is not True or target.get("zero_proof_escapes") is not True
-        or receipt.get("total_functions") != target.get("total_functions")
-        or receipt.get("ensures_clauses") != target.get("ensures_clauses")
-        or receipt.get("oracle_scenarios_total") != target.get("oracle_scenarios_total")
-        or receipt.get("oracle_scenarios_passed") != target.get("oracle_scenarios_passed")
-        or receipt.get("binary_sha256") != target.get("binary_sha256")
-        or receipt.get("vector_count") != target.get("vector_count")
+        or any(not exact_int(receipt.get(k)) or receipt.get(k) != target.get(k) for k in req_int_keys)
+        or not isinstance(receipt.get("binary_sha256"), str) or not receipt["binary_sha256"]
+        or receipt["binary_sha256"] != target.get("binary_sha256")
         or target.get("vector_count") != vec_len):
         raise RuntimeError("proof_receipt.json disagrees with target.json or vectors.json")
     required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}

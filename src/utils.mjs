@@ -214,14 +214,15 @@ export function writeFileAtomicExcl(absPath, content) {
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.spina-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644);
+  let closed = false;
   try {
-    fs.writeFileSync(fd, content, 'utf8');
-  } finally {
+    if (Buffer.isBuffer(content)) fs.writeFileSync(fd, content);
+    else fs.writeFileSync(fd, content, 'utf8');
     fs.closeSync(fd);
-  }
-  try {
+    closed = true;
     fs.renameSync(tmp, absPath);
   } catch (err) {
+    if (!closed) try { fs.closeSync(fd); } catch {}
     try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }

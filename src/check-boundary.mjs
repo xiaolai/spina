@@ -15,15 +15,39 @@ import { langForPath, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//;
-const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:[^;]*\b(?:any|unknown)\b))/s;
+const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
-const STR_LIT_RE = /`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
-const maskStrings = (s) => s.replace(STR_LIT_RE, (m) => m[0] === '`' ? [...m.matchAll(/\$\{([^}]*)\}/g)].map((e) => ` ${e[1]} `).join(' ') : '""');
+
+function maskStrings(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const q = s[i];
+    if (q === '"' || q === "'") {
+      i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i] === q) break; else i++; }
+      out += '""';
+    } else if (q === '`') {
+      i++;
+      while (i < s.length) {
+        if (s[i] === '\\') { i += 2; continue; }
+        if (s[i] === '`') break;
+        if (s[i] === '$' && s[i + 1] === '{') {
+          i += 2; let d = 1; const start = i;
+          while (i < s.length && d > 0) { if (s[i] === '{') d++; else if (s[i] === '}') d--; i++; }
+          out += ' ' + maskStrings(s.slice(start, Math.max(start, i - 1))) + ' ';
+          continue;
+        }
+        i++;
+      }
+      out += ' ';
+    } else out += q;
+  }
+  return out;
+}
 
 function collectJsonStrings(val, out = []) {
   if (typeof val === 'string') out.push(val);
   else if (Array.isArray(val)) for (const x of val) collectJsonStrings(x, out);
-  else if (val && typeof val === 'object') for (const x of Object.values(val)) collectJsonStrings(x, out);
+  else if (val && typeof val === 'object') for (const [k, v] of Object.entries(val)) { out.push(k); collectJsonStrings(v, out); }
   return out;
 }
 
@@ -124,7 +148,8 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
       const declRe = /((?:@[A-Za-z0-9_]+(?:\([^)]*\))?\s+)*)(?:export\s+)?(?:class|interface)\s+([A-Za-z0-9_]+)/g;
       let dm;
       while ((dm = declRe.exec(stripped)) !== null) {
-        if (!/@Sendable\b/.test(dm[1])) {
+        const decNames = dm[1].replace(/\([^)]*\)/g, ' ');
+        if (!/@Sendable\b/.test(decNames)) {
           errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS DTO "${dm[2]}" in "${rel}" must declare @Sendable closed nominal type`);
         }
       }
@@ -230,7 +255,11 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     }
     const flagSet = new Set();
     let badFlag = null;
-    if (typeof p === 'object' && typeof p?.flags === 'string') {
+    if (typeof p === 'object' && Object.hasOwn(p, 'flags') && p.flags !== undefined) {
+      if (typeof p.flags !== 'string') {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): invalid non-string flags in pattern "${name}"`);
+        continue;
+      }
       for (const ch of p.flags) {
         if ('imsu'.includes(ch)) flagSet.add(ch);
         else { badFlag = ch; break; }

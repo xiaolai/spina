@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
-import { hashContractsDir } from './hash.mjs';
+import { hashContractsDir, hashCoreSources } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
@@ -74,10 +74,10 @@ function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed
   return cell;
 }
 
-function loadCompiledAbiManifest(repoRoot, contractSha256) {
+function loadCompiledAbiManifest(repoRoot, contractSha256, coreSha256) {
   const res = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
   if (!res.ok || res.missing || !isPlainObject(res.value)) return null;
-  if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || res.value.contract_sha256 !== contractSha256 || !isPlainObject(res.value.platforms)) return null;
+  if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || res.value.contract_sha256 !== contractSha256 || res.value.core_sha256 !== coreSha256 || !isPlainObject(res.value.platforms)) return null;
   return res.value.platforms;
 }
 
@@ -126,8 +126,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     const headerPath = path.join(repoRoot, 'core', 'include', 'spina_kernel.h');
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
     let contractSha = '';
-    try { contractSha = hashContractsDir(repoRoot).contractSha256; } catch {}
-    const compiledPlatforms = contractSha ? loadCompiledAbiManifest(repoRoot, contractSha) : null;
+    let coreSha = '';
+    try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot); } catch {}
+    const compiledPlatforms = contractSha ? loadCompiledAbiManifest(repoRoot, contractSha, coreSha) : null;
     const bridgeFiles = {
       macos: 'apple/Generated/SpinaKernelBridge.generated.swift',
       ios: 'apple/Generated/SpinaKernelBridge.generated.swift',
@@ -149,7 +150,8 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         const declared = symRe.test(headerText) && symRe.test(stubText);
         const compiledList = compiledPlatforms && Array.isArray(compiledPlatforms[platform]) ? compiledPlatforms[platform] : null;
         const compiledVerified = Boolean(compiledList && compiledList.includes(sym));
-        const available = Boolean(tc[platform]) && (!declared ? true : Boolean(compiledList));
+        const observableFail = !declared || (Boolean(compiledList) && !compiledVerified);
+        const available = observableFail ? true : Boolean(tc[platform]) && Boolean(compiledList);
         const missingReason = !tc[platform] ? `${platform}-toolchain` : 'compiled-abi-manifest (generated/abi-verified.json)';
         cells.push(makeCell(
           'cabi_x_platform', sym, platform, true, available ? '' : missingReason,
@@ -174,11 +176,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     if (c.status === 'FAIL') failCount++;
     else if (c.status === 'UNPROVISIONED') unprovisionedCount++;
   }
-  if (detected.overrideActive && mode === 'release') failCount++;
-
   const modeCode = mode === 'release' ? 1 : 0;
-  const verdictCode = evaluateMatrixGate(modeCode, failCount, unprovisionedCount, 0);
-  if (failCount > 0 && !(detected.overrideActive && mode === 'release' && failCount === 1)) {
+  const overrideFail = detected.overrideActive && mode === 'release';
+  const verdictCode = overrideFail ? GATE_VERDICT.GATE_FAIL : evaluateMatrixGate(modeCode, failCount, unprovisionedCount, 0);
+  if (failCount > 0) {
     errors.push(`${failCount} cell(s) resolved to FAIL`);
   }
   if (unprovisionedCount > 0 && mode === 'release') {

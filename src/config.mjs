@@ -182,7 +182,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     const norm = typeof rf === 'string' ? path.posix.normalize(rf.replace(/\\/g, '/')) : '';
     if (typeof rf !== 'string' || rf.trim() === '') {
       errors.push('guards.ratchet_file must be a non-empty string');
-    } else if (path.isAbsolute(rf) || path.win32.isAbsolute(rf) || /^[a-zA-Z]:/.test(rf) || rf.startsWith('-') || norm === '..' || norm.startsWith('../')) {
+    } else if (rf.includes('\\') || path.isAbsolute(rf) || path.win32.isAbsolute(rf) || /^[a-zA-Z]:/.test(rf) || rf.startsWith('-') || norm === '..' || norm.startsWith('../')) {
       errors.push(`guards.ratchet_file must be a safe repo-relative path: ${JSON.stringify(rf)}`);
     }
   }
@@ -290,7 +290,7 @@ export function loadSpinaConfig(repoRoot, options = {}) {
   let fd = null;
   try {
     assertNoSymlinkEscape(repoRoot, tomlPath);
-    fd = fs.openSync(tomlPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    fd = fs.openSync(tomlPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     if (!fs.fstatSync(fd).isFile()) throw new Error('spina.toml must be a regular file');
     rawText = fs.readFileSync(fd, 'utf8');
   } catch (err) {

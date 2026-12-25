@@ -90,12 +90,18 @@ function checkGroupCollisions(entries, groupName) {
   }
 }
 
-export function extractGroup(root, groupObj, groupName) {
+export function extractGroup(root, groupObj, groupName, inheritedType = null) {
   if (!isPlainObject(groupObj)) {
     throw new Error(`Missing or invalid token group "${groupName}"`);
   }
   const allowedTypes = GROUP_EXPECTED_TYPES[groupName] ?? null;
-  const groupType = typeof groupObj.$type === 'string' ? groupObj.$type : null;
+  let groupType = inheritedType;
+  if (Object.hasOwn(groupObj, '$type')) {
+    if (typeof groupObj.$type !== 'string' || groupObj.$type.length === 0) {
+      throw new Error(`Invalid group $type ${JSON.stringify(groupObj.$type)} for "${groupName}"`);
+    }
+    groupType = groupObj.$type;
+  }
   if (groupType && allowedTypes && !allowedTypes.has(groupType)) {
     throw new Error(`Invalid group $type ${JSON.stringify(groupType)} for "${groupName}"`);
   }
@@ -110,11 +116,15 @@ export function extractGroup(root, groupObj, groupName) {
     if (!isPlainObject(val) || !Object.hasOwn(val, '$value')) {
       throw new Error(`Invalid token "${groupName}.${key}": expected DTCG object with $value`);
     }
-    const leafType = val.$type !== undefined ? val.$type : groupType;
-    if (leafType !== null) {
-      if (typeof leafType !== 'string' || (allowedTypes && !allowedTypes.has(leafType))) {
-        throw new Error(`Invalid $type ${JSON.stringify(leafType)} for token "${groupName}.${key}"`);
+    let leafType = groupType;
+    if (Object.hasOwn(val, '$type')) {
+      if (typeof val.$type !== 'string' || val.$type.length === 0) {
+        throw new Error(`Invalid $type ${JSON.stringify(val.$type)} for token "${groupName}.${key}"`);
       }
+      leafType = val.$type;
+    }
+    if (leafType !== null && allowedTypes && !allowedTypes.has(leafType)) {
+      throw new Error(`Invalid $type ${JSON.stringify(leafType)} for token "${groupName}.${key}"`);
     }
     const resolved = resolveTokenRef(root, val.$value, new Set(), leafType);
     if (resolved.type !== null && allowedTypes && !allowedTypes.has(resolved.type)) {
@@ -143,18 +153,18 @@ export function parsePxNumber(val, name) {
 }
 
 export function parseDurationMs(val, name) {
-  let num = NaN;
-  if (typeof val === 'number') {
-    num = Math.round(val);
-  } else if (isPlainObject(val) && typeof val.value === 'number') {
-    if (val.unit === 'ms') num = Math.round(val.value);
-    else if (val.unit === 's') num = Math.round(val.value * 1000);
+  let raw = NaN;
+  if (typeof val === 'number') raw = val;
+  else if (isPlainObject(val) && typeof val.value === 'number') {
+    if (val.unit === 'ms') raw = val.value;
+    else if (val.unit === 's') raw = val.value * 1000;
   } else if (typeof val === 'string') {
     const ms = val.match(/^(\d+(?:\.\d+)?)ms$/);
-    if (ms) num = Math.round(Number(ms[1]));
+    if (ms) raw = Number(ms[1]);
     const sec = val.match(/^(\d+(?:\.\d+)?)s$/);
-    if (sec) num = Math.round(Number(sec[1]) * 1000);
+    if (sec) raw = Number(sec[1]) * 1000;
   }
+  const num = Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : NaN;
   if (!Number.isFinite(num) || num < 0 || num > MAX_INT32_MS) {
     throw new Error(`Invalid duration for ${name}: ${JSON.stringify(val)} (expected 0..${MAX_INT32_MS}ms)`);
   }
@@ -194,8 +204,13 @@ function validateTokensDoc(tokens) {
   const fontSize = extractGroup(tokens, tokens.fontSize, 'fontSize');
   const motion = extractGroup(tokens, tokens.motion, 'motion');
   if (!isPlainObject(tokens.color)) throw new Error('Missing color group in contracts/tokens.json');
-  const lightColors = extractGroup(tokens, tokens.color.light, 'color.light');
-  const darkColors = extractGroup(tokens, tokens.color.dark, 'color.dark');
+  let colorType = null;
+  if (Object.hasOwn(tokens.color, '$type')) {
+    if (typeof tokens.color.$type !== 'string' || tokens.color.$type.length === 0) throw new Error(`Invalid group $type ${JSON.stringify(tokens.color.$type)} for "color"`);
+    colorType = tokens.color.$type;
+  }
+  const lightColors = extractGroup(tokens, tokens.color.light, 'color.light', colorType);
+  const darkColors = extractGroup(tokens, tokens.color.dark, 'color.dark', colorType);
   validateColorParity(lightColors, darkColors);
   return { space, radius, shadow, fontSize, motion, lightColors, darkColors };
 }
@@ -313,12 +328,21 @@ export function generateTokens(config, tokensDoc, contractSha256) {
     outputs.push({ relPath: 'windows/Generated/SpinaTokens.generated.xaml', content: renderWinUIXaml(parsed, typeName, generatedBanner(contractSha256, 'xml')) });
   }
   if (platforms.has('linux')) {
-    const gtk = [
-      generatedBanner(contractSha256, 'css'),
-      ...parsed.lightColors.map(([k, v]) => `@define-color ${appPrefix.replace(/-/g, '_')}_${camelToSnake(k)} ${parseHexColor(v, `color.light.${k}`)};`),
-      ...parsed.darkColors.map(([k, v]) => `@define-color ${appPrefix.replace(/-/g, '_')}_dark_${camelToSnake(k)} ${parseHexColor(v, `color.dark.${k}`)};`),
-      ...renderCssVars(parsed, appPrefix, { ...cssOpts, darkWindowSelector: `window.${appPrefix}-dark` }),
-    ].join('\n');
+    const gtkPrefix = appPrefix.replace(/-/g, '_');
+    const seenGtk = new Set();
+    const lightLines = parsed.lightColors.map(([k, v]) => {
+      const name = `${gtkPrefix}_${camelToSnake(k)}`;
+      if (seenGtk.has(name)) throw new Error(`GTK color collision: ${name}`);
+      seenGtk.add(name);
+      return `@define-color ${name} ${parseHexColor(v, `color.light.${k}`)};`;
+    });
+    const darkLines = parsed.darkColors.map(([k, v]) => {
+      const name = `${gtkPrefix}_dark_${camelToSnake(k)}`;
+      if (seenGtk.has(name)) throw new Error(`GTK light/dark color collision: ${name}`);
+      seenGtk.add(name);
+      return `@define-color ${name} ${parseHexColor(v, `color.dark.${k}`)};`;
+    });
+    const gtk = [generatedBanner(contractSha256, 'css'), ...lightLines, ...darkLines, ...renderCssVars(parsed, appPrefix, { ...cssOpts, darkWindowSelector: `window.${appPrefix}-dark` })].join('\n');
     outputs.push({ relPath: 'linux/generated/spina-tokens.generated.css', content: gtk });
   }
   if (platforms.has('web')) {

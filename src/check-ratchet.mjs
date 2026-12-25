@@ -55,7 +55,7 @@ function storePlatformBucket(rel) {
   const appleRoots = new Set(['macos', 'ios', 'apple']);
   if (appleRoots.has(parts[0]) || (parts[0] === 'clients' && appleRoots.has(parts[1]))) return 'apple';
   if (nonApple.has(parts[0]) || (parts[0] === 'clients' && nonApple.has(parts[1]))) return parts[0] === 'clients' ? parts[1] : parts[0];
-  if (rel.endsWith('.swift') && ['shared', 'sources', 'extensions'].includes(parts[0])) return 'apple';
+  if (rel.endsWith('.swift') && (['shared', 'sources', 'extensions'].includes(parts[0]) || (parts[0] === 'clients' && ['shared', 'sources', 'extensions'].includes(parts[1])))) return 'apple';
   return parts[0] === '.' ? 'root' : parts[0];
 }
 
@@ -106,7 +106,7 @@ function readGitRatchetBaseline(repoRoot, ratchetFile, mode) {
     inGit = true;
   } catch (err) {
     if (explicitRef) return { inGit: false, explicitRef, text: null, ref: null, error: `INV_ONE_OWNER_RATCHET: SPINA_RATCHET_BASE_REF="${explicitRef}" requires a git repository` };
-    if (hasDotGit || mode === 'release' || err?.code === 'ENOENT') {
+    if (hasDotGit || err?.code === 'ENOENT') {
       return { inGit: hasDotGit, explicitRef, text: null, ref: null, error: `INV_ONE_OWNER_RATCHET: git unavailable or failed while verifying ratchet baseline` };
     }
     return { inGit: false, explicitRef, text: null, ref: null, error: null };
@@ -225,6 +225,18 @@ const GO_STDLIB_ROOTS = new Set([
   'unicode', 'unique', 'unsafe', 'weak',
 ]);
 
+const GO_STDLIB_SUBS = Object.freeze({
+  net: new Set(['http', 'mail', 'netip', 'rpc', 'smtp', 'textproto', 'url']),
+  crypto: new Set(['aes', 'cipher', 'des', 'dsa', 'ecdh', 'ecdsa', 'ed25519', 'elliptic', 'fips140', 'hkdf', 'hmac', 'md5', 'mlkem', 'pbkdf2', 'rand', 'rc4', 'rsa', 'sha1', 'sha256', 'sha3', 'sha512', 'subtle', 'tls', 'x509']),
+  encoding: new Set(['ascii85', 'asn1', 'base32', 'base64', 'binary', 'csv', 'gob', 'hex', 'json', 'pem', 'xml']),
+  go: new Set(['ast', 'build', 'constant', 'doc', 'format', 'importer', 'parser', 'printer', 'scanner', 'token', 'types']),
+});
+const isGoStdlib = (imp) => {
+  const segs = imp.split('/');
+  if (!GO_STDLIB_ROOTS.has(segs[0])) return false;
+  if (segs.length > 1 && Object.hasOwn(GO_STDLIB_SUBS, segs[0])) return GO_STDLIB_SUBS[segs[0]].has(segs[1]);
+  return true;
+};
 function parseGoModules(repoRoot, errors) {
   const mods = [];
   for (const candidate of [path.join(repoRoot, 'go.mod'), path.join(repoRoot, 'daemon', 'go.mod')]) {
@@ -292,10 +304,9 @@ function checkGoArchDag(repoRoot, errors) {
 
       if (isPkgOrSub(relDir, 'pkg/brand')) {
         for (const imp of allImports) {
-          const root = imp.split('/')[0];
           const isLocal = localImports.includes(imp);
           const isReplaced = [...modInfo.replaced].some((r) => imp === r || imp.startsWith(`${r}/`));
-          if (!GO_STDLIB_ROOTS.has(root) || isLocal || isReplaced) {
+          if (!isGoStdlib(imp) || isLocal || isReplaced) {
             errors.push(`Go ArchDAG Layer 0 violation: ${rel} must be stdlib-only (imported ${imp})`);
           }
         }
@@ -366,10 +377,14 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     }
   }
   for (const [grpKey, grp] of storeGroups.entries()) {
-    const hasAggCap = Object.hasOwn(storeAggCaps, grpKey) ? 1 : 0;
-    const code = checkStoreBudget(0, grp.total, hasAggCap, Number.MAX_SAFE_INTEGER, storeAggCaps[grpKey] ?? 0);
+    const baseStore = grpKey.slice(grpKey.indexOf(':') + 1);
+    const candKeys = [grpKey, ...new Set(grp.files.map((f) => `${path.posix.dirname(f).split('/')[0]}:${baseStore}`))];
+    const matchedCaps = candKeys.filter((k) => Object.hasOwn(storeAggCaps, k)).map((k) => storeAggCaps[k]);
+    const hasAggCap = matchedCaps.length > 0 ? 1 : 0;
+    const aggCap = matchedCaps.length > 0 ? Math.min(...matchedCaps) : 0;
+    const code = checkStoreBudget(0, grp.total, hasAggCap, Number.MAX_SAFE_INTEGER, aggCap);
     if (code === BUDGET_CODES.FAIL_AGG_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC across [${grp.files.join(', ')}] (max ${LIMITS.NATIVE_STORE_AGG_LOC})`);
-    else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC (exceeds ratchet cap ${storeAggCaps[grpKey]})`);
+    else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC (exceeds ratchet cap ${aggCap})`);
   }
   const goChecked = checkGoArchDag(repoRoot, errors);
 
