@@ -54,6 +54,16 @@ function hasAndroidBuildTool(androidHome) {
   } catch { return false; }
 }
 
+export function detectLocalRustTargets() {
+  if (!hasBinary('rustup')) return [];
+  try {
+    const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export function detectToolchains() {
   if (process.env.SPINA_TOOLCHAINS_OVERRIDE) {
     const allowed = new Set(process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean));
@@ -281,7 +291,7 @@ function exportedSymbolsMatch(binPath, expectedSyms) {
   } catch { return false; }
 }
 
-function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests) {
+export function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests) {
   if (!isPlainObject(rec) || typeof rec.artifact_path !== 'string' || typeof rec.artifact_sha256 !== 'string' || !Array.isArray(rec.symbols)) return null;
   if (!/^[0-9a-f]{64}$/.test(rec.artifact_sha256) || seenDigests.has(rec.artifact_sha256)) return null;
   let safe;
@@ -341,6 +351,25 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
   ];
 
+  const p = resolvePaths(config);
+  const allPlatformPrefixes = ['apple', 'android', 'harmony', 'windows', 'linux', 'web'].map((k) => `${p[k]}/`);
+  const sharedPrefixes = [`${p.core}/`, `${p.core_rt}/`, `${p.daemon}/`, 'contracts/', 'generated/'];
+  const cleanGenDetail = (platform, res) => {
+    const errs = res?.errors ?? [];
+    if (errs.length === 0) return 'missing verifier result for INV_SPINA_CLEAN_GEN';
+    const platKey = platform === 'macos' || platform === 'ios' ? 'apple' : platform;
+    const platPrefix = `${p[platKey]}/`;
+    const platErr = errs.find((e) => e.includes(platPrefix));
+    if (platErr) return platErr;
+    const platDrift = (res?.drifted ?? []).find((d) => d.startsWith(platPrefix));
+    if (platDrift) return `drifted artifact: ${platDrift}`;
+    const sharedErr = errs.find((e) => sharedPrefixes.some((sp) => e.includes(sp)) || e.includes('spina.lock'));
+    if (sharedErr && !allPlatformPrefixes.some((pp) => pp !== platPrefix && sharedErr.includes(pp))) {
+      return `shared contract/lock error: ${sharedErr}`;
+    }
+    return `shared/cross-platform INV_SPINA_CLEAN_GEN failure (${errs.length} error(s))`;
+  };
+
   // 1. (platform × verifier) static/contract matrix
   for (const platform of config.platforms) {
     for (const v of verifierNames) {
@@ -351,9 +380,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       }
       const passed = res ? Boolean(res.ok) : false;
       const available = Object.hasOwn(tc, platform) ? Boolean(tc[platform]) : false;
+      const detail = passed ? '' : (v === 'INV_SPINA_CLEAN_GEN' ? cleanGenDetail(platform, res) : (res?.errors?.[0] ?? `missing verifier result for ${v}`));
       cells.push(makeCell(
         'platform_x_verifier', platform, v, true, available ? '' : `${platform}-toolchain`,
-        available, passed, passed ? '' : (res?.errors?.[0] ?? `missing verifier result for ${v}`),
+        available, passed, detail,
       ));
     }
   }
@@ -361,7 +391,6 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   // 2. (c_abi_symbol × platform) — separates declaration vs compiled-symbol verification!
   let abiHashFailed = false;
   if (config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
-    const p = resolvePaths(config);
     const headerPath = path.join(repoRoot, p.core, 'include', 'spina_kernel.h');
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
     let contractSha = '';

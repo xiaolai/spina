@@ -120,7 +120,11 @@ function main() {
     console.log(JSON.stringify(res, null, 2));
   } else {
     console.log(`${res.ok ? 'PASS' : 'FAIL'} spina check --mode ${mode}${res.app_name ? ` (${res.app_name})` : ''}`);
-    for (const [k, v] of Object.entries(res.invariants)) console.log(`  [${v.verdict ?? (v.ok ? 'PASS' : 'FAIL')}] ${k}`);
+    for (const [k, v] of Object.entries(res.invariants)) {
+      const tag = v.verdict ?? (v.ok ? 'PASS' : 'FAIL');
+      const note = tag === 'NOT_APPLICABLE' && v.skipped_reason ? ` (${v.skipped_reason})` : '';
+      console.log(`  [${tag}] ${k}${note}`);
+    }
     for (const w of res.cell_matrix?.warnings ?? []) console.log(`  WARN ${w}`);
     for (const e of res.errors) console.error(`  ERR ${e}`);
   }

@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { BUDGET_CODES, LIMITS, resolvePaths } from './constants.mjs';
+import { ALLOWED_RATCHET_KEYS, BUDGET_CODES, LIMITS, resolvePaths } from './constants.mjs';
 import { validateSchemaDoc } from './gen-defaults.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { extractGoImports } from './lexer.mjs';
@@ -70,8 +70,18 @@ function normalizeRatchetKey(section, key) {
   return path.posix.normalize(key.replace(/\\/g, '/'));
 }
 
+const ALLOWED_RATCHET_SET = new Set(ALLOWED_RATCHET_KEYS);
+
 function validateRatchetObject(obj, label) {
   if (!isPlainObject(obj)) return `${label} must be a plain JSON object`;
+  for (const k of Object.keys(obj)) {
+    if (!ALLOWED_RATCHET_SET.has(k)) {
+      return `unknown key "${k}" in ${label} (allowed: ${ALLOWED_RATCHET_KEYS.join(', ')})`;
+    }
+  }
+  if (Object.hasOwn(obj, 'schema_version') && obj.schema_version !== 1) {
+    return `unsupported schema_version ${JSON.stringify(obj.schema_version)} in ${label} (expected 1)`;
+  }
   for (const section of ['store_files', 'store_aggregates', 'go_files']) {
     const map = obj[section];
     if (map === undefined) continue;
@@ -443,6 +453,38 @@ function checkGoArchDag(repoRoot, inv, errors, daemonRoot = 'daemon') {
   return checked;
 }
 
+/** Scan store files, store aggregate groups, and non-test Go daemon files in a repo. */
+export function scanStoreAndGoLocs(repoRoot, config, { inventory = null } = {}) {
+  const inv = inventory ?? inventoryRepo(repoRoot);
+  const p = resolvePaths(config);
+  const storeGroups = new Map();
+  const legacyGroups = new Map();
+  const storeFileLocs = new Map();
+  const goFileLocs = new Map();
+  let filesScanned = 0;
+  for (const abs of inv.files) {
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    const baseStore = storeBaseName(rel);
+    if (baseStore) {
+      filesScanned++;
+      const loc = countLoc(abs);
+      storeFileLocs.set(rel, loc);
+      const groupKey = `${storePlatformBucket(rel, p)}:${baseStore}`;
+      const grp = storeGroups.get(groupKey) ?? { total: 0, files: [] };
+      grp.total += loc; grp.files.push(rel); storeGroups.set(groupKey, grp);
+      const topDir = path.posix.dirname(rel).split('/')[0];
+      const legKey = `${topDir === '.' ? 'root' : topDir}:${baseStore}`;
+      const lgrp = legacyGroups.get(legKey) ?? { total: 0, files: [] };
+      lgrp.total += loc; lgrp.files.push(rel); legacyGroups.set(legKey, lgrp);
+    }
+    if (rel.endsWith('.go') && !rel.endsWith('_test.go')) {
+      filesScanned++;
+      goFileLocs.set(rel, countLoc(abs));
+    }
+  }
+  return { storeFileLocs, storeGroups, legacyGroups, goFileLocs, filesScanned, readErrors: inv.readErrors };
+}
+
 export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
   const errors = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
@@ -475,39 +517,19 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
   const goCaps = normCapMap('go_files', ratchet.data?.go_files);
 
   const p = resolvePaths(config);
-  const storeGroups = new Map();
-  const legacyGroups = new Map();
-  const storeFileLocs = new Map();
-  const goFileLocs = new Map();
-  let filesScanned = 0;
-  for (const abs of inv.files) {
-    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    const baseStore = storeBaseName(rel);
-    if (baseStore) {
-      filesScanned++;
-      const loc = countLoc(abs);
-      storeFileLocs.set(rel, loc);
-      const hasFileCap = Object.hasOwn(storeFileCaps, rel) ? 1 : 0;
-      const code = checkStoreBudget(loc, 0, hasFileCap, storeFileCaps[rel] ?? 0, Number.MAX_SAFE_INTEGER);
-      if (code === BUDGET_CODES.FAIL_FILE_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds native store ceiling ${LIMITS.NATIVE_STORE_FILE_LOC})`);
-      else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds ratchet cap ${storeFileCaps[rel]})`);
-      const groupKey = `${storePlatformBucket(rel, p)}:${baseStore}`;
-      const grp = storeGroups.get(groupKey) ?? { total: 0, files: [] };
-      grp.total += loc; grp.files.push(rel); storeGroups.set(groupKey, grp);
-      const topDir = path.posix.dirname(rel).split('/')[0];
-      const legKey = `${topDir === '.' ? 'root' : topDir}:${baseStore}`;
-      const lgrp = legacyGroups.get(legKey) ?? { total: 0, files: [] };
-      lgrp.total += loc; lgrp.files.push(rel); legacyGroups.set(legKey, lgrp);
-    }
-    if (rel.endsWith('.go') && !rel.endsWith('_test.go')) {
-      filesScanned++;
-      const loc = countLoc(abs);
-      goFileLocs.set(rel, loc);
-      const hasGoCap = Object.hasOwn(goCaps, rel) ? 1 : 0;
-      const code = checkGoDaemonFile(loc, hasGoCap, goCaps[rel] ?? 0);
-      if (code === BUDGET_CODES.FAIL_FILE_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (max ${LIMITS.GO_DAEMON_FILE_LOC})`);
-      else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (exceeds ratchet cap ${goCaps[rel]})`);
-    }
+  const scan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv });
+  const { storeGroups, legacyGroups, storeFileLocs, goFileLocs, filesScanned } = scan;
+  for (const [rel, loc] of storeFileLocs.entries()) {
+    const hasFileCap = Object.hasOwn(storeFileCaps, rel) ? 1 : 0;
+    const code = checkStoreBudget(loc, 0, hasFileCap, storeFileCaps[rel] ?? 0, Number.MAX_SAFE_INTEGER);
+    if (code === BUDGET_CODES.FAIL_FILE_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds native store ceiling ${LIMITS.NATIVE_STORE_FILE_LOC})`);
+    else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds ratchet cap ${storeFileCaps[rel]})`);
+  }
+  for (const [rel, loc] of goFileLocs.entries()) {
+    const hasGoCap = Object.hasOwn(goCaps, rel) ? 1 : 0;
+    const code = checkGoDaemonFile(loc, hasGoCap, goCaps[rel] ?? 0);
+    if (code === BUDGET_CODES.FAIL_FILE_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (max ${LIMITS.GO_DAEMON_FILE_LOC})`);
+    else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (exceeds ratchet cap ${goCaps[rel]})`);
   }
   if (ratchet.data && ratchet.onboarding) {
     verifyOnboardingCaps(ratchet.data, storeFileLocs, storeGroups, legacyGroups, goFileLocs, errors);

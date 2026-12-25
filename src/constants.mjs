@@ -70,6 +70,14 @@ export const CABI_BYTES_SYMBOLS = Object.freeze([
   'spina_buf_free',
 ]);
 
+/** Allowed top-level keys in `spina.ratchet.json` (B3 strict allowlist). */
+export const ALLOWED_RATCHET_KEYS = Object.freeze([
+  'schema_version',
+  'store_files',
+  'store_aggregates',
+  'go_files',
+]);
+
 /** Architectural ceiling constants (INV_ONE_OWNER_RATCHET). */
 export const LIMITS = Object.freeze({
   NATIVE_STORE_FILE_LOC: 500,

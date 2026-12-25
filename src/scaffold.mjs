@@ -12,6 +12,7 @@ import {
   DEFAULT_LEAK_PATTERNS_REF,
   DEFAULT_PLATFORMS,
   SPINA_SCHEMA_VERSION,
+  resolvePaths,
 } from './constants.mjs';
 import { defaultAdaptiveDoc } from './adaptive.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
@@ -65,10 +66,11 @@ const defaultI18nZh = (appName) => ({ 'app.greeting': { $leaf: true, description
 
 function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs = null) {
   const platforms = new Set(config.platforms);
+  const p = resolvePaths(config);
   if (config.archetype === 'inproc' && config.core.audio_rt) {
     writeIfMissing(
       targetDir,
-      path.join(targetDir, 'core-rt', 'src', 'lib.rs'),
+      path.join(targetDir, p.core_rt, 'src', 'lib.rs'),
       [
         '#![no_std]',
         '#![deny(clippy::panic, clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::integer_division)]',
@@ -86,7 +88,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs =
     if (platforms.has('harmony')) {
       writeIfMissing(
         targetDir,
-        path.join(targetDir, 'harmony', 'native', 'ohaudio_bridge.cpp'),
+        path.join(targetDir, p.harmony, 'native', 'ohaudio_bridge.cpp'),
         '#include <ohaudio/native_audiostreambuilder.h>\n// C++ NDK OHAudio RT bypass calling Rust extern "C" SPSC buffer.\nvoid spina_setup_ohaudio(OH_AudioStreamBuilder *b, OH_AudioRenderer_Callbacks cb, void *ctx) { OH_AudioStreamBuilder_SetRendererCallback(b, cb, ctx); }\n',
         created, createdDirs,
       );
@@ -94,7 +96,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs =
     if (platforms.has('web')) {
       writeIfMissing(
         targetDir,
-        path.join(targetDir, 'web', 'src', 'spina-audio-worklet.ts'),
+        path.join(targetDir, p.web, 'src', 'spina-audio-worklet.ts'),
         '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\ndeclare class AudioWorkletProcessor { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean; }\ndeclare function registerProcessor(name: string, ctor: new () => AudioWorkletProcessor): void;\nclass SpinaAudioProcessor extends AudioWorkletProcessor { override process(): boolean { return true; } }\nregisterProcessor("spina-rt", SpinaAudioProcessor);\n',
         created, createdDirs,
       );
@@ -102,7 +104,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs =
     if (platforms.has('linux')) {
       writeIfMissing(
         targetDir,
-        path.join(targetDir, 'linux', 'src', 'audio_pipewire.rs'),
+        path.join(targetDir, p.linux, 'src', 'audio_pipewire.rs'),
         '// Linux RT audio runs on pipewire-rs StreamListener::process (never glib::timeout_add*).\n',
         created, createdDirs,
       );
@@ -121,19 +123,19 @@ function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs =
   if (platforms.has('harmony')) {
     writeIfMissing(
       targetDir,
-      path.join(targetDir, 'harmony', 'entry', 'src', 'main', 'ets', 'dto', 'AppStateDTO.ets'),
+      path.join(targetDir, p.harmony, 'entry', 'src', 'main', 'ets', 'dto', 'AppStateDTO.ets'),
       '@Sendable\nexport interface AppStateDTO {\n  readonly ready: boolean;\n}\n',
       created, createdDirs,
     );
   }
 
   // Ensure declared wiring command exists in at least one shell file.
-  const boot = platforms.has('web') ? ['web/src/app.ts', 'export function bootApp(): string { return "spina.ping"; }\n']
-    : (platforms.has('macos') || platforms.has('ios')) ? ['apple/Sources/AppBoot.swift', 'public func bootApp() -> String { "spina.ping" }\n']
-    : platforms.has('android') ? ['android/src/AppBoot.kt', 'fun bootApp(): String = "spina.ping"\n']
-    : platforms.has('linux') ? ['linux/src/app.rs', 'pub fn boot_app() -> &\'static str { "spina.ping" }\n']
-    : platforms.has('windows') ? ['windows/AppBoot.cs', 'public static class AppBoot { public static string Boot() => "spina.ping"; }\n']
-    : platforms.has('harmony') ? ['harmony/entry/src/main/ets/AppBoot.ets', 'export function bootApp(): string { return "spina.ping"; }\n'] : null;
+  const boot = platforms.has('web') ? [`${p.web}/src/app.ts`, 'export function bootApp(): string { return "spina.ping"; }\n']
+    : (platforms.has('macos') || platforms.has('ios')) ? [`${p.apple}/Sources/AppBoot.swift`, 'public func bootApp() -> String { "spina.ping" }\n']
+    : platforms.has('android') ? [`${p.android}/src/AppBoot.kt`, 'fun bootApp(): String = "spina.ping"\n']
+    : platforms.has('linux') ? [`${p.linux}/src/app.rs`, 'pub fn boot_app() -> &\'static str { "spina.ping" }\n']
+    : platforms.has('windows') ? [`${p.windows}/AppBoot.cs`, 'public static class AppBoot { public static string Boot() => "spina.ping"; }\n']
+    : platforms.has('harmony') ? [`${p.harmony}/entry/src/main/ets/AppBoot.ets`, 'export function bootApp(): string { return "spina.ping"; }\n'] : null;
   if (boot) writeIfMissing(targetDir, path.join(targetDir, boot[0]), boot[1], created, createdDirs);
 }
 
@@ -232,17 +234,18 @@ export function initProject(targetDir, opts) {
       writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'zh-Hans.json'), JSON.stringify(defaultI18nZh(config.app_name), null, 2) + '\n', created, createdDirs);
     }
 
+    const p = resolvePaths(config);
     if (config.archetype === 'inproc') {
       writeIfMissing(
         targetDir,
-        path.join(targetDir, 'core', 'src', 'lib.rs'),
+        path.join(targetDir, p.core, 'src', 'lib.rs'),
         '// Control-plane reducer crate (catch_unwind mandatory at extern "C" boundaries only).\npub fn handle_command(cmd: &str) -> &str { if cmd == "spina.ping" { "pong" } else { "unknown" } }\n',
         created, createdDirs,
       );
     } else {
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`, created, createdDirs);
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'service', 'ping', 'ping.go'), 'package ping\n\nconst Command = "spina.ping"\n', created, createdDirs);
-      writeIfMissing(targetDir, path.join(targetDir, 'daemon', 'internal', 'gateway', 'http.go'), `package gateway\n\nimport "example.com/${config.app_name}/daemon/internal/service/ping"\n\nfunc PingCommand() string { return ping.Command }\n`, created, createdDirs);
+      writeIfMissing(targetDir, path.join(targetDir, p.daemon, 'go.mod'), `module example.com/${config.app_name}/daemon\n\ngo 1.23\n`, created, createdDirs);
+      writeIfMissing(targetDir, path.join(targetDir, p.daemon, 'internal', 'service', 'ping', 'ping.go'), 'package ping\n\nconst Command = "spina.ping"\n', created, createdDirs);
+      writeIfMissing(targetDir, path.join(targetDir, p.daemon, 'internal', 'gateway', 'http.go'), `package gateway\n\nimport "example.com/${config.app_name}/daemon/internal/service/ping"\n\nfunc PingCommand() string { return ping.Command }\n`, created, createdDirs);
     }
 
     scaffoldPlatformExtras(targetDir, config, created, createdDirs);

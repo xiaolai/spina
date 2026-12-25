@@ -132,6 +132,7 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
     return {
       invariant: 'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
       ok: true,
+      verdict: 'NOT_APPLICABLE',
       skipped_reason: 'adaptive contract not enabled',
       errors: [],
       findings: [],
