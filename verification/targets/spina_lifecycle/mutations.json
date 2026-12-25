@@ -1,0 +1,50 @@
+[
+  {
+    "id": "m01_upgrade_masks_local_edit",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (localEditDetected > 0) return 4;\n  if (contractChanged > 0) return 2;",
+    "new": "  if (bannerChanged > 0) return 1;\n  if (localEditDetected > 0) return 4;\n  if (contractChanged > 0) return 2;"
+  },
+  {
+    "id": "m02_upgrade_masks_contract_drift",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (contractChanged > 0) return 2;\n  if (semanticBodyChanged > 0) return 3;",
+    "new": "  if (semanticBodyChanged > 0) return 3;\n  if (contractChanged > 0) return 2;"
+  },
+  {
+    "id": "m03_upgrade_semantic_as_banner",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (semanticBodyChanged > 0) return 3;",
+    "new": "  if (semanticBodyChanged > 0) return 1;"
+  },
+  {
+    "id": "m04_tighten_relaxes_cap",
+    "file": "src/lifecycle.mjs",
+    "old": "  return measuredLoc < prevCap ? measuredLoc : prevCap;",
+    "new": "  return measuredLoc > prevCap ? measuredLoc : prevCap;"
+  },
+  {
+    "id": "m05_gate_release_allows_dirty",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (mode === 1 && (unprovisionedCount > 0 || dirty > 0)) return 1;",
+    "new": "  if (mode === 1 && unprovisionedCount > 0) return 1;"
+  },
+  {
+    "id": "m06_gate_release_allows_unprov",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (mode === 1 && (unprovisionedCount > 0 || dirty > 0)) return 1;",
+    "new": "  if (mode === 1 && dirty > 0) return 1;"
+  },
+  {
+    "id": "m07_remove_allows_last_platform",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (remainingCount < 1) return 1;",
+    "new": "  if (remainingCount < 0) return 1;"
+  },
+  {
+    "id": "m08_remove_allows_macos_tcc_dep",
+    "file": "src/lifecycle.mjs",
+    "old": "  if (isMacosTccDep > 0) return 2;",
+    "new": "  if (isMacosTccDep > 1) return 2;"
+  }
+]

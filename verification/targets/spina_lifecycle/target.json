@@ -1,0 +1,84 @@
+{
+  "target": "spina_lifecycle",
+  "crate": "spina_lifecycle",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 4,
+  "ensures_clauses": 26,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_sha256": "21024e138a32dc8d2328cbd992d38d42ad2a40c473dfe94cd90d479bbf02a604",
+  "oracle_completed_at": "2026-12-25T10:50:41.981198Z",
+  "vectors_frozen_at": "2026-12-25T10:50:49.439167Z",
+  "oracle_scenarios_total": 57,
+  "oracle_scenarios_passed": 57,
+  "binary_sha256": "b6c3f43ff25bfac0f89cc28bd9fcad4f1a8ddd18f52788205917388307567356",
+  "vectors_sha256": "80af19c6277b226e2d9df2bcc6c065db6581e5b380aef3e0e4fd3e1b8023436e",
+  "vector_count": 86,
+  "inputs": {
+    "BUILD.bazel": "6ad4ed4064e8acae61db0e350d364f94ea1818bb69fce05df51ef7a8653c9b29",
+    "src/main.rt": "881fc741fac1171e6dd827efe479a00e6ccb632a530d985a1b4140b4bbb07683",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_upgrade_masks_local_edit",
+      "invariant": "SPINA_LIFECYCLE_UPGRADE_DRIFT",
+      "fn": "upgrade_classify_drift",
+      "old": "    if 0 < local_edit_detected {\n        4\n    } else if 0 < contract_changed {\n        2\n    } else if 0 < semantic_body_changed {\n        3\n    } else if 0 < banner_changed {\n        1\n    } else {",
+      "new": "    if 0 < banner_changed {\n        1\n    } else if 0 < local_edit_detected {\n        4\n    } else if 0 < contract_changed {\n        2\n    } else if 0 < semantic_body_changed {\n        3\n    } else {",
+      "title": "Banner-only check masks local edit conflict",
+      "caught_by_antt": true,
+      "diagnostic": "error: `upgrade_classify_drift` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_upgrade_masks_contract_drift",
+      "invariant": "SPINA_LIFECYCLE_UPGRADE_DRIFT",
+      "fn": "upgrade_classify_drift",
+      "old": "    } else if 0 < contract_changed {\n        2\n    } else if 0 < semantic_body_changed {\n        3\n    } else if 0 < banner_changed {\n        1",
+      "new": "    } else if 0 < banner_changed {\n        1\n    } else if 0 < contract_changed {\n        2\n    } else if 0 < semantic_body_changed {\n        3",
+      "title": "Banner-only check masks contract drift",
+      "caught_by_antt": true,
+      "diagnostic": "error: `upgrade_classify_drift` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_tighten_relaxes_cap",
+      "invariant": "SPINA_LIFECYCLE_RATCHET_MONOTONIC",
+      "fn": "ratchet_tighten_cap",
+      "old": "    if measured_loc < prev_cap {\n        measured_loc\n    } else {\n        prev_cap\n    }",
+      "new": "    if prev_cap < measured_loc {\n        measured_loc\n    } else {\n        prev_cap\n    }",
+      "title": "Ratchet tightener relaxes cap upward",
+      "caught_by_antt": true,
+      "diagnostic": "error: `ratchet_tighten_cap` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_gate_release_allows_dirty",
+      "invariant": "SPINA_LIFECYCLE_GATE_RECEIPT",
+      "fn": "gate_receipt_verdict",
+      "old": "    } else if (mode == 1) & ((0 < unprovisioned_count) | (0 < dirty)) {",
+      "new": "    } else if (mode == 1) & (0 < unprovisioned_count) {",
+      "title": "Release gate passes on dirty working tree",
+      "caught_by_antt": true,
+      "diagnostic": "error: `gate_receipt_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_gate_release_allows_unprov",
+      "invariant": "SPINA_LIFECYCLE_GATE_RECEIPT",
+      "fn": "gate_receipt_verdict",
+      "old": "    } else if (mode == 1) & ((0 < unprovisioned_count) | (0 < dirty)) {",
+      "new": "    } else if (mode == 1) & (0 < dirty) {",
+      "title": "Release gate passes with unprovisioned cells",
+      "caught_by_antt": true,
+      "diagnostic": "error: `gate_receipt_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_remove_last_or_tcc_platform",
+      "invariant": "SPINA_LIFECYCLE_PLATFORM_REMOVE",
+      "fn": "platform_remove_allowed",
+      "old": "    if remaining_count < 1 {\n        1\n    } else if 0 < is_macos_tcc_dep {",
+      "new": "    if remaining_count < 0 {\n        1\n    } else if 0 < is_macos_tcc_dep {",
+      "title": "Platform removal permits removing last remaining platform",
+      "caught_by_antt": true,
+      "diagnostic": "error: `platform_remove_allowed` has goals that its tactic doesn't prove"
+    }
+  ]
+}

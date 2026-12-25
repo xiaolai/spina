@@ -1,0 +1,26 @@
+{
+  "target": "spina_lifecycle",
+  "crate": "spina_lifecycle",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "proved_at": "2026-12-25T10:50:49Z",
+  "prover_host": "linux-x86_64",
+  "binary_sha256": "b6c3f43ff25bfac0f89cc28bd9fcad4f1a8ddd18f52788205917388307567356",
+  "vectors_sha256": "80af19c6277b226e2d9df2bcc6c065db6581e5b380aef3e0e4fd3e1b8023436e",
+  "oracle_sha256": "21024e138a32dc8d2328cbd992d38d42ad2a40c473dfe94cd90d479bbf02a604",
+  "oracle_completed_at": "2026-12-25T10:50:41.981198Z",
+  "vectors_frozen_at": "2026-12-25T10:50:49.439167Z",
+  "total_functions": 4,
+  "ensures_clauses": 26,
+  "proof_escapes": 0,
+  "oracle_passed": true,
+  "oracle_scenarios_total": 57,
+  "oracle_scenarios_passed": 57,
+  "vector_count": 86,
+  "negative_controls_total": 6,
+  "negative_controls_caught": 6,
+  "inputs": {
+    "BUILD.bazel": "6ad4ed4064e8acae61db0e350d364f94ea1818bb69fce05df51ef7a8653c9b29",
+    "src/main.rt": "881fc741fac1171e6dd827efe479a00e6ccb632a530d985a1b4140b4bbb07683",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  }
+}
