@@ -23,16 +23,12 @@ const PLURAL_CATEGORIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']
 
 function isStructuredLeaf(obj, allowLegacyFlatLeaf = false) {
   if (!isPlainObject(obj) || typeof obj.value !== 'string') return false;
+  if (obj.description !== undefined && typeof obj.description !== 'string') return false;
   if (obj.$leaf === true) return true;
   const keys = Object.keys(obj);
   if (keys.length === 1 && keys[0] === 'value') return true;
-  if (isPlainObject(obj.plural) && keys.every((k) => k === 'value' || k === 'plural' || k === 'description' || k === '$leaf')) {
-    return true;
-  }
-  if (allowLegacyFlatLeaf && keys.every((k) => k === 'value' || k === 'description') && (obj.description === undefined || typeof obj.description === 'string')) {
-    return true;
-  }
-  return false;
+  if (isPlainObject(obj.plural) && keys.every((k) => k === 'value' || k === 'plural' || k === 'description' || k === '$leaf')) return true;
+  return allowLegacyFlatLeaf && keys.every((k) => k === 'value' || k === 'description');
 }
 
 function isJsArrayIndexKey(k) {

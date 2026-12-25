@@ -43,7 +43,7 @@ function countLoc(absPath) {
 
 function storeBaseName(filePath) {
   const base = path.basename(filePath);
-  const m = base.match(/^([A-Za-z0-9_]*Store)(?:Helper|Manager|Ext|[+._-][^/\\]+)?\.(swift|kt|ets|cs|ts|rs)$/);
+  const m = base.match(/^([\p{L}\p{N}_]*Store)(?:Helper|Manager|Ext|[+._-][^/\\]*)?\.(swift|kt|ets|cs|ts|rs)$/u);
   if (!m) return null;
   if (/\.(test|spec)\.(ts|kt|swift)$/.test(base) || /(?:Tests\.swift|Test\.kt|_test\.rs)$/.test(base)) return null;
   return m[1];
@@ -51,8 +51,11 @@ function storeBaseName(filePath) {
 
 function storePlatformBucket(rel) {
   const parts = path.posix.dirname(rel).toLowerCase().split('/');
-  const appleSet = new Set(['macos', 'ios', 'apple', 'shared', 'sources', 'extensions']);
-  if (parts.some((p, idx) => idx <= 1 && appleSet.has(p))) return 'apple';
+  const nonApple = new Set(['android', 'harmony', 'windows', 'linux', 'web']);
+  const appleRoots = new Set(['macos', 'ios', 'apple']);
+  if (appleRoots.has(parts[0]) || (parts[0] === 'clients' && appleRoots.has(parts[1]))) return 'apple';
+  if (nonApple.has(parts[0]) || (parts[0] === 'clients' && nonApple.has(parts[1]))) return parts[0] === 'clients' ? parts[1] : parts[0];
+  if (parts[0] === 'shared' || parts[0] === 'sources' || parts[0] === 'extensions') return 'apple';
   return parts[0] === '.' ? 'root' : parts[0];
 }
 
@@ -121,8 +124,8 @@ function readGitRatchetBaseline(repoRoot, ratchetFile, mode) {
       try {
         const dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', relPosix], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
         targetRef = dirty.length > 0 ? 'HEAD' : 'HEAD~1';
-      } catch {
-        targetRef = 'HEAD~1';
+      } catch (err) {
+        return { inGit, explicitRef, text: null, ref: null, error: `INV_ONE_OWNER_RATCHET: git status failed while selecting ratchet baseline: ${err.message}` };
       }
     }
   }
@@ -215,11 +218,11 @@ function verifyRatchetMonotonic(prev, curr, errors) {
 const isPkgOrSub = (relDir, name) => relDir === name || relDir.startsWith(`${name}/`);
 
 const GO_STDLIB_ROOTS = new Set([
-  'archive', 'bufio', 'bytes', 'cmp', 'compress', 'container', 'context', 'crypto',
-  'database', 'debug', 'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go',
-  'hash', 'html', 'image', 'index', 'io', 'iter', 'log', 'maps', 'math', 'mime', 'net',
-  'os', 'path', 'plugin', 'reflect', 'regexp', 'runtime', 'slices', 'sort', 'strconv',
-  'strings', 'sync', 'syscall', 'testing', 'text', 'time', 'unicode', 'unique', 'unsafe', 'weak',
+  'archive', 'bufio', 'bytes', 'cmp', 'compress', 'container', 'context', 'crypto', 'database', 'debug',
+  'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go', 'hash', 'html', 'image', 'index', 'io',
+  'iter', 'log', 'maps', 'math', 'mime', 'net', 'os', 'path', 'plugin', 'reflect', 'regexp', 'runtime',
+  'slices', 'sort', 'strconv', 'strings', 'structs', 'sync', 'syscall', 'testing', 'text', 'time',
+  'unicode', 'unique', 'unsafe', 'weak',
 ]);
 
 function parseGoModules(repoRoot, errors) {
@@ -228,16 +231,17 @@ function parseGoModules(repoRoot, errors) {
     if (!fs.existsSync(candidate)) continue;
     const raw = fs.readFileSync(candidate, 'utf8');
     const m = raw.match(/^\s*module\s+("(?:\\.|[^"\\])*"|\S+)/m);
-    if (!m) {
-      errors.push(`Go ArchDAG: unparseable go.mod missing valid module directive (${path.relative(repoRoot, candidate)})`);
-      continue;
-    }
+    if (!m) { errors.push(`Go ArchDAG: unparseable go.mod missing valid module directive (${path.relative(repoRoot, candidate)})`); continue; }
     let modName = m[1];
+    if (modName === '(') { errors.push(`Go ArchDAG: grouped module directive unsupported in ${path.relative(repoRoot, candidate)}`); continue; }
     if (modName.startsWith('"')) {
       try { modName = JSON.parse(modName); } catch { errors.push(`Go ArchDAG: invalid quoted module path in ${path.relative(repoRoot, candidate)}`); continue; }
     }
     const clean = modName.replace(/\/$/, '');
-    const replaced = new Set([...raw.matchAll(/^\s*replace\s+(\S+)\s+/gm)].map((rm) => rm[1].replace(/^"|"$/g, '')));
+    const replaced = new Set([...raw.matchAll(/^\s*replace\s+("(?:\\.|[^"\\])*"|\S+)\s+(?:\S+\s+)?=>/gm)].map((rm) => rm[1].replace(/^"|"$/g, '')));
+    for (const blk of raw.matchAll(/^\s*replace\s*\(([\s\S]*?)^\s*\)/gm)) {
+      for (const rm of blk[1].matchAll(/^\s*("(?:\\.|[^"\\])*"|\S+)\s+(?:\S+\s+)?=>/gm)) replaced.add(rm[1].replace(/^"|"$/g, ''));
+    }
     mods.push({ modRoot: clean, mod: clean + '/', baseDir: path.dirname(candidate), replaced });
   }
   return mods;

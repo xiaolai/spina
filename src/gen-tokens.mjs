@@ -52,22 +52,21 @@ export function resolveTokenRef(root, rawValue, seen = new Set(), inheritedType 
   if (seen.has(m[1])) throw new Error(`Circular token reference: ${rawValue}`);
   seen.add(m[1]);
   let cur = root;
-  let type = inheritedType;
+  let targetType = null;
   for (const p of m[1].split('.')) {
     assertNotTier2('ref', p);
-    if (!isPlainObject(cur) || !Object.hasOwn(cur, p)) {
-      throw new Error(`Unresolved token reference: ${rawValue}`);
-    }
+    if (!isPlainObject(cur) || !Object.hasOwn(cur, p)) throw new Error(`Unresolved token reference: ${rawValue}`);
     cur = cur[p];
-    if (isPlainObject(cur) && typeof cur.$type === 'string') {
-      if (type !== null && cur.$type !== type) {
-        throw new Error(`Incompatible token alias $type ${JSON.stringify(cur.$type)} (expected ${JSON.stringify(type)}) in ${rawValue}`);
-      }
-      type = cur.$type;
+    if (isPlainObject(cur) && Object.hasOwn(cur, '$type')) {
+      if (typeof cur.$type !== 'string') throw new Error(`Invalid non-string $type in ${rawValue}`);
+      targetType = cur.$type;
     }
   }
+  if (inheritedType !== null && targetType !== null && targetType !== inheritedType) {
+    throw new Error(`Incompatible token alias $type ${JSON.stringify(targetType)} (expected ${JSON.stringify(inheritedType)}) in ${rawValue}`);
+  }
   if (isPlainObject(cur) && Object.hasOwn(cur, '$value')) {
-    return resolveTokenRef(root, cur.$value, seen, type);
+    return resolveTokenRef(root, cur.$value, seen, targetType ?? inheritedType);
   }
   throw new Error(`Token reference ${rawValue} did not resolve to a token with $value`);
 }

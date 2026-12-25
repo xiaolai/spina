@@ -43,32 +43,9 @@ function defaultTokensDoc() {
   };
 }
 
-function defaultSchemaDoc() {
-  return {
-    schema_version: 1,
-    settings: {
-      autoSyncEnabled: { owner: 'core', type: 'bool', default: true },
-      sidebarExpanded: { owner: 'shell', type: 'bool', default: true },
-      telemetrySampleRate: { owner: 'core', type: 'float', default: 1.0 },
-    },
-  };
-}
-
-function defaultI18nEn(appName) {
-  return {
-    'app.greeting': { $leaf: true, description: 'Primary greeting', value: `Welcome to ${appName}, {user}!` },
-    'app.title': { $leaf: true, description: 'Application display name', value: appName },
-    'status.ready': { $leaf: true, description: 'Idle status label', value: 'Ready' },
-  };
-}
-
-function defaultI18nZh(appName) {
-  return {
-    'app.greeting': { $leaf: true, description: 'Primary greeting', value: `欢迎使用 ${appName}，{user}！` },
-    'app.title': { $leaf: true, description: 'Application display name', value: appName },
-    'status.ready': { $leaf: true, description: 'Idle status label', value: '就绪' },
-  };
-}
+const defaultSchemaDoc = () => ({ schema_version: 1, settings: { autoSyncEnabled: { owner: 'core', type: 'bool', default: true }, sidebarExpanded: { owner: 'shell', type: 'bool', default: true }, telemetrySampleRate: { owner: 'core', type: 'float', default: 1.0 } } });
+const defaultI18nEn = (appName) => ({ 'app.greeting': { $leaf: true, description: 'Primary greeting', value: `Welcome to ${appName}, {user}!` }, 'app.title': { $leaf: true, description: 'Application display name', value: appName }, 'status.ready': { $leaf: true, description: 'Idle status label', value: 'Ready' } });
+const defaultI18nZh = (appName) => ({ 'app.greeting': { $leaf: true, description: 'Primary greeting', value: `欢迎使用 ${appName}，{user}！` }, 'app.title': { $leaf: true, description: 'Application display name', value: appName }, 'status.ready': { $leaf: true, description: 'Idle status label', value: '就绪' } });
 
 function scaffoldPlatformExtras(targetDir, config, created = null) {
   const platforms = new Set(config.platforms);
@@ -102,7 +79,7 @@ function scaffoldPlatformExtras(targetDir, config, created = null) {
       writeIfMissing(
         targetDir,
         path.join(targetDir, 'web', 'src', 'spina-audio-worklet.ts'),
-        '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\nclass SpinaAudioProcessor { process() { return true; } }\nregisterProcessor("spina-rt", SpinaAudioProcessor as unknown as never);\n',
+        '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\ndeclare class AudioWorkletProcessor { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean; }\ndeclare function registerProcessor(name: string, ctor: new () => AudioWorkletProcessor): void;\nclass SpinaAudioProcessor extends AudioWorkletProcessor { override process(): boolean { return true; } }\nregisterProcessor("spina-rt", SpinaAudioProcessor);\n',
         created,
       );
     }
@@ -148,28 +125,27 @@ export function initProject(targetDir, opts) {
   if (opts.all && opts.platforms && opts.platforms.length > 0) {
     return { ok: false, errors: ['--all and --platforms are mutually exclusive'] };
   }
-  const name = opts.name;
-  const archetype = opts.archetype ?? 'inproc';
+  const existingToml = path.join(targetDir, 'spina.toml');
+  let reuseConfig = null;
+  if (fs.existsSync(existingToml)) {
+    const existing = loadSpinaConfig(targetDir);
+    if (!existing.ok) return { ok: false, errors: existing.errors };
+    reuseConfig = existing.config;
+  }
+  const archetype = opts.archetype ?? reuseConfig?.archetype ?? 'inproc';
   const platforms = opts.all
     ? [...ALL_PLATFORMS]
     : opts.platforms && opts.platforms.length > 0
       ? opts.platforms
-      : [...DEFAULT_PLATFORMS];
-
+      : reuseConfig ? [...reuseConfig.platforms] : [...DEFAULT_PLATFORMS];
   const raw = {
     schema_version: SPINA_SCHEMA_VERSION,
-    app_name: name,
+    app_name: opts.name,
     archetype,
     platforms,
     core: {},
-    contracts: {
-      tokens: opts.tokens ?? 'dtcg',
-      i18n: opts.i18n ?? 'json',
-      schema: opts.schema ?? 'json-lossless',
-    },
-    guards: {
-      leak_patterns_ref: DEFAULT_LEAK_PATTERNS_REF,
-    },
+    contracts: { tokens: opts.tokens ?? reuseConfig?.contracts.tokens ?? 'dtcg', i18n: opts.i18n ?? reuseConfig?.contracts.i18n ?? 'json', schema: opts.schema ?? reuseConfig?.contracts.schema ?? 'json-lossless' },
+    guards: { leak_patterns_ref: DEFAULT_LEAK_PATTERNS_REF },
   };
   if (opts.bridge !== undefined) raw.core.bridge = opts.bridge;
   if (opts.audioRt !== undefined) raw.core.audio_rt = opts.audioRt;
@@ -179,17 +155,11 @@ export function initProject(targetDir, opts) {
 
   const validated = validateAndExpandConfig(raw);
   if (!validated.ok) return { ok: false, errors: validated.errors };
-
-  const existingToml = path.join(targetDir, 'spina.toml');
-  let reuseConfig = null;
-  if (fs.existsSync(existingToml)) {
-    const existing = loadSpinaConfig(targetDir);
-    if (!existing.ok) return { ok: false, errors: existing.errors };
-    const ec = existing.config;
+  if (reuseConfig) {
+    const ec = reuseConfig;
     const reqPlatforms = opts.all || (opts.platforms && opts.platforms.length > 0);
-    const samePlats = !reqPlatforms || ec.platforms.join(',') === validated.config.platforms.join(',');
     if (ec.app_name !== opts.name || (opts.archetype && ec.archetype !== opts.archetype)
-      || !samePlats
+      || (reqPlatforms && ec.platforms.join(',') !== validated.config.platforms.join(','))
       || (opts.tokens !== undefined && ec.contracts.tokens !== opts.tokens)
       || (opts.i18n !== undefined && ec.contracts.i18n !== opts.i18n)
       || (opts.schema !== undefined && ec.contracts.schema !== opts.schema)
@@ -200,12 +170,19 @@ export function initProject(targetDir, opts) {
       || (opts.timelineDiff !== undefined && ec.core.timeline_diff !== opts.timelineDiff)) {
       return { ok: false, errors: ['Re-init flags conflict with existing spina.toml'] };
     }
-    reuseConfig = ec;
   }
   const config = reuseConfig ?? validated.config;
   const created = [];
   const rollback = () => {
-    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch {} }
+    const rbErrs = [];
+    for (const f of created.reverse()) {
+      try { fs.rmSync(f, { force: true }); } catch (err) { rbErrs.push(`rollback failed removing ${f}: ${err.message}`); }
+      let d = path.dirname(f);
+      while (d !== targetDir && d.startsWith(targetDir + path.sep)) {
+        try { fs.rmdirSync(d); d = path.dirname(d); } catch { break; }
+      }
+    }
+    return rbErrs;
   };
 
   try {
@@ -237,11 +214,10 @@ export function initProject(targetDir, opts) {
 
     scaffoldPlatformExtras(targetDir, config, created);
   } catch (err) {
-    rollback();
-    return { ok: false, errors: [err.message] };
+    return { ok: false, errors: [err.message, ...rollback()] };
   }
   const gen = runGen(targetDir);
-  if (!gen.ok) { rollback(); return { ok: false, errors: gen.errors }; }
+  if (!gen.ok) return { ok: false, errors: [...gen.errors, ...rollback()] };
   return { ok: true, config, generated_count: gen.count, targetDir };
 }
 

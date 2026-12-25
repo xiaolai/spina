@@ -83,18 +83,19 @@ export function stripComments(src, { lang = 'c' } = {}) {
         continue;
       }
     }
-    // Swift raw strings `#"..."#`
+    // Swift raw strings `#"..."#` and multiline `#"""..."""#`
     if (lang === 'swift' && ch === '#') {
       let j = i;
       while (j < n && src[j] === '#') j++;
       if (src[j] === '"') {
-        const close = '"' + '#'.repeat(j - i);
-        const end = src.indexOf(close, j + 1);
+        const isMulti = src.startsWith('"""', j);
+        const openLen = isMulti ? 3 : 1;
+        const close = '"'.repeat(openLen) + '#'.repeat(j - i);
+        const end = src.indexOf(close, j + openLen);
         const sliceEnd = end === -1 ? n : end + close.length;
         out += src.slice(i, sliceEnd);
         i = sliceEnd;
-        prevSig = '"';
-        prevWord = '';
+        prevSig = '"'; prevWord = '';
         continue;
       }
     }
@@ -158,13 +159,13 @@ function decodeGoString(lit) {
   return lit.slice(1, -1).replace(/\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([0-7]{3})|(.))/g, (_, hx, hu, hU, oct, ch) => {
     if (hx) return String.fromCharCode(parseInt(hx, 16));
     if (hu) return String.fromCharCode(parseInt(hu, 16));
-    if (hU) return String.fromCodePoint(parseInt(hU, 16));
+    if (hU) { const cp = parseInt(hU, 16); return cp <= 0x10ffff ? String.fromCodePoint(cp) : '\\U' + hU; }
     if (oct) return String.fromCharCode(parseInt(oct, 8));
     return ({ n: '\n', r: '\r', t: '\t', '\\': '\\', '"': '"' })[ch] ?? ch;
   });
 }
 
-/** Extract unique decoded Go import paths (supports aliases, `;`, `_`, escapes). */
+/** Extract unique decoded Go import paths (supports aliases, `;`, `_`, compact `import"..."`, escapes). */
 export function extractGoImports(goSource) {
   const cleaned = stripComments(goSource, { lang: 'go' });
   const imports = [];
@@ -174,7 +175,7 @@ export function extractGoImports(goSource) {
   while ((m = blockRe.exec(cleaned)) !== null) {
     for (const sm of m[1].matchAll(new RegExp(litPat, 'g'))) imports.push(decodeGoString(sm[0]));
   }
-  const singleRe = new RegExp(`(?:^|[;\\n])\\s*import\\s+(?:(?:[\\p{L}_][\\p{L}\\p{N}_]*|\\.)\\s*)?(${litPat})`, 'gu');
+  const singleRe = new RegExp(`(?:^|[;\\n])\\s*import(?:\\s+(?:[\\p{L}_][\\p{L}\\p{N}_]*|\\.)\\s*|\\s*)(${litPat})`, 'gu');
   while ((m = singleRe.exec(cleaned)) !== null) imports.push(decodeGoString(m[1]));
   return [...new Set(imports)];
 }

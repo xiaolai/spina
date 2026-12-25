@@ -17,7 +17,7 @@ import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:[^;]*\b(?:any|unknown)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
-const STR_LIT_RE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`/g;
+const STR_LIT_RE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
 
 function collectJsonStrings(val, out = []) {
   if (typeof val === 'string') out.push(val);
@@ -56,7 +56,7 @@ function checkMacosTccBoundary(repoRoot, config, allFiles, errors) {
     if (dylibRe.test(text)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: non-macOS target "${rel}" references macOS-only packaging/macos-tcc / lib${config.app_name}d.dylib`);
     }
-    if (/(?:^|\/)ios\//.test(rel) && /\bdlopen\s*\(/.test(stripComments(text)) && /daemon|tcc|d\.dylib/i.test(text)) {
+    if (/(?:^|\/)ios\//.test(rel) && /\bdlopen\s*\(/.test(stripComments(text, { lang: langForPath(rel) })) && /daemon|tcc|d\.dylib/i.test(text)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: iOS target "${rel}" must not dlopen daemon dylib`);
     }
   }
@@ -109,7 +109,7 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
     const raw = safeReadText(abs, errors, rel);
     if (raw === null) continue;
     const stripped = stripComments(raw, { lang: langForPath(rel) });
-    const typeNorm = stripped.replace(STR_LIT_RE, '""').replace(/([|&]|:\s*|\bas\s+)\s*\r?\n\s*/g, '$1 ');
+    const typeNorm = stripped.replace(STR_LIT_RE, '""').replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
     if (HARMONY_ANY_RE.test(typeNorm)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown type`);
     }
@@ -200,6 +200,15 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): UNPROVISIONED — external leak_patterns_ref missing: ${resolved}`);
       unprovisionedChecks.push({ axis: 'guard_dependency', row: 'secret_patterns_json', col: 'secret-scan', missing_toolchain: resolved });
     }
+    return;
+  }
+  let resolvedReal;
+  try { resolvedReal = fs.realpathSync(resolved); } catch (err) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): cannot canonicalize ${resolved}: ${err.message}`);
+    return;
+  }
+  if (resolvedReal === rootReal || resolvedReal.startsWith(rootReal + path.sep)) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): leak_patterns_ref resolves inside repository root: ${resolvedReal}`);
     return;
   }
   const catLoaded = readJsonSafe(resolved, 'secret_patterns.json', { requireObject: false });

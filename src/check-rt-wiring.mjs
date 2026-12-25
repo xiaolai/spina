@@ -10,7 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { inventoryRepo } from './hash.mjs';
+import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { langForPath, stripComments } from './lexer.mjs';
 import { readJsonSafe } from './utils.mjs';
 
@@ -51,7 +51,8 @@ function checkCoreRt(repoRoot, config, errors) {
     errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt/ contains no Rust source files');
     return;
   }
-  const libFile = rtFiles.find((f) => path.basename(f) === 'lib.rs') ?? rtFiles[0];
+  const libFile = rtFiles.find((f) => path.relative(rtDir, f).split(path.sep).join('/') === 'src/lib.rs') ?? rtFiles.find((f) => path.relative(rtDir, f).split(path.sep).join('/') === 'lib.rs');
+  if (!libFile) { errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt requires src/lib.rs crate root'); return; }
   const libRaw = safeRead(libFile, errors, path.relative(repoRoot, libFile));
   if (libRaw === null) return;
   const libSrc = stripComments(libRaw, { lang: 'rust' });
@@ -83,9 +84,10 @@ function checkCoreRt(repoRoot, config, errors) {
     const raw = safeRead(f, errors, rel);
     if (raw === null) continue;
     const src = stripComments(raw, { lang: 'rust' });
+    const srcNorm = src.replace(/\s*::\s*/g, '::');
     for (const lint of REQUIRED_RT_LINTS) {
       const esc = lint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect)\\s*\\(|cfg_attr\\s*\\([^)]*(?:allow|expect)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(src)) {
+      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect)\\s*\\(|cfg_attr\\s*\\([^\\]\\n]*\\b(?:allow|expect)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(srcNorm)) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt must not allow/expect "${lint}" (${rel})`);
       }
     }
@@ -102,7 +104,7 @@ function checkCoreRt(repoRoot, config, errors) {
       if (raw === null) continue;
       const src = stripComments(raw, { lang: 'rust' });
       const aliases = [...src.matchAll(/\btimeout_add(?:_[a-z0-9_]+)?\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]);
-      if (GLIB_TIMER_RE.test(src) || aliases.some((a) => new RegExp(`\\b${a}\\s*\\(`).test(src))) {
+      if (GLIB_TIMER_RE.test(src) || /\b(?:pub\s+)?use\s+glib::[^\n;]*\btimeout_add/.test(src) || aliases.some((a) => new RegExp(`\\b${a}\\s*\\(`).test(src))) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: Linux DSP/audio must not use glib::timeout_add* (${rel}); use pipewire-rs RT callback`);
       }
     }
@@ -145,7 +147,7 @@ function checkCoreRt(repoRoot, config, errors) {
       const raw = safeRead(abs, errors, rel);
       if (raw === null) continue;
       const text = stripComments(raw, { lang: 'js' });
-      if (/\bregisterProcessor\s*\(/.test(text)) hasRegister = true;
+      if (/(?<!function\s)\bregisterProcessor\s*\(/.test(text)) hasRegister = true;
       const m = text.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
       if (/from\s*['"]wasm-bindgen|import\s*\(\s*['"]wasm-bindgen/.test(text)) {
@@ -156,9 +158,14 @@ function checkCoreRt(repoRoot, config, errors) {
         const base = path.resolve(path.dirname(abs), spec);
         const noExt = base.replace(/\.(?:js|mjs|cjs)$/, '');
         const cands = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${noExt}.ts`, `${noExt}.tsx`, `${noExt}.mts`, `${noExt}.mjs`, path.join(base, 'index.ts'), path.join(base, 'index.js'), path.join(base, 'index.mjs')];
-        const hit = cands.find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+        let hit = null;
+        let escaped = false;
+        for (const c of cands) {
+          try { assertNoSymlinkEscape(repoRoot, c); } catch { escaped = true; continue; }
+          if (fs.existsSync(c) && fs.statSync(c).isFile()) { hit = c; break; }
+        }
         if (hit) queue.push(hit);
-        else errors.push(`INV_RT_AND_WIRING_ISOLATION: unresolved relative import "${spec}" in Web AudioWorklet "${rel}"`);
+        else errors.push(`INV_RT_AND_WIRING_ISOLATION: ${escaped ? 'escaping' : 'unresolved'} relative import "${spec}" in Web AudioWorklet "${rel}"`);
       }
     }
     if (workletFiles.length > 0 && !hasRegister) {
