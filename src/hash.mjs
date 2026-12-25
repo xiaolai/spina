@@ -120,8 +120,9 @@ export function listFilesSorted(dirPath, opts = {}) {
   return opts.includeSymlinks ? inv.ordered : inv.files;
 }
 
-/** Deterministic SHA-256 over ALL non-ignored files in `core/` and `core-rt/` to bind ABI evidence. */
+/** Deterministic SHA-256 over ALL non-ignored files in `core/` and `core-rt/` (excluding only exact generated outputs). */
 export function hashCoreSources(repoRoot) {
+  const exactGen = new Set(['core/include/spina_kernel.h', 'core/generated/spina_defaults.rs']);
   const bundle = crypto.createHash('sha256');
   for (const sub of ['core', 'core-rt']) {
     const dir = path.join(repoRoot, sub);
@@ -130,7 +131,7 @@ export function hashCoreSources(repoRoot) {
     if (inv.symlinks.length > 0) throw new Error(`Symlink rejected in ${sub}/: ${inv.symlinks[0]}`);
     for (const abs of inv.files) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-      if (rel.startsWith('core/generated/') || rel.startsWith('core/include/')) continue;
+      if (exactGen.has(rel)) continue;
       bundle.update(`${rel}\0${sha256File(abs)}\n`, 'utf8');
     }
   }

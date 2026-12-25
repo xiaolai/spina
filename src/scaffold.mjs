@@ -190,10 +190,10 @@ export function initProject(targetDir, opts) {
   const rollback = () => {
     const rbErrs = [];
     for (const f of created.reverse()) {
-      try { fs.rmSync(f, { force: true }); } catch (err) { rbErrs.push(`rollback failed removing ${f}: ${err.message}`); }
+      try { const safe = assertNoSymlinkEscape(targetDir, f); fs.rmSync(safe, { force: true }); } catch (err) { rbErrs.push(`rollback failed removing ${f}: ${err.message}`); }
     }
     for (const d of createdDirs.reverse()) {
-      try { fs.rmdirSync(d); } catch {}
+      try { const safe = assertNoSymlinkEscape(targetDir, d); fs.rmdirSync(safe); } catch {}
     }
     return rbErrs;
   };
@@ -269,9 +269,9 @@ export function addPlatforms(repoRoot, newPlatforms) {
   const createdDirs = [];
   const rollback = () => {
     const rbErrors = [];
-    try { writeFileAtomicExcl(tomlPath, prevToml); } catch (err) { rbErrors.push(`rollback failed restoring spina.toml: ${err.message}`); }
-    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch (err) { rbErrors.push(`rollback failed removing ${f}: ${err.message}`); } }
-    for (const d of createdDirs.reverse()) { try { fs.rmdirSync(d); } catch {} }
+    try { writeFileAtomicExcl(assertNoSymlinkEscape(repoRoot, tomlPath), prevToml); } catch (err) { rbErrors.push(`rollback failed restoring spina.toml: ${err.message}`); }
+    for (const f of created.reverse()) { try { fs.rmSync(assertNoSymlinkEscape(repoRoot, f), { force: true }); } catch (err) { rbErrors.push(`rollback failed removing ${f}: ${err.message}`); } }
+    for (const d of createdDirs.reverse()) { try { fs.rmdirSync(assertNoSymlinkEscape(repoRoot, d)); } catch {} }
     return rbErrors;
   };
   try {

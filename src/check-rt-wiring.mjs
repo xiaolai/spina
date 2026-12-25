@@ -22,7 +22,7 @@ const REQUIRED_RT_LINTS = [
   'clippy::integer_division',
 ];
 
-const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage|HTMLElement)\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\(\s*window\s*[,)]|,\s*window\s*[,)]|\bwindow\s*[,)]/;
+const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage|HTMLElement)\b|\.\s*window\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\(\s*window\s*[,)]|,\s*window\s*[,)]|\bwindow\s*[,)]/;
 const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(/;
 const RAW_LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[\:\:1\])(?::\d+)?/gi;
 const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3)|use\s+(?:rusqlite|sqlx|reqwest))|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|java\.sql)\.)/im;
@@ -88,8 +88,8 @@ function checkCoreRt(repoRoot, config, errors) {
     const srcNorm = src.replace(/\s*::\s*/g, '::');
     for (const lint of REQUIRED_RT_LINTS) {
       const esc = lint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect)\\s*\\(|cfg_attr\\s*\\([^\\]]*\\b(?:allow|expect)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(srcNorm)) {
-        errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt must not allow/expect "${lint}" (${rel})`);
+      if (new RegExp(`#!?\\s*\\[\\s*(?:(?:allow|expect|warn)\\s*\\(|cfg_attr\\s*\\([^\\]]*\\b(?:allow|expect|warn)\\s*\\()[^\\]]*${esc}(?![A-Za-z0-9_])`).test(srcNorm)) {
+        errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt must not allow/expect/warn "${lint}" (${rel})`);
       }
     }
     if (/\bcatch_unwind\b/.test(src)) {
@@ -158,7 +158,7 @@ function checkCoreRt(repoRoot, config, errors) {
       const raw = safeRead(abs, errors, rel);
       if (raw === null) continue;
       const text = stripComments(raw, { lang: 'js' });
-      if (/(?<!function\s)(?<!\{\s*)\bregisterProcessor\s*\([^)]*\)\s*(?!\{)/.test(text)) hasRegister = true;
+      if (/(?<!function\s)(?<!\{\s*)(?<!\.)\bregisterProcessor\s*\([^)]*\)\s*(?!\{)/.test(text)) hasRegister = true;
       const m = text.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
       if (/\b(?:import|export)\s*(?:[^'";]*?\s*from\s*|\(\s*)?['"]wasm-bindgen/.test(text)) {

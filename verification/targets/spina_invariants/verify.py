@@ -90,11 +90,14 @@ def verify_vectors_sha() -> Path:
     vec_len = len(vecs.get("vectors") if isinstance(vecs, dict) else vecs)
     ncs = target.get("negative_controls") or []
     req_int_keys = ("total_functions", "ensures_clauses", "oracle_scenarios_total", "oracle_scenarios_passed", "vector_count")
-    if (nc_tot != len(ncs) or not all(isinstance(x, dict) and x.get("caught_by_antt") is True for x in ncs)
+    hex64 = lambda v: isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+    nc_ids = [x.get("id") for x in ncs if isinstance(x, dict)]
+    if (nc_tot != len(ncs) or len(nc_ids) != len(set(nc_ids)) or not all(isinstance(x, dict) and x.get("caught_by_antt") is True and isinstance(x.get("id"), str) and x["id"] for x in ncs)
         or target.get("oracle_passed") is not True or target.get("zero_proof_escapes") is not True
-        or any(not exact_int(receipt.get(k)) or not exact_int(target.get(k)) or receipt.get(k) != target.get(k) for k in req_int_keys)
-        or not isinstance(receipt.get("binary_sha256"), str) or not receipt["binary_sha256"]
-        or receipt["binary_sha256"] != target.get("binary_sha256")
+        or any(not exact_int(receipt.get(k)) or not exact_int(target.get(k)) or receipt.get(k) <= 0 or receipt.get(k) != target.get(k) for k in req_int_keys)
+        or not hex64(receipt.get("binary_sha256")) or receipt.get("binary_sha256") != target.get("binary_sha256")
+        or target.get("vectors_sha256") != actual or target.get("rattle") != receipt.get("rattle")
+        or target.get("inputs") != receipt.get("inputs")
         or target.get("vector_count") != vec_len):
         raise RuntimeError("proof_receipt.json disagrees with target.json or vectors.json")
     required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}

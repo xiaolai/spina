@@ -144,12 +144,14 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   }
 
   // 2. (c_abi_symbol × platform) — separates declaration vs compiled-symbol verification!
+  let abiHashFailed = false;
   if (config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
     const headerPath = path.join(repoRoot, 'core', 'include', 'spina_kernel.h');
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
     let contractSha = '';
     let coreSha = '';
     try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot); } catch (err) {
+      abiHashFailed = true;
       errors.push(`INV_NO_SILENT_SKIP: failed hashing contract/core inputs for ABI verification: ${err.message}`);
     }
     const compiledPlatforms = (contractSha && coreSha) ? loadCompiledAbiManifest(repoRoot, contractSha, coreSha) : null;
@@ -203,7 +205,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   }
   const modeCode = mode === 'release' ? 1 : 0;
   const overrideFail = detected.overrideActive && mode === 'release';
-  const verdictCode = overrideFail ? GATE_VERDICT.GATE_FAIL : evaluateMatrixGate(modeCode, failCount, unprovisionedCount, 0);
+  const verdictCode = (overrideFail || abiHashFailed) ? GATE_VERDICT.GATE_FAIL : evaluateMatrixGate(modeCode, failCount, unprovisionedCount, 0);
   if (failCount > 0) {
     errors.push(`${failCount} cell(s) resolved to FAIL`);
   }

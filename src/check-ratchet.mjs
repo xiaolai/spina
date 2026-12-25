@@ -43,7 +43,7 @@ function countLoc(absPath) {
 
 function storeBaseName(filePath) {
   const base = path.basename(filePath);
-  const m = base.match(/^([\p{L}\p{N}_]*Store)(?:Helper|Manager|Ext|[+._-][^/\\]*)?\.(swift|kt|ets|cs|ts|rs)$/u);
+  const m = base.match(/^([\p{L}\p{N}_]*(?:Store|_store))(?:Helper|Manager|Ext|[+._-][^/\\]*)?\.(swift|kt|ets|cs|ts|rs)$/u);
   if (!m) return null;
   if (/\.(test|spec)\.(ts|kt|swift)$/.test(base) || /(?:Tests\.swift|Test\.kt|_test\.rs)$/.test(base)) return null;
   return m[1];
@@ -273,22 +273,23 @@ function findImportCycle(graph) {
 function checkGoArchDag(repoRoot, errors) {
   const modules = parseGoModules(repoRoot, errors);
   const normLayer = (d) => (d === 'daemon' ? '' : d.startsWith('daemon/') ? d.slice(7) : d);
+  const graph = {};
   let checked = 0;
   for (const modInfo of modules) {
-    const graph = {};
     for (const abs of inventoryRepo(modInfo.baseDir).files) {
       if (!abs.endsWith('.go') || abs.endsWith('_test.go')) continue;
       const rel = path.relative(modInfo.baseDir, abs).split(path.sep).join('/');
       const relDir = normLayer(path.dirname(rel) === '.' ? '' : path.dirname(rel));
       const pkg = path.dirname(rel) === '.' ? modInfo.modRoot : `${modInfo.mod}${path.dirname(rel)}`;
       const allImports = extractGoImports(fs.readFileSync(abs, 'utf8'));
+      const knownModImports = allImports.filter((imp) => modules.some((m) => imp === m.modRoot || imp.startsWith(m.mod)));
       const localImports = allImports.filter((imp) => imp === modInfo.modRoot || imp.startsWith(modInfo.mod));
-      graph[pkg] = [...new Set([...(graph[pkg] ?? []), ...localImports])];
+      graph[pkg] = [...new Set([...(graph[pkg] ?? []), ...knownModImports])];
       checked++;
 
       if (isPkgOrSub(relDir, 'pkg/brand')) {
         for (const imp of allImports) {
-          const isLocal = localImports.includes(imp);
+          const isLocal = knownModImports.includes(imp);
           const isReplaced = [...modInfo.replaced].some((r) => imp === r || imp.startsWith(`${r}/`));
           if (!isGoStdlib(imp) || isLocal || isReplaced) {
             errors.push(`Go ArchDAG Layer 0 violation: ${rel} must be stdlib-only (imported ${imp})`);
@@ -309,9 +310,9 @@ function checkGoArchDag(repoRoot, errors) {
         }
       }
     }
-    const cycle = findImportCycle(graph);
-    if (cycle) errors.push(`Go ArchDAG cycle detected: ${cycle.join(' -> ')}`);
   }
+  const cycle = findImportCycle(graph);
+  if (cycle) errors.push(`Go ArchDAG cycle detected: ${cycle.join(' -> ')}`);
   return checked;
 }
 
@@ -370,7 +371,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: store group "${grpKey}" is ${grp.total} aggregate LOC (exceeds ratchet cap ${storeAggCaps[grpKey]})`);
   }
   for (const [legKey, lgrp] of legacyGroups.entries()) {
-    if (!Object.hasOwn(storeAggCaps, legKey) || storeGroups.has(legKey)) continue;
+    if (!Object.hasOwn(storeAggCaps, legKey)) continue;
     const cap = storeAggCaps[legKey];
     if (checkStoreBudget(0, lgrp.total, 1, Number.MAX_SAFE_INTEGER, cap) === BUDGET_CODES.FAIL_RATCHET_REGRESSION) {
       errors.push(`INV_ONE_OWNER_RATCHET: legacy store group "${legKey}" is ${lgrp.total} aggregate LOC across [${lgrp.files.join(', ')}] (exceeds ratchet cap ${cap})`);

@@ -21,6 +21,7 @@ export const IDENT_KEYWORDS = new Set([
   'type', 'const', 'static', 'default', 'switch', 'case', 'func', 'go', 'map',
   'chan', 'defer', 'select', 'range', 'public', 'private', 'internal', 'namespace',
   'export', 'import', 'extends', 'implements', 'void', 'new', 'readonly', 'self',
+  'match', 'crate', 'unsafe', 'fallthrough', 'goto',
 ]);
 
 export const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

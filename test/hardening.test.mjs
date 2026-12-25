@@ -110,9 +110,11 @@ test('Task #3095 P0 — CJK brand leak, empty_secret_patterns.json decoy, lexer 
     assert.match(out.invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /apple:SplitStore/);
     assert.match(out.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'), /unexpected extra file in web\/generated/i);
 
-    // empty_secret_patterns.json decoy + fixtures/ + C:../ + ../outside_ratchet.json rejected
+    // Standalone ../ traversal + drive-relative C:../ + fixtures/secret_patterns.json decoy rejected
     const tomlPath = path.join(appDir, 'spina.toml');
     const orig = fs.readFileSync(tomlPath, 'utf8');
+    fs.writeFileSync(tomlPath, orig + 'ratchet_file = "../outside_ratchet.json"\n');
+    assert.match(runCli(['check', '--json', '--dir', appDir]).stdout, /safe repo-relative path/i);
     fs.writeFileSync(tomlPath, orig.replace('leak_patterns_ref = "$LEGION13_ROOT/scripts/secret_patterns.json"', 'leak_patterns_ref = "fixtures/secret_patterns.json"\nratchet_file = "C:../outside_ratchet.json"'));
     const badCfg = runCli(['check', '--json', '--dir', appDir]);
     assert.equal(badCfg.status, 1);
@@ -173,6 +175,9 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
     const webI18n = JSON.parse(fs.readFileSync(path.join(appDir, 'web/generated/i18n.generated.json'), 'utf8'));
     assert.equal(webI18n.messages.en['meta.description'], 'Desc text');
     assert.equal(webI18n.plurals.en.items.one, '{n} item');
+    const webCss = fs.readFileSync(path.join(appDir, 'web/generated/spina-tokens.generated.css'), 'utf8');
+    assert.match(webCss, /--p1-space-md:\s*16px;/);
+    assert.match(webCss, /--p1-motion-fast:\s*150ms;/);
     assert.equal(runCli(['check', '--mode', 'dev', '--dir', appDir]).status, 0);
 
     // 4. Duplicate JSON key in schema_v1.json rejected
