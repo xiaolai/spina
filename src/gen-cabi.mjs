@@ -3,7 +3,7 @@
  * Mutually exclusive with `bridge = "uniffi"` on `inproc` (Decision #398).
  */
 
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from './constants.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, resolvePaths } from './constants.mjs';
 import { generatedBanner } from './hash.mjs';
 import { safeKotlinPkg } from './utils.mjs';
 
@@ -168,9 +168,10 @@ export function generateCabi(config, contractSha256) {
   }
 
   const platforms = new Set(config.platforms);
+  const p = resolvePaths(config);
   const pkgSlug = safeKotlinPkg(config.app_name);
   const outputs = [
-    { relPath: 'core/include/spina_kernel.h', content: renderCHeader(banner) },
+    { relPath: `${p.core}/include/spina_kernel.h`, content: renderCHeader(banner) },
     {
       relPath: 'generated/ffi-coverage.json',
       content: JSON.stringify({
@@ -183,22 +184,22 @@ export function generateCabi(config, contractSha256) {
     },
   ];
   if (platforms.has('macos') || platforms.has('ios')) {
-    outputs.push({ relPath: 'apple/Generated/SpinaKernelBridge.generated.swift', content: renderSwiftStub(banner) });
+    outputs.push({ relPath: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`, content: renderSwiftStub(banner) });
   }
   if (platforms.has('android')) {
-    outputs.push({ relPath: 'android/generated/SpinaKernelBridge.generated.kt', content: renderKotlinStub(pkgSlug, banner) });
+    outputs.push({ relPath: `${p.android}/generated/SpinaKernelBridge.generated.kt`, content: renderKotlinStub(pkgSlug, banner) });
   }
   if (platforms.has('harmony')) {
-    outputs.push({ relPath: 'harmony/generated/SpinaKernelBridge.generated.ets', content: renderHarmonyStub(banner) });
+    outputs.push({ relPath: `${p.harmony}/generated/SpinaKernelBridge.generated.ets`, content: renderHarmonyStub(banner) });
   }
   if (platforms.has('windows')) {
     outputs.push(
-      { relPath: 'windows/Generated/SpinaKernelBridge.g.cs', content: renderCSharpStub(banner) },
-      { relPath: 'windows/Generated/SpinaKernelBridge.props', content: `${generatedBanner(contractSha256, 'xml')}\n<Project>\n  <PropertyGroup>\n    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n  </PropertyGroup>\n</Project>\n` },
+      { relPath: `${p.windows}/Generated/SpinaKernelBridge.g.cs`, content: renderCSharpStub(banner) },
+      { relPath: `${p.windows}/Generated/SpinaKernelBridge.props`, content: `${generatedBanner(contractSha256, 'xml')}\n<Project>\n  <PropertyGroup>\n    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n  </PropertyGroup>\n</Project>\n` },
     );
   }
   if (platforms.has('web')) {
-    outputs.push({ relPath: 'web/generated/spina-kernel-bridge.generated.ts', content: renderWebStub(banner) });
+    outputs.push({ relPath: `${p.web}/generated/spina-kernel-bridge.generated.ts`, content: renderWebStub(banner) });
   }
   return outputs;
 }

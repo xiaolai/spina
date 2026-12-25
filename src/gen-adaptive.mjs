@@ -5,6 +5,7 @@
  */
 
 import { validateAdaptiveContract } from './adaptive.mjs';
+import { resolvePaths } from './constants.mjs';
 import { generatedBanner } from './hash.mjs';
 import { safeAppPrefix, safeKotlinPkg } from './utils.mjs';
 
@@ -466,19 +467,20 @@ function emitWebCss(prefix, spec, sha) {
 export function generateAdaptive(config, adaptiveDoc, contractSha256) {
   const spec = validateAdaptiveContract(adaptiveDoc, config);
   const platforms = new Set(config.platforms);
+  const p = resolvePaths(config);
   const prefix = safeAppPrefix(config.app_name);
   const out = [];
-  if (platforms.has('macos') || platforms.has('ios')) out.push({ relPath: 'apple/Generated/SpinaAdaptive.generated.swift', content: emitSwift(spec, contractSha256) });
-  if (platforms.has('android')) out.push({ relPath: 'android/generated/SpinaAdaptive.generated.kt', content: emitKotlin(config, spec, contractSha256) });
-  if (platforms.has('harmony')) out.push({ relPath: 'harmony/generated/SpinaAdaptive.generated.ets', content: emitHarmony(spec, contractSha256) });
-  if (platforms.has('windows')) out.push({ relPath: 'windows/Generated/SpinaAdaptive.generated.cs', content: emitCSharp(spec, contractSha256) });
+  if (platforms.has('macos') || platforms.has('ios')) out.push({ relPath: `${p.apple}/Generated/SpinaAdaptive.generated.swift`, content: emitSwift(spec, contractSha256) });
+  if (platforms.has('android')) out.push({ relPath: `${p.android}/generated/SpinaAdaptive.generated.kt`, content: emitKotlin(config, spec, contractSha256) });
+  if (platforms.has('harmony')) out.push({ relPath: `${p.harmony}/generated/SpinaAdaptive.generated.ets`, content: emitHarmony(spec, contractSha256) });
+  if (platforms.has('windows')) out.push({ relPath: `${p.windows}/Generated/SpinaAdaptive.generated.cs`, content: emitCSharp(spec, contractSha256) });
   if (platforms.has('linux')) {
-    out.push({ relPath: 'linux/generated/spina-adaptive.generated.css', content: emitGtkCss(prefix, spec, contractSha256) });
-    out.push({ relPath: 'linux/generated/spina_adaptive.rs', content: emitRust(spec, contractSha256) });
+    out.push({ relPath: `${p.linux}/generated/spina-adaptive.generated.css`, content: emitGtkCss(prefix, spec, contractSha256) });
+    out.push({ relPath: `${p.linux}/generated/spina_adaptive.rs`, content: emitRust(spec, contractSha256) });
   }
   if (platforms.has('web')) {
-    out.push({ relPath: 'web/generated/spina-adaptive.generated.ts', content: emitWebTs(spec, contractSha256) });
-    out.push({ relPath: 'web/generated/spina-adaptive.generated.css', content: emitWebCss(prefix, spec, contractSha256) });
+    out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.ts`, content: emitWebTs(spec, contractSha256) });
+    out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.css`, content: emitWebCss(prefix, spec, contractSha256) });
   }
   return out;
 }

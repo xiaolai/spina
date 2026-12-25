@@ -4,6 +4,7 @@
  * + `x-spina-owner`, nullable union types, `minimum`/`maximum`/`enum` constraints).
  */
 
+import { resolvePaths } from './constants.mjs';
 import { generatedBanner } from './hash.mjs';
 import {
   escapeTargetString,
@@ -180,52 +181,53 @@ export function generateDefaults(config, schemaDoc, contractSha256) {
   const entries = validateSchemaDoc(schemaDoc);
   const banner = generatedBanner(contractSha256, 'slash');
   const platforms = new Set(config.platforms);
+  const p = resolvePaths(config);
   const outputs = [];
 
   if (config.archetype === 'inproc') {
     outputs.push({
-      relPath: 'core/generated/spina_defaults.rs',
+      relPath: `${p.core}/generated/spina_defaults.rs`,
       content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${fmtType('rust', e)} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
     });
   } else {
     outputs.push({
-      relPath: 'daemon/internal/generated/defaults_gen.go',
+      relPath: `${p.daemon}/internal/generated/defaults_gen.go`,
       content: [banner, 'package generated', '', ...entries.map((e) => `${e.defaultValue === null ? 'var' : 'const'} Default${toPascal(e.key)} ${fmtType('go', e)} = ${fmtVal('go', e.type, e.defaultValue)} // owner: ${e.owner}`), ''].join('\n'),
     });
   }
   if (platforms.has('macos') || platforms.has('ios')) {
     outputs.push({
-      relPath: 'apple/Generated/SpinaDefaults.generated.swift',
+      relPath: `${p.apple}/Generated/SpinaDefaults.generated.swift`,
       content: [banner, 'public enum SpinaDefaults {', ...entries.map((e) => `    public static let ${toCamel(e.key)}: ${fmtType('swift', e)} = ${fmtVal('swift', e.type, e.defaultValue)} // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('android')) {
     outputs.push({
-      relPath: 'android/generated/SpinaDefaults.generated.kt',
+      relPath: `${p.android}/generated/SpinaDefaults.generated.kt`,
       content: [banner, `package com.spina.${safeKotlinPkg(config.app_name)}.generated`, '', 'object SpinaDefaults {', ...entries.map((e) => `    ${e.defaultValue === null ? 'val' : 'const val'} ${toSnakeUpper(e.key)}: ${fmtType('kotlin', e)} = ${fmtVal('kotlin', e.type, e.defaultValue)} // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('harmony')) {
     outputs.push({
-      relPath: 'harmony/generated/SpinaDefaults.generated.ets',
+      relPath: `${p.harmony}/generated/SpinaDefaults.generated.ets`,
       content: [banner, "export enum SpinaDefaultsOwner { CORE = 'core', SHELL = 'shell' }", 'export class SpinaDefaults {', ...entries.map((e) => `  static readonly ${toCamel(e.key)}: ${fmtType('ts', e)} = ${fmtVal('ts', e.type, e.defaultValue)}; // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('windows')) {
     outputs.push({
-      relPath: 'windows/Generated/SpinaDefaults.g.cs',
+      relPath: `${p.windows}/Generated/SpinaDefaults.g.cs`,
       content: [banner, 'namespace Spina.Generated;', 'public static class SpinaDefaults {', ...entries.map((e) => `    public ${e.defaultValue === null && e.type !== 'string' ? 'static readonly' : 'const'} ${fmtType('cs', e)} ${toPascal(e.key)} = ${fmtVal('cs', e.type, e.defaultValue)}; // owner: ${e.owner}`), '}', ''].join('\n'),
     });
   }
   if (platforms.has('linux')) {
     outputs.push({
-      relPath: 'linux/generated/spina_defaults.rs',
+      relPath: `${p.linux}/generated/spina_defaults.rs`,
       content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${fmtType('rust', e)} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
     });
   }
   if (platforms.has('web')) {
     outputs.push({
-      relPath: 'web/generated/spina-defaults.generated.ts',
+      relPath: `${p.web}/generated/spina-defaults.generated.ts`,
       content: [banner, 'export const SPINA_DEFAULTS = {', ...entries.map((e) => `  ${toCamel(e.key)}: ${fmtVal('ts', e.type, e.defaultValue)}, // owner: ${e.owner}`), '} as const;', ''].join('\n'),
     });
   }

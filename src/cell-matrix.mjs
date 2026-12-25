@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT, resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, hashContractsDir, hashCoreSources, sha256File } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
@@ -361,22 +361,23 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   // 2. (c_abi_symbol × platform) — separates declaration vs compiled-symbol verification!
   let abiHashFailed = false;
   if (config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
-    const headerPath = path.join(repoRoot, 'core', 'include', 'spina_kernel.h');
+    const p = resolvePaths(config);
+    const headerPath = path.join(repoRoot, p.core, 'include', 'spina_kernel.h');
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
     let contractSha = '';
     let coreSha = '';
-    try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot); } catch (err) {
+    try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot, config); } catch (err) {
       abiHashFailed = true;
       errors.push(`INV_NO_SILENT_SKIP: failed hashing contract/core inputs for ABI verification: ${err.message}`);
     }
     const compiledPlatforms = (contractSha && coreSha) ? loadCompiledAbiManifest(repoRoot, contractSha, coreSha) : null;
     const bridgeFiles = {
-      macos: 'apple/Generated/SpinaKernelBridge.generated.swift',
-      ios: 'apple/Generated/SpinaKernelBridge.generated.swift',
-      android: 'android/generated/SpinaKernelBridge.generated.kt',
-      harmony: 'harmony/generated/SpinaKernelBridge.generated.ets',
-      windows: 'windows/Generated/SpinaKernelBridge.g.cs',
-      web: 'web/generated/spina-kernel-bridge.generated.ts',
+      macos: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`,
+      ios: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`,
+      android: `${p.android}/generated/SpinaKernelBridge.generated.kt`,
+      harmony: `${p.harmony}/generated/SpinaKernelBridge.generated.ets`,
+      windows: `${p.windows}/Generated/SpinaKernelBridge.g.cs`,
+      web: `${p.web}/generated/spina-kernel-bridge.generated.ts`,
     };
     for (const sym of CABI_BYTES_SYMBOLS) {
       const hdrProtoRe = CABI_PROTO_RES[sym];

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { SPINA_VERSION } from './constants.mjs';
+import { DEFAULT_PATHS, SPINA_VERSION, resolvePaths } from './constants.mjs';
 import { cmpCodeUnit } from './utils.mjs';
 
 export { cmpCodeUnit };
@@ -169,11 +169,12 @@ export function listFilesSorted(dirPath, opts = {}) {
   return opts.includeSymlinks ? inv.ordered : inv.files;
 }
 
-/** Deterministic SHA-256 over ALL non-ignored files in `core/` and `core-rt/` (excluding only exact generated outputs). */
-export function hashCoreSources(repoRoot) {
-  const exactGen = new Set(['core/include/spina_kernel.h', 'core/generated/spina_defaults.rs']);
+/** Deterministic SHA-256 over ALL non-ignored files in `core/` and `core-rt/` (or configured `[paths]`). */
+export function hashCoreSources(repoRoot, config = null) {
+  const p = resolvePaths(config);
+  const exactGen = new Set([`${p.core}/include/spina_kernel.h`, `${p.core}/generated/spina_defaults.rs`]);
   const bundle = crypto.createHash('sha256');
-  for (const sub of ['core', 'core-rt']) {
+  for (const sub of [p.core, p.core_rt]) {
     const dir = path.join(repoRoot, sub);
     const inv = inventoryRepo(dir, { topLevelIgnore: new Set(['target']), alwaysIgnore: new Set(['.git', 'node_modules']) });
     if (inv.readErrors.length > 0) throw new Error(inv.readErrors[0]);
@@ -276,6 +277,16 @@ export function formatSpinaToml(config) {
     lines.push('[viewports]');
     for (const [plat, arr] of vpEntries) {
       lines.push(`${plat} = [${arr.map((s) => JSON.stringify(s)).join(', ')}]`);
+    }
+  }
+  const customPaths = config.paths
+    ? Object.entries(config.paths).filter(([k, v]) => config._hasPathsSec || v !== DEFAULT_PATHS[k])
+    : [];
+  if (customPaths.length > 0) {
+    lines.push('');
+    lines.push('[paths]');
+    for (const [k, v] of customPaths) {
+      if (config._hasPathsSec || v !== DEFAULT_PATHS[k]) lines.push(`${k} = ${JSON.stringify(v)}`);
     }
   }
   lines.push('');

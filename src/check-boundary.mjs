@@ -9,7 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_LEAK_PATTERNS_REF } from './constants.mjs';
+import { DEFAULT_LEAK_PATTERNS_REF, resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, inventoryRepo, sha256File } from './hash.mjs';
 import { langForPath, maskStrings, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
@@ -54,7 +54,7 @@ function safeReadText(abs, errors, label) {
   }
 }
 
-function checkMacosTccBoundary(repoRoot, config, allFiles, errors) {
+function checkMacosTccBoundary(repoRoot, config, allFiles, errors, p) {
   const tccDir = path.join(repoRoot, 'packaging', 'macos-tcc');
   const tccExists = fs.existsSync(tccDir);
   if (config.archetype === 'inproc' && tccExists) {
@@ -66,10 +66,11 @@ function checkMacosTccBoundary(repoRoot, config, allFiles, errors) {
   if (config.archetype === 'daemon' && config.core.macos_unified_tcc && !tccExists) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: macos_unified_tcc = true expects packaging/macos-tcc/ directory');
   }
+  const nonMacRoots = [p.android, p.harmony, p.windows, p.linux, p.web].map((d) => `${d}/`);
   const dylibRe = new RegExp(`packaging/macos-tcc|lib${config.app_name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}d\\.dylib`, 'i');
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (!NON_MACOS_RE.test(rel)) continue;
+    if (!NON_MACOS_RE.test(rel) && !nonMacRoots.some((r) => rel.startsWith(r))) continue;
     const text = safeReadText(abs, errors, rel);
     if (text === null) continue;
     if (dylibRe.test(text)) {
@@ -122,10 +123,10 @@ function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
   }
 }
 
-function checkHarmonyDtos(repoRoot, allFiles, errors) {
+function checkHarmonyDtos(repoRoot, allFiles, errors, p) {
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (!rel.startsWith('harmony/') || !/\.(?:ets|ts)$/.test(rel)) continue;
+    if ((!rel.startsWith(`${p.harmony}/`) && !rel.startsWith('harmony/')) || !/\.(?:ets|ts)$/.test(rel)) continue;
     const raw = safeReadText(abs, errors, rel);
     if (raw === null) continue;
     const lang = langForPath(rel);
@@ -307,10 +308,11 @@ export function checkPlatformBoundary(repoRoot, config, { mode = 'dev', inventor
   const warnings = [];
   const unprovisionedChecks = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
+  const p = resolvePaths(config);
   errors.push(...inv.readErrors);
-  checkMacosTccBoundary(repoRoot, config, inv.files, errors);
+  checkMacosTccBoundary(repoRoot, config, inv.files, errors, p);
   checkPrebuiltAndFastLoop(repoRoot, mode, errors);
-  checkHarmonyDtos(repoRoot, inv.files, errors);
+  checkHarmonyDtos(repoRoot, inv.files, errors, p);
   checkBrandGuard(repoRoot, inv.files, errors);
   checkExternalSecretPatterns(repoRoot, config, inv.files, errors, warnings, unprovisionedChecks, mode);
 

@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FORBIDDEN_LOCAL_GENERATORS, MANAGED_OUTPUT_RE, SPINA_VERSION } from './constants.mjs';
+import { FORBIDDEN_LOCAL_GENERATORS, SPINA_VERSION, isManagedOutputPath, resolvePaths } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
@@ -34,7 +34,7 @@ function hasExactBanner(normRel, content) {
   return lines.some((l) => EXACT_BANNER_RE.test(l.trim()));
 }
 
-function isOwnedTarget(abs, normRel, prevGenMap) {
+function isOwnedTarget(abs, normRel, prevGenMap, config = null) {
   let st;
   try {
     st = fs.lstatSync(abs);
@@ -53,7 +53,7 @@ function isOwnedTarget(abs, normRel, prevGenMap) {
   if (locked) {
     return { owned: false, exists: true, reason: `managed artifact "${normRel}" has local edits (hash differs from spina.lock)` };
   }
-  if (MANAGED_OUTPUT_RE.test(normRel) && hasExactBanner(normRel, fs.readFileSync(abs, 'utf8'))) {
+  if (isManagedOutputPath(normRel, config) && hasExactBanner(normRel, fs.readFileSync(abs, 'utf8'))) {
     return { owned: true, exists: true };
   }
   return { owned: false, exists: true, reason: `refusing to overwrite unowned existing file "${normRel}"` };
@@ -138,7 +138,7 @@ export function runGen(repoRoot, { check = false } = {}) {
   for (const item of bundle.outputs) {
     try {
       const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, item.relPath));
-      const own = isOwnedTarget(abs, item.relPath, bundle.previousGeneratedMap);
+      const own = isOwnedTarget(abs, item.relPath, bundle.previousGeneratedMap, cfgResult.config);
       if (!own.owned) conflicts.push(own.reason);
     } catch (err) {
       conflicts.push(err.message);
@@ -148,7 +148,7 @@ export function runGen(repoRoot, { check = false } = {}) {
   // P0 #2: Strict managed obsolete cleanup — preserve lock entry on user-edited conflicts!
   for (const oldRel of Object.keys(bundle.previousGeneratedMap).sort(cmpCodeUnit)) {
     if (currentSet.has(oldRel)) continue;
-    if (!MANAGED_OUTPUT_RE.test(oldRel)) continue;
+    if (!isManagedOutputPath(oldRel, cfgResult.config)) continue;
     try {
       const oldAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, oldRel));
       let st;
@@ -260,15 +260,16 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
 
   const currentSet = new Set(bundle.outputs.map((o) => o.relPath));
   for (const oldRel of Object.keys(bundle.previousGeneratedMap).sort(cmpCodeUnit)) {
-    if (MANAGED_OUTPUT_RE.test(oldRel) && !currentSet.has(oldRel) && fs.existsSync(path.join(repoRoot, oldRel))) {
+    if (isManagedOutputPath(oldRel, config) && !currentSet.has(oldRel) && fs.existsSync(path.join(repoRoot, oldRel))) {
       drifted.push(oldRel);
       errors.push(`Obsolete generated artifact remains on disk: ${oldRel}`);
     }
   }
   // Reject unexpected extra files across ALL dedicated Spina managed output directories.
+  const p = resolvePaths(config);
   const managedDirs = [
-    'web/generated/', 'apple/Generated/', 'android/generated/', 'harmony/generated/',
-    'windows/Generated/', 'linux/generated/', 'core/generated/', 'core/include/', 'daemon/internal/generated/',
+    `${p.web}/generated/`, `${p.apple}/Generated/`, `${p.android}/generated/`, `${p.harmony}/generated/`,
+    `${p.windows}/Generated/`, `${p.linux}/generated/`, `${p.core}/generated/`, `${p.core}/include/`, `${p.daemon}/internal/generated/`,
   ];
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');

@@ -17,8 +17,10 @@ import {
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_COMPACT_HEIGHT_MAX,
   DEFAULT_LEAK_PATTERNS_REF,
+  DEFAULT_PATHS,
   DEFAULT_PLATFORMS,
   ERROR_CODES,
+  PATH_KEYS,
   SPINA_SCHEMA_VERSION,
 } from './constants.mjs';
 import { parseToml } from './toml.mjs';
@@ -34,6 +36,7 @@ const TOP_LEVEL_KEYS = new Set([
   'guards',
   'adaptive',
   'viewports',
+  'paths',
 ]);
 
 const CORE_KEYS = new Set([
@@ -47,6 +50,8 @@ const CORE_KEYS = new Set([
 const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema']);
 const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
+const PATH_KEYS_SET = new Set(PATH_KEYS);
+const SAFE_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
 const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
 const ADAPTIVE_CONTRACT_RE = /^contracts\/[a-zA-Z0-9._/-]+\.json$/;
 
@@ -119,6 +124,7 @@ function collectUnknownKeys(raw) {
     ['contracts', CONTRACT_KEYS],
     ['guards', GUARD_KEYS],
     ['adaptive', ADAPTIVE_KEYS],
+    ['paths', PATH_KEYS_SET],
   ]) {
     if (Object.hasOwn(raw, sec)) {
       const obj = raw[sec];
@@ -189,6 +195,33 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const adaptiveRaw = hasAdaptiveSec ? raw.adaptive : {};
   const hasViewportsSec = Object.hasOwn(raw, 'viewports') && raw.viewports && typeof raw.viewports === 'object' && !Array.isArray(raw.viewports);
   const viewportsRaw = hasViewportsSec ? raw.viewports : {};
+  const hasPathsSec = Object.hasOwn(raw, 'paths') && raw.paths && typeof raw.paths === 'object' && !Array.isArray(raw.paths);
+  const pathsRaw = hasPathsSec ? raw.paths : {};
+  const resolvedPaths = { ...DEFAULT_PATHS };
+  if (hasPathsSec) {
+    for (const [k, v] of Object.entries(pathsRaw)) {
+      if (!PATH_KEYS_SET.has(k)) continue;
+      if (typeof v !== 'string' || v.trim() === '' || v.includes('\\') || v.startsWith('-') || path.isAbsolute(v) || path.win32.isAbsolute(v) || /^[a-zA-Z]:/.test(v) || v.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') || !SAFE_PATH_RE.test(v)) {
+        errors.push(`paths.${k} must be a safe repo-relative directory path (no traversal/slashes): ${JSON.stringify(v)}`);
+      } else if (v.toLowerCase() === 'contracts' || v.toLowerCase().startsWith('contracts/')) {
+        errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap reserved contracts/ directory`);
+      } else {
+        resolvedPaths[k] = v;
+      }
+    }
+    const entries = Object.entries(resolvedPaths);
+    for (let i = 0; i < entries.length; i++) {
+      for (let j = i + 1; j < entries.length; j++) {
+        const [k1, p1] = entries[i];
+        const [k2, p2] = entries[j];
+        const l1 = p1.toLowerCase();
+        const l2 = p2.toLowerCase();
+        if (l1 === l2 || l2.startsWith(`${l1}/`) || l1.startsWith(`${l2}/`)) {
+          errors.push(`paths.${k1} (${JSON.stringify(p1)}) overlaps paths.${k2} (${JSON.stringify(p2)})`);
+        }
+      }
+    }
+  }
 
   let adaptiveEnabled = false;
   let adaptiveContract = DEFAULT_ADAPTIVE_CONTRACT_PATH;
@@ -365,12 +398,14 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       compact_height_max: compactHeightMax,
     },
     viewports,
+    paths: resolvedPaths,
   };
 
   const rawCode = archCode || shapeCode;
   const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_VALIDATION : rawCode;
   Object.defineProperty(expanded, '_explicitTcc', { value: hasMacosTcc === 1 });
   Object.defineProperty(expanded, '_hasAdaptiveSec', { value: hasAdaptiveSec });
+  Object.defineProperty(expanded, '_hasPathsSec', { value: hasPathsSec });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
@@ -398,5 +433,15 @@ export function loadSpinaConfig(repoRoot, options = {}) {
   } catch (err) {
     return { ok: false, errors: [`Failed to parse spina.toml: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
   }
-  return validateAndExpandConfig(parsed, options);
+  const res = validateAndExpandConfig(parsed, options);
+  if (res.ok && res.config._hasPathsSec) {
+    for (const [k, rel] of Object.entries(res.config.paths)) {
+      try {
+        assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
+      } catch (err) {
+        return { ok: false, errors: [`paths.${k}: ${err.message}`], errorCode: ERROR_CODES.ERR_VALIDATION, config: null };
+      }
+    }
+  }
+  return res;
 }

@@ -4,7 +4,7 @@
  * 7-symbol `cabi-bytes` v1 C-ABI contract.
  */
 
-export const SPINA_VERSION = '0.2.0';
+export const SPINA_VERSION = '0.2.1';
 export const SPINA_SCHEMA_VERSION = 1;
 export const CABI_BYTES_ABI_VERSION = 1;
 
@@ -105,6 +105,35 @@ export const FORBIDDEN_TIER2_TOKEN_PREFIXES = Object.freeze([
 
 /** Canonical managed output path patterns (never bare basenames — Task #3095 P0). */
 export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/ffi-(?:coverage|profile)\.json)$/;
+
+/** Default repository-relative platform & core roots (overridable via `[paths]` in spina.toml). */
+export const DEFAULT_PATHS = Object.freeze({
+  apple: 'apple',
+  android: 'android',
+  harmony: 'harmony',
+  windows: 'windows',
+  linux: 'linux',
+  web: 'web',
+  core: 'core',
+  core_rt: 'core-rt',
+  daemon: 'daemon',
+});
+export const PATH_KEYS = Object.freeze(Object.keys(DEFAULT_PATHS));
+
+export function resolvePaths(config) {
+  return { ...DEFAULT_PATHS, ...(config?.paths ?? {}) };
+}
+
+export function isManagedOutputPath(normRel, config = null) {
+  const p = resolvePaths(config);
+  for (const [key, defPrefix] of Object.entries(DEFAULT_PATHS)) {
+    const actual = p[key];
+    if (normRel.startsWith(`${actual}/`)) {
+      return MANAGED_OUTPUT_RE.test(defPrefix + normRel.slice(actual.length));
+    }
+  }
+  return normRel.startsWith('generated/') && MANAGED_OUTPUT_RE.test(normRel);
+}
 
 /** Enum numeric mappings matching verification/targets/spina_invariants/rattle/src/main.rt */
 export const ERROR_CODES = Object.freeze({

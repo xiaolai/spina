@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { SPINA_VERSION } from './constants.mjs';
+import { SPINA_VERSION, resolvePaths } from './constants.mjs';
 import { cmpCodeUnit, generatedBanner } from './hash.mjs';
 import { IDENT_KEYWORDS, isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
 
@@ -378,16 +378,17 @@ export function generateI18n(config, repoRoot, contractSha256) {
   if (config.contracts.i18n === 'none') return [];
   const { locales, keys, dicts } = loadI18nCatalogs(repoRoot);
   const platforms = new Set(config.platforms);
+  const p = resolvePaths(config);
   const outputs = [];
   const xmlBanner = generatedBanner(contractSha256, 'xml');
   const hashBanner = generatedBanner(contractSha256, 'hash');
 
   if (platforms.has('macos') || platforms.has('ios')) {
-    outputs.push({ relPath: 'apple/Generated/Localizable.xcstrings', content: renderXcstrings(locales, keys, dicts, contractSha256) });
+    outputs.push({ relPath: `${p.apple}/Generated/Localizable.xcstrings`, content: renderXcstrings(locales, keys, dicts, contractSha256) });
   }
   if (platforms.has('android')) {
     for (const loc of locales) {
-      outputs.push({ relPath: `android/generated/res/${androidLocaleFolder(loc)}/strings.xml`, content: renderAndroidStringsXml(dicts[loc], keys, xmlBanner) });
+      outputs.push({ relPath: `${p.android}/generated/res/${androidLocaleFolder(loc)}/strings.xml`, content: renderAndroidStringsXml(dicts[loc], keys, xmlBanner) });
     }
   }
   if (platforms.has('windows')) {
@@ -396,22 +397,22 @@ export function generateI18n(config, repoRoot, contractSha256) {
       const winLoc = loc === 'en' ? 'en-US' : loc === 'ja' ? 'ja-JP' : loc;
       if (winSeen.has(winLoc)) throw new Error(`Windows locale alias collision: "${loc}" maps to duplicate folder "${winLoc}"`);
       winSeen.add(winLoc);
-      outputs.push({ relPath: `windows/Generated/Strings/${winLoc}/Resources.resw`, content: renderResw(dicts[loc], keys, xmlBanner) });
+      outputs.push({ relPath: `${p.windows}/Generated/Strings/${winLoc}/Resources.resw`, content: renderResw(dicts[loc], keys, xmlBanner) });
     }
   }
   if (platforms.has('harmony')) {
     for (const loc of locales) {
       const folder = loc === SOURCE_LOCALE ? 'base' : loc;
-      outputs.push({ relPath: `harmony/entry/src/main/resources/${folder}/element/string.json`, content: renderHarmonyStringJson(dicts[loc], keys) });
+      outputs.push({ relPath: `${p.harmony}/entry/src/main/resources/${folder}/element/string.json`, content: renderHarmonyStringJson(dicts[loc], keys) });
     }
   }
   if (platforms.has('linux')) {
     for (const loc of locales) {
-      outputs.push({ relPath: `linux/generated/po/${loc}.po`, content: renderGettextPo(loc, dicts[SOURCE_LOCALE], dicts[loc], keys, hashBanner) });
+      outputs.push({ relPath: `${p.linux}/generated/po/${loc}.po`, content: renderGettextPo(loc, dicts[SOURCE_LOCALE], dicts[loc], keys, hashBanner) });
     }
   }
   if (platforms.has('web')) {
-    outputs.push({ relPath: 'web/generated/i18n.generated.json', content: renderWebJson(locales, keys, dicts, contractSha256) });
+    outputs.push({ relPath: `${p.web}/generated/i18n.generated.json`, content: renderWebJson(locales, keys, dicts, contractSha256) });
   }
   return outputs;
 }

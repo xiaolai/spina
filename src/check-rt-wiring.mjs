@@ -10,6 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { foldStrConcat, langForPath, stripComments } from './lexer.mjs';
 import { readJsonSafe } from './utils.mjs';
@@ -28,7 +29,10 @@ const RAW_LOOPBACK_URL_RE = /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|127\.
 const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3|GRDB|SwiftData)|use\s+(?:rusqlite|sqlx|reqwest))|\brequire\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\bimport\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|androidx\.room|java\.sql)\.)/im;
 const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
 
-const isShellFile = (rel) => SHELL_PREFIXES.some((p) => rel.startsWith(p)) && !/\/generated\//i.test(rel);
+const makeIsShellFile = (p) => {
+  const prefixes = [...new Set([...SHELL_PREFIXES, `${p.apple}/`, `${p.android}/`, `${p.harmony}/`, `${p.windows}/`, `${p.linux}/`, `${p.web}/`])];
+  return (rel) => prefixes.some((pf) => rel.startsWith(pf)) && !/\/generated\//i.test(rel);
+};
 const isCodeFile = (rel) => /\.(?:rs|go|swift|kt|java|ets|cs|ts|tsx|js|mjs|cpp|cc|h|hpp)$/.test(rel);
 
 function safeRead(abs, errors, rel) {
@@ -40,19 +44,19 @@ function safeRead(abs, errors, rel) {
   }
 }
 
-function checkCoreRt(repoRoot, config, errors) {
-  const rtDir = path.join(repoRoot, 'core-rt');
+function checkCoreRt(repoRoot, config, errors, paths) {
+  const rtDir = path.join(repoRoot, paths.core_rt);
   if (!fs.existsSync(rtDir)) {
-    errors.push('INV_RT_AND_WIRING_ISOLATION: audio_rt = true requires core-rt/ crate');
+    errors.push(`INV_RT_AND_WIRING_ISOLATION: audio_rt = true requires ${paths.core_rt}/ crate`);
     return;
   }
   const rtFiles = inventoryRepo(rtDir).files.filter((f) => f.endsWith('.rs'));
   if (rtFiles.length === 0) {
-    errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt/ contains no Rust source files');
+    errors.push(`INV_RT_AND_WIRING_ISOLATION: ${paths.core_rt}/ contains no Rust source files`);
     return;
   }
   const libFile = rtFiles.find((f) => path.relative(rtDir, f).split(path.sep).join('/') === 'src/lib.rs') ?? rtFiles.find((f) => path.relative(rtDir, f).split(path.sep).join('/') === 'lib.rs');
-  if (!libFile) { errors.push('INV_RT_AND_WIRING_ISOLATION: core-rt requires src/lib.rs crate root'); return; }
+  if (!libFile) { errors.push(`INV_RT_AND_WIRING_ISOLATION: ${paths.core_rt} requires src/lib.rs crate root`); return; }
   const libRaw = safeRead(libFile, errors, path.relative(repoRoot, libFile));
   if (libRaw === null) return;
   const libSrc = stripComments(libRaw, { lang: 'rust' });
@@ -104,7 +108,7 @@ function checkCoreRt(repoRoot, config, errors) {
   }
 
   if (config.platforms.includes('linux')) {
-    for (const abs of inventoryRepo(path.join(repoRoot, 'linux')).files) {
+    for (const abs of inventoryRepo(path.join(repoRoot, paths.linux)).files) {
       if (!/\.(?:rs|c|cpp|cc|h|hpp)$/.test(abs)) continue;
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       const raw = safeRead(abs, errors, rel);
@@ -118,7 +122,7 @@ function checkCoreRt(repoRoot, config, errors) {
   }
 
   if (config.platforms.includes('harmony')) {
-    const harmonyFiles = inventoryRepo(path.join(repoRoot, 'harmony')).files;
+    const harmonyFiles = inventoryRepo(path.join(repoRoot, paths.harmony)).files;
     const hasOhAudio = harmonyFiles.some((f) => {
       if (!/\.(?:cpp|cc|c|mm)$/.test(f)) return false;
       const raw = safeRead(f, errors, path.relative(repoRoot, f));
@@ -147,7 +151,7 @@ function checkCoreRt(repoRoot, config, errors) {
   }
 
   if (config.platforms.includes('web')) {
-    const workletFiles = inventoryRepo(path.join(repoRoot, 'web')).files.filter((f) =>
+    const workletFiles = inventoryRepo(path.join(repoRoot, paths.web)).files.filter((f) =>
       /(?:worklet|audio-processor).*\.(?:ts|js|mjs|wat)$/i.test(path.basename(f)),
     );
     if (workletFiles.length === 0) {
@@ -193,7 +197,7 @@ function checkCoreRt(repoRoot, config, errors) {
   }
 }
 
-function checkWiringReachability(repoRoot, allFiles, errors) {
+function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile) {
   const loaded = readJsonSafe(path.join(repoRoot, 'contracts', 'surfaces.json'), 'contracts/surfaces.json', { allowMissing: true });
   if (!loaded.ok) { errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): ${loaded.error}`); return; }
   if (loaded.missing) return;
@@ -212,7 +216,7 @@ function checkWiringReachability(repoRoot, allFiles, errors) {
     const raw = safeRead(abs, errors, rel);
     if (raw === null) continue;
     const stripped = stripDeadConsts(stripComments(raw, { lang: langForPath(rel) }));
-    if (rel.startsWith('core/') || rel.startsWith('core-rt/') || rel.startsWith('daemon/')) coreText.push(stripped);
+    if (rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.core_rt}/`) || rel.startsWith(`${p.daemon}/`)) coreText.push(stripped);
     else if (isShellFile(rel)) shellText.push(stripped);
   }
   const coreBlob = coreText.join('\n');
@@ -220,18 +224,20 @@ function checkWiringReachability(repoRoot, allFiles, errors) {
   for (const cmd of commands) {
     if (typeof cmd !== 'string' || !cmd.trim()) continue;
     const cmdRe = new RegExp(`(?<![A-Za-z0-9_.])${cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_.])`);
-    if (!cmdRe.test(coreBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in contracts/surfaces.json has no backend handler in core/ or daemon/`);
+    if (!cmdRe.test(coreBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in contracts/surfaces.json has no backend handler in ${p.core}/ or ${p.daemon}/`);
     if (!cmdRe.test(shellBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in contracts/surfaces.json is unwired in platform shells`);
   }
 }
 
 export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null } = {}) {
   const errors = [];
+  const p = resolvePaths(config);
+  const isShellFile = makeIsShellFile(p);
   const inv = inventory ?? inventoryRepo(repoRoot);
   errors.push(...inv.readErrors);
 
-  if (config.core.audio_rt) checkCoreRt(repoRoot, config, errors);
-  checkWiringReachability(repoRoot, inv.files, errors);
+  if (config.core.audio_rt) checkCoreRt(repoRoot, config, errors, p);
+  checkWiringReachability(repoRoot, inv.files, errors, p, isShellFile);
 
   let rawUrlCount = 0;
   for (const abs of inv.files) {

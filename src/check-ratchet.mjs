@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { BUDGET_CODES, LIMITS } from './constants.mjs';
+import { BUDGET_CODES, LIMITS, resolvePaths } from './constants.mjs';
 import { validateSchemaDoc } from './gen-defaults.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { extractGoImports } from './lexer.mjs';
@@ -50,7 +50,12 @@ function storeBaseName(filePath) {
   return m[1];
 }
 
-function storePlatformBucket(rel) {
+function storePlatformBucket(rel, p = null) {
+  if (p) {
+    for (const k of ['apple', 'android', 'harmony', 'windows', 'linux', 'web']) {
+      if (rel.startsWith(`${p[k]}/`)) return k;
+    }
+  }
   const parts = path.posix.dirname(rel).toLowerCase().split('/');
   const nonApple = new Set(['android', 'harmony', 'windows', 'linux', 'web']);
   const appleRoots = new Set(['macos', 'ios', 'apple']);
@@ -380,11 +385,12 @@ function findImportCycle(graph) {
   return null;
 }
 
-function checkGoArchDag(repoRoot, inv, errors) {
+function checkGoArchDag(repoRoot, inv, errors, daemonRoot = 'daemon') {
   const modules = parseGoModules(repoRoot, inv, errors);
   const byDepth = [...modules].sort((a, b) => b.baseDir.length - a.baseDir.length);
   const byModLen = [...modules].sort((a, b) => b.modRoot.length - a.modRoot.length);
-  const normLayer = (d) => (d === 'daemon' ? '' : d.startsWith('daemon/') ? d.slice(7) : d);
+  const dPrefix = `${daemonRoot}/`;
+  const normLayer = (d) => (d === daemonRoot ? '' : d.startsWith(dPrefix) ? d.slice(dPrefix.length) : d);
   const graph = {};
   let checked = 0;
   for (const abs of inv.files) {
@@ -468,6 +474,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
   const storeAggCaps = ratchet.data?.store_aggregates ?? {};
   const goCaps = normCapMap('go_files', ratchet.data?.go_files);
 
+  const p = resolvePaths(config);
   const storeGroups = new Map();
   const legacyGroups = new Map();
   const storeFileLocs = new Map();
@@ -484,7 +491,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
       const code = checkStoreBudget(loc, 0, hasFileCap, storeFileCaps[rel] ?? 0, Number.MAX_SAFE_INTEGER);
       if (code === BUDGET_CODES.FAIL_FILE_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds native store ceiling ${LIMITS.NATIVE_STORE_FILE_LOC})`);
       else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: ${rel} is ${loc} LOC (exceeds ratchet cap ${storeFileCaps[rel]})`);
-      const groupKey = `${storePlatformBucket(rel)}:${baseStore}`;
+      const groupKey = `${storePlatformBucket(rel, p)}:${baseStore}`;
       const grp = storeGroups.get(groupKey) ?? { total: 0, files: [] };
       grp.total += loc; grp.files.push(rel); storeGroups.set(groupKey, grp);
       const topDir = path.posix.dirname(rel).split('/')[0];
@@ -518,7 +525,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
       errors.push(`INV_ONE_OWNER_RATCHET: legacy store group "${legKey}" is ${lgrp.total} aggregate LOC across [${lgrp.files.join(', ')}] (exceeds ratchet cap ${cap})`);
     }
   }
-  const goChecked = checkGoArchDag(repoRoot, inv, errors);
+  const goChecked = checkGoArchDag(repoRoot, inv, errors, p.daemon);
 
   return {
     invariant: 'INV_ONE_OWNER_RATCHET',
