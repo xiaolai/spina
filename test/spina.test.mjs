@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
+import { runCheck } from '../src/check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -61,14 +62,29 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     const genCheck = runCli(['gen', '--check', '--dir', appDir]);
     assert.equal(genCheck.status, 0, genCheck.stderr);
 
-    const chk = runCli(['check', '--mode', 'release', '--json', '--dir', appDir], {
+    // P0 #3: without compiled ABI manifest, cabi_x_platform stays UNPROVISIONED (not fake-green PASS).
+    const devChk = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], {
       env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,web' },
     });
-    assert.equal(chk.status, 0, chk.stdout + chk.stderr);
-    const parsed = JSON.parse(chk.stdout);
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.cell_matrix.counts.fail, 0);
-    assert.equal(parsed.cell_matrix.counts.unprovisioned, 0);
+    assert.equal(devChk.status, 0, devChk.stdout + devChk.stderr);
+    const devParsed = JSON.parse(devChk.stdout);
+    assert.equal(devParsed.cell_matrix.counts.fail, 0);
+    assert.ok(devParsed.cell_matrix.counts.unprovisioned > 0);
+    assert.equal(devParsed.invariants.INV_NO_SILENT_SKIP.verdict, 'UNPROVISIONED');
+
+    // Once compiled ABI manifest matches, release check passes via explicit toolchains map.
+    fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({
+      abi_version: CABI_BYTES_ABI_VERSION,
+      platforms: Object.fromEntries(['macos', 'ios', 'android', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])),
+    }) + '\n');
+    const relRes = runCheck(appDir, {
+      mode: 'release',
+      toolchains: { macos: true, ios: true, android: true, web: true },
+    });
+    assert.equal(relRes.ok, true, JSON.stringify(relRes.errors));
+    assert.equal(relRes.cell_matrix.counts.fail, 0);
+    assert.equal(relRes.cell_matrix.counts.unprovisioned, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -89,13 +105,20 @@ test('spina init --archetype inproc --audio-rt --all + add-platform generate Har
     assert.ok(fs.existsSync(path.join(appDir, 'linux/generated/po/en.po')));
     assert.ok(fs.existsSync(path.join(appDir, 'windows/Generated/Strings/en-US/Resources.resw')));
     assert.ok(fs.existsSync(path.join(appDir, 'android/generated/res/values/strings.xml')));
+    assert.ok(fs.existsSync(path.join(appDir, 'android/generated/res/values-b+zh+Hans/strings.xml')));
     assert.ok(fs.existsSync(path.join(appDir, 'apple/Generated/Localizable.xcstrings')));
     assert.ok(fs.existsSync(path.join(appDir, 'web/generated/i18n.generated.json')));
 
-    const chk = runCli(['check', '--mode', 'release', '--json', '--dir', appDir], {
-      env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,ios,android,harmony,windows,linux,web' },
+    fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify({
+      abi_version: CABI_BYTES_ABI_VERSION,
+      platforms: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'web'].map((p) => [p, [...CABI_BYTES_SYMBOLS]])),
+    }) + '\n');
+    const chk = runCheck(appDir, {
+      mode: 'release',
+      toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true },
     });
-    assert.equal(chk.status, 0, chk.stdout + chk.stderr);
+    assert.equal(chk.ok, true, JSON.stringify(chk.errors));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -115,10 +138,11 @@ test('spina init --archetype daemon --timeline-diff vector-diff --all + add-plat
     assert.ok(fs.existsSync(path.join(appDir, 'harmony/generated/SpinaTokens.generated.ets')));
     assert.ok(fs.existsSync(path.join(appDir, 'linux/generated/spina-tokens.generated.css')));
 
-    const chk = runCli(['check', '--mode', 'release', '--json', '--dir', appDir], {
-      env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos,harmony,linux,web' },
+    const chk = runCheck(appDir, {
+      mode: 'release',
+      toolchains: { macos: true, harmony: true, linux: true, web: true },
     });
-    assert.equal(chk.status, 0, chk.stdout + chk.stderr);
+    assert.equal(chk.ok, true, JSON.stringify(chk.errors));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -534,16 +558,16 @@ test('Wave 1.0 — Draft 2020-12 schema, nested i18n flattening, obsolete isFile
       },
     }, null, 2) + '\n');
 
-    // 2. Nested plain-object i18n tree + structured leaf untouched
+    // 2. Nested plain-object i18n tree (sorted) + structured leaf ($leaf: true) + plural
     fs.writeFileSync(path.join(appDir, 'contracts/i18n/en.json'), JSON.stringify({
       appName: 'Tonus',
-      nav: { tuner: 'Tuner', settings: 'Settings' },
-      greet: { value: 'Hi {name}', description: 'Greeting' },
+      greet: { $leaf: true, description: 'Greeting', plural: { one: '{n} note', other: '{n} notes' }, value: 'Hi {name}' },
+      nav: { settings: 'Settings', tuner: 'Tuner' },
     }, null, 2) + '\n');
     fs.writeFileSync(path.join(appDir, 'contracts/i18n/zh-Hans.json'), JSON.stringify({
       appName: 'Tonus',
-      nav: { tuner: '调音', settings: '设置' },
-      greet: { value: '你好 {name}', description: 'Greeting' },
+      greet: { $leaf: true, description: 'Greeting', plural: { one: '{n} 个音', other: '{n} 个音' }, value: '你好 {name}' },
+      nav: { settings: '设置', tuner: '调音' },
     }, null, 2) + '\n');
 
     const gen = runCli(['gen', '--dir', appDir]);

@@ -2,6 +2,7 @@ version: 1
 always_required:
   - spina_unit_and_negative_controls
   - spina_rattle_differential
+  - spina_rattle_mutants
   - spina_rattle_oracle
 verifiers:
   spina_unit_and_negative_controls:

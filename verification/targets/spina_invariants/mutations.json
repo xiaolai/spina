@@ -42,21 +42,21 @@
     "new": "return mode === 1 ? GATE_VERDICT.GATE_PASS : GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN;"
   },
   {
-    "id": "m08_store_file_ceiling_dropped",
+    "id": "m08_store_file_ceiling_off_by_one",
     "file": "src/check-ratchet.mjs",
     "old": "if (LIMITS.NATIVE_STORE_FILE_LOC < fileLoc) return BUDGET_CODES.FAIL_FILE_CEILING;",
-    "new": "if (5000 < fileLoc) return BUDGET_CODES.FAIL_FILE_CEILING;"
+    "new": "if (LIMITS.NATIVE_STORE_FILE_LOC + 1 < fileLoc) return BUDGET_CODES.FAIL_FILE_CEILING;"
   },
   {
-    "id": "m09_store_agg_ceiling_dropped",
+    "id": "m09_store_agg_ceiling_off_by_one",
     "file": "src/check-ratchet.mjs",
     "old": "if (LIMITS.NATIVE_STORE_AGG_LOC < aggregateLoc) return BUDGET_CODES.FAIL_AGG_CEILING;",
-    "new": "if (12000 < aggregateLoc) return BUDGET_CODES.FAIL_AGG_CEILING;"
+    "new": "if (LIMITS.NATIVE_STORE_AGG_LOC + 1 < aggregateLoc) return BUDGET_CODES.FAIL_AGG_CEILING;"
   },
   {
-    "id": "m10_ratchet_allows_growth",
+    "id": "m10_ratchet_allows_plus_one",
     "file": "src/check-ratchet.mjs",
-    "old": "return nextValue <= prevValue;",
-    "new": "return nextValue <= prevValue + 10;"
+    "old": "export const checkRatchetMonotonic = (prevValue, nextValue) => nextValue <= prevValue;",
+    "new": "export const checkRatchetMonotonic = (prevValue, nextValue) => nextValue <= prevValue + 1;"
   }
 ]

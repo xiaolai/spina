@@ -177,11 +177,22 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   if (core.timeline_diff !== undefined && !ALLOWED_TIMELINE_DIFFS.includes(core.timeline_diff)) {
     errors.push(`Invalid core.timeline_diff: ${JSON.stringify(core.timeline_diff)}`);
   }
-  if (Object.hasOwn(guards, 'ratchet_file') && (typeof guards.ratchet_file !== 'string' || guards.ratchet_file.trim() === '')) {
-    errors.push('guards.ratchet_file must be a non-empty string');
+  if (Object.hasOwn(guards, 'ratchet_file')) {
+    if (typeof guards.ratchet_file !== 'string' || guards.ratchet_file.trim() === '') {
+      errors.push('guards.ratchet_file must be a non-empty string');
+    } else if (path.isAbsolute(guards.ratchet_file) || guards.ratchet_file.startsWith('-') || path.posix.normalize(guards.ratchet_file.split(path.sep).join('/')).startsWith('..')) {
+      errors.push(`guards.ratchet_file must be a safe repo-relative path: ${JSON.stringify(guards.ratchet_file)}`);
+    }
   }
-  if (Object.hasOwn(guards, 'leak_patterns_ref') && (typeof guards.leak_patterns_ref !== 'string' || guards.leak_patterns_ref.trim() === '')) {
-    errors.push('guards.leak_patterns_ref must be a non-empty string');
+  if (Object.hasOwn(guards, 'leak_patterns_ref')) {
+    if (typeof guards.leak_patterns_ref !== 'string' || guards.leak_patterns_ref.trim() === '') {
+      errors.push('guards.leak_patterns_ref must be a non-empty string');
+    } else {
+      const base = path.posix.basename(guards.leak_patterns_ref.split(path.sep).join('/'));
+      if (base !== 'secret_patterns.json') {
+        errors.push(`guards.leak_patterns_ref must target exact basename "secret_patterns.json" (got ${JSON.stringify(base)})`);
+      }
+    }
   }
 
   const shapeCode = validateConfigModel({

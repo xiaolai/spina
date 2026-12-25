@@ -4,6 +4,7 @@
  */
 
 import { loadSpinaConfig } from './config.mjs';
+import { inventoryRepo } from './hash.mjs';
 import { checkCleanGen } from './gen.mjs';
 import { evaluateCellMatrix } from './cell-matrix.mjs';
 import { checkOneOwnerRatchet } from './check-ratchet.mjs';
@@ -35,10 +36,12 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   }
 
   const config = cfgResult.config;
-  const cleanGen = checkCleanGen(repoRoot, config);
-  const oneOwner = checkOneOwnerRatchet(repoRoot, config, { mode });
-  const rtWiring = checkRtAndWiringIsolation(repoRoot, config);
-  const boundary = checkPlatformBoundary(repoRoot, config, { mode });
+  // Single repository inventory shared across all 5 guards.
+  const inventory = inventoryRepo(repoRoot);
+  const cleanGen = checkCleanGen(repoRoot, config, null, inventory);
+  const oneOwner = checkOneOwnerRatchet(repoRoot, config, { mode, inventory });
+  const rtWiring = checkRtAndWiringIsolation(repoRoot, config, { inventory });
+  const boundary = checkPlatformBoundary(repoRoot, config, { mode, inventory });
 
   const invariantResults = {
     INV_SPINA_CLEAN_GEN: { invariant: 'INV_SPINA_CLEAN_GEN', ok: cleanGen.ok, errors: cleanGen.errors, drifted: cleanGen.drifted },

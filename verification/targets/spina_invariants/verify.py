@@ -67,10 +67,20 @@ process.exit(divergences.length === 0 ? 0 : 1);
 def verify_vectors_sha() -> Path:
     vec_path = HERE / "vectors.json"
     sha_path = HERE / "vectors.json.sha256"
+    receipt_path = HERE / "proof_receipt.json"
     expected = sha_path.read_text(encoding="utf-8").strip().split()[0]
     actual = hashlib.sha256(vec_path.read_bytes()).hexdigest()
     if actual != expected:
         raise RuntimeError(f"vectors.json SHA mismatch: expected {expected}, got {actual}")
+    # Reconcile proof_receipt.json against live vectors.json & Rattle source inputs.
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if receipt.get("vectors_sha256") != actual:
+        raise RuntimeError("proof_receipt.json vectors_sha256 mismatch")
+    rattle_dir = HERE / "rattle" / "spina_invariants"
+    for rel, rec_sha in (receipt.get("inputs") or {}).items():
+        p = rattle_dir / rel
+        if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != rec_sha:
+            raise RuntimeError(f"proof_receipt.json input mismatch for {rel}")
     return vec_path
 
 
@@ -125,8 +135,6 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    if not args.mutants_only and not args.no_mutate:
-        pass
     if args.mutants_only and args.no_mutate:
         raise SystemExit("ERROR: --no-mutate and --mutants-only are mutually exclusive")
 

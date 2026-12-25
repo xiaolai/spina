@@ -5,6 +5,7 @@
 
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from './constants.mjs';
 import { generatedBanner } from './hash.mjs';
+import { safeKotlinPkg } from './utils.mjs';
 
 function renderCHeader(banner) {
   return [
@@ -62,20 +63,6 @@ function renderSwiftStub(banner) {
     '}',
     '',
   ].join('\n');
-}
-
-const KOTLIN_KEYWORDS = new Set([
-  'as', 'break', 'class', 'continue', 'do', 'else', 'false', 'for', 'fun', 'if',
-  'in', 'interface', 'is', 'null', 'object', 'package', 'return', 'super', 'this',
-  'throw', 'true', 'try', 'typealias', 'typeof', 'val', 'var', 'when', 'while',
-]);
-
-function safeKotlinPkg(appName) {
-  const raw = appName.replace(/[^a-z0-9]/g, '');
-  if (!raw || /^\d/.test(raw) || KOTLIN_KEYWORDS.has(raw)) {
-    return `app_${raw || 'core'}`;
-  }
-  return raw;
 }
 
 function renderKotlinStub(pkgSlug, banner) {

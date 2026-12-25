@@ -14,8 +14,9 @@ import {
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { formatSpinaToml, assertNoSymlinkEscape } from './hash.mjs';
 import { runGen } from './gen.mjs';
+import { writeFileAtomicExcl } from './utils.mjs';
 
-function writeIfMissing(repoRoot, absPath, content) {
+function writeIfMissing(repoRoot, absPath, content, created = null) {
   const safe = assertNoSymlinkEscape(repoRoot, absPath);
   try {
     fs.lstatSync(safe);
@@ -23,9 +24,8 @@ function writeIfMissing(repoRoot, absPath, content) {
   } catch (err) {
     if (!err || err.code !== 'ENOENT') throw err;
   }
-  fs.mkdirSync(path.dirname(safe), { recursive: true });
-  assertNoSymlinkEscape(repoRoot, safe);
-  fs.writeFileSync(safe, content, 'utf8');
+  writeFileAtomicExcl(safe, content);
+  if (created) created.push(safe);
 }
 
 function defaultTokensDoc() {
@@ -86,21 +86,21 @@ function defaultSchemaDoc() {
 
 function defaultI18nEn(appName) {
   return {
-    'app.greeting': { value: `Welcome to ${appName}, {user}!`, description: 'Primary greeting' },
-    'app.title': { value: appName, description: 'Application display name' },
-    'status.ready': { value: 'Ready', description: 'Idle status label' },
+    'app.greeting': { $leaf: true, description: 'Primary greeting', value: `Welcome to ${appName}, {user}!` },
+    'app.title': { $leaf: true, description: 'Application display name', value: appName },
+    'status.ready': { $leaf: true, description: 'Idle status label', value: 'Ready' },
   };
 }
 
 function defaultI18nZh(appName) {
   return {
-    'app.greeting': { value: `欢迎使用 ${appName}，{user}！`, description: 'Primary greeting' },
-    'app.title': { value: appName, description: 'Application display name' },
-    'status.ready': { value: '就绪', description: 'Idle status label' },
+    'app.greeting': { $leaf: true, description: 'Primary greeting', value: `欢迎使用 ${appName}，{user}！` },
+    'app.title': { $leaf: true, description: 'Application display name', value: appName },
+    'status.ready': { $leaf: true, description: 'Idle status label', value: '就绪' },
   };
 }
 
-function scaffoldPlatformExtras(targetDir, config) {
+function scaffoldPlatformExtras(targetDir, config, created = null) {
   const platforms = new Set(config.platforms);
   if (config.archetype === 'inproc' && config.core.audio_rt) {
     writeIfMissing(
@@ -118,12 +118,14 @@ function scaffoldPlatformExtras(targetDir, config) {
         '}',
         '',
       ].join('\n'),
+      created,
     );
     if (platforms.has('harmony')) {
       writeIfMissing(
         targetDir,
         path.join(targetDir, 'harmony', 'native', 'ohaudio_bridge.cpp'),
         '#include <ohaudio/native_audiostreambuilder.h>\n// C++ NDK OHAudio RT bypass calling Rust extern "C" SPSC buffer.\nOH_AudioStreamBuilder *spina_builder = nullptr;\n',
+        created,
       );
     }
     if (platforms.has('web')) {
@@ -131,6 +133,7 @@ function scaffoldPlatformExtras(targetDir, config) {
         targetDir,
         path.join(targetDir, 'web', 'src', 'spina-audio-worklet.ts'),
         '// Zero-DOM AudioWorklet processor backed by wasm32-unknown-unknown core-rt.\nexport const WORKLET_NAME = "spina-rt";\n',
+        created,
       );
     }
     if (platforms.has('linux')) {
@@ -138,6 +141,7 @@ function scaffoldPlatformExtras(targetDir, config) {
         targetDir,
         path.join(targetDir, 'linux', 'src', 'audio_pipewire.rs'),
         '// Linux RT audio runs on pipewire-rs StreamListener::process (never glib::timeout_add*).\n',
+        created,
       );
     }
   }
@@ -147,6 +151,7 @@ function scaffoldPlatformExtras(targetDir, config) {
       targetDir,
       path.join(targetDir, 'packaging', 'macos-tcc', 'README.md'),
       `# macOS-Only Unified TCC Packaging Adapter\n\nLoads \`lib${config.app_name}d.dylib\` via \`dlopen\` on macOS daemon builds only.\nNever link into iOS, Android, HarmonyOS, Windows, Linux, or Web targets.\n`,
+      created,
     );
   }
 
@@ -155,6 +160,7 @@ function scaffoldPlatformExtras(targetDir, config) {
       targetDir,
       path.join(targetDir, 'harmony', 'entry', 'src', 'main', 'ets', 'dto', 'AppStateDTO.ets'),
       '@Sendable\nexport interface AppStateDTO {\n  readonly ready: boolean;\n}\n',
+      created,
     );
   }
 
@@ -164,36 +170,42 @@ function scaffoldPlatformExtras(targetDir, config) {
       targetDir,
       path.join(targetDir, 'web', 'src', 'app.ts'),
       'export function bootApp(): string {\n  return "spina.ping";\n}\n',
+      created,
     );
   } else if (platforms.has('macos') || platforms.has('ios')) {
     writeIfMissing(
       targetDir,
       path.join(targetDir, 'apple', 'Sources', 'AppBoot.swift'),
       'public func bootApp() -> String { "spina.ping" }\n',
+      created,
     );
   } else if (platforms.has('android')) {
     writeIfMissing(
       targetDir,
       path.join(targetDir, 'android', 'src', 'AppBoot.kt'),
       'fun bootApp(): String = "spina.ping"\n',
+      created,
     );
   } else if (platforms.has('linux')) {
     writeIfMissing(
       targetDir,
       path.join(targetDir, 'linux', 'src', 'app.rs'),
       'pub fn boot_app() -> &\'static str { "spina.ping" }\n',
+      created,
     );
   } else if (platforms.has('windows')) {
     writeIfMissing(
       targetDir,
       path.join(targetDir, 'windows', 'AppBoot.cs'),
       'public static class AppBoot { public static string Boot() => "spina.ping"; }\n',
+      created,
     );
   } else if (platforms.has('harmony')) {
     writeIfMissing(
       targetDir,
       path.join(targetDir, 'harmony', 'entry', 'src', 'main', 'ets', 'AppBoot.ets'),
       'export function bootApp(): string { return "spina.ping"; }\n',
+      created,
     );
   }
 }
@@ -211,11 +223,17 @@ export function initProject(targetDir, opts) {
   }
   const existingToml = path.join(targetDir, 'spina.toml');
   let reuseConfig = null;
-  if (fs.existsSync(existingToml)) {
+  if (existingToml && fs.existsSync(existingToml)) {
     const existing = loadSpinaConfig(targetDir);
     if (!existing.ok) return { ok: false, errors: existing.errors };
     if (existing.config.app_name !== opts.name || (opts.archetype && existing.config.archetype !== opts.archetype)) {
       return { ok: false, errors: [`Directory already initialized with different app_name/archetype (${existing.config.app_name}/${existing.config.archetype})`] };
+    }
+    if ((opts.audioRt !== undefined && existing.config.core.audio_rt !== opts.audioRt)
+      || (opts.bridge !== undefined && existing.config.core.bridge !== opts.bridge)
+      || (opts.transport !== undefined && existing.config.core.transport !== opts.transport)
+      || (opts.timelineDiff !== undefined && existing.config.core.timeline_diff !== opts.timelineDiff)) {
+      return { ok: false, errors: ['Re-init flags conflict with existing spina.toml'] };
     }
     reuseConfig = existing.config;
   }
@@ -308,8 +326,16 @@ export function addPlatforms(repoRoot, newPlatforms) {
       return { ok: false, errors: [`Unknown platform "${p}" (allowed: ${ALL_PLATFORMS.join(', ')})`] };
     }
   }
+  const addingMacos = newPlatforms.includes('macos') && !cfgResult.config.platforms.includes('macos');
   const merged = ALL_PLATFORMS.filter((p) => cfgResult.config.platforms.includes(p) || newPlatforms.includes(p));
-  const updated = { ...cfgResult.config, platforms: merged };
+  const updated = {
+    ...cfgResult.config,
+    platforms: merged,
+    core: {
+      ...cfgResult.config.core,
+      macos_unified_tcc: cfgResult.config.archetype === 'daemon' && addingMacos ? true : cfgResult.config.core.macos_unified_tcc,
+    },
+  };
   const tomlPath = path.join(repoRoot, 'spina.toml');
   let prevToml;
   try {
@@ -318,17 +344,22 @@ export function addPlatforms(repoRoot, newPlatforms) {
   } catch (err) {
     return { ok: false, errors: [err.message] };
   }
+  const created = [];
+  const rollback = () => {
+    try { writeFileAtomicExcl(tomlPath, prevToml); } catch {}
+    for (const f of created.reverse()) { try { fs.rmSync(f, { force: true }); } catch {} }
+  };
   try {
-    writeFileAtomic(repoRoot, tomlPath, formatSpinaToml(updated));
-    scaffoldPlatformExtras(repoRoot, updated);
+    writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
+    scaffoldPlatformExtras(repoRoot, updated, created);
     const gen = runGen(repoRoot);
     if (!gen.ok) {
-      try { writeFileAtomic(repoRoot, tomlPath, prevToml); } catch {}
+      rollback();
       return { ok: false, errors: gen.errors };
     }
     return { ok: true, platforms: merged, generated_count: gen.count };
   } catch (err) {
-    try { writeFileAtomic(repoRoot, tomlPath, prevToml); } catch {}
+    rollback();
     return { ok: false, errors: [err.message] };
   }
 }

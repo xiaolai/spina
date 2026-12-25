@@ -1,21 +1,19 @@
 /**
  * INV_NO_SILENT_SKIP cell matrix evaluator.
- * Mirrors formally proved `cell_resolve` and `matrix_gate_verdict` in
- * `verification/targets/spina_invariants/rattle/spina_invariants/src/main.rt`.
+ * Rejects `SPINA_TOOLCHAINS_OVERRIDE` in `--mode release`, separates ABI declaration
+ * status from real compiled-symbol verification (`UNPROVISIONED` until compiled manifest
+ * matches `contract_sha256` & `abi_version`), and uses the shared comment-aware lexer.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CABI_BYTES_SYMBOLS, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
+import { stripComments } from './lexer.mjs';
+import { isPlainObject, readJsonSafe } from './utils.mjs';
 
-/**
- * Pure model function replayed 1:1 against frozen Rattle/AnTT vectors.
- */
 export function resolveCellStatus(applicable, hasReason, toolchainAvailable, checkPassed) {
-  if (applicable === 0) {
-    return hasReason === 1 ? CELL_STATUS.NOT_APPLICABLE : CELL_STATUS.FAIL;
-  }
+  if (applicable === 0) return hasReason === 1 ? CELL_STATUS.NOT_APPLICABLE : CELL_STATUS.FAIL;
   if (applicable !== 1) return CELL_STATUS.FAIL;
   if (toolchainAvailable === 0) return CELL_STATUS.UNPROVISIONED;
   if (toolchainAvailable !== 1) return CELL_STATUS.FAIL;
@@ -41,13 +39,9 @@ function hasBinary(cmd) {
 
 export function detectToolchains() {
   if (process.env.SPINA_TOOLCHAINS_OVERRIDE) {
-    const allowed = new Set(
-      process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean),
-    );
+    const allowed = new Set(process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean));
     return {
-      map: Object.fromEntries(
-        ['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'].map((p) => [p, allowed.has(p)]),
-      ),
+      map: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'].map((p) => [p, allowed.has(p)])),
       overrideActive: true,
     };
   }
@@ -66,29 +60,42 @@ export function detectToolchains() {
   };
 }
 
-function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed, detail = '') {
+function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed, detail = '', extra = {}) {
   const hasReason = reason && reason.trim().length > 0 ? 1 : 0;
-  const code = resolveCellStatus(
-    applicable ? 1 : 0,
-    hasReason,
-    toolchainAvailable ? 1 : 0,
-    passed ? 1 : 0,
-  );
+  const code = resolveCellStatus(applicable ? 1 : 0, hasReason, toolchainAvailable ? 1 : 0, passed ? 1 : 0);
   const status = CELL_STATUS_NAMES[code];
-  const cell = { axis, row, col, status, code };
+  const cell = { axis, row, col, status, code, ...extra };
   if (status === 'NOT_APPLICABLE') cell.reason = reason;
   if (status === 'UNPROVISIONED') cell.missing_toolchain = reason || col;
   if (detail) cell.detail = detail;
   return cell;
 }
 
-/**
- * Evaluate total `(platform × verifier)` and `(c_abi_symbol × platform)` cell matrix.
- */
+function loadCompiledAbiManifest(repoRoot) {
+  const res = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
+  if (!res.ok || res.missing || !isPlainObject(res.value)) return null;
+  if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || !isPlainObject(res.value.platforms)) return null;
+  return res.value.platforms;
+}
+
 export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null } = {}) {
   const detected = toolchains ? { map: toolchains, overrideActive: false } : detectToolchains();
   const tc = detected.map;
   const cells = [];
+  const errors = [];
+  const warnings = [];
+
+  for (const res of Object.values(invariantResults)) {
+    for (const w of res?.warnings ?? []) warnings.push(w);
+  }
+  if (detected.overrideActive) {
+    if (mode === 'release') {
+      errors.push('INV_NO_SILENT_SKIP (release mode): SPINA_TOOLCHAINS_OVERRIDE is forbidden in release checks');
+    } else {
+      warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden by environment)');
+    }
+  }
+
   const verifierNames = [
     'INV_SPINA_CLEAN_GEN',
     'INV_ONE_OWNER_RATCHET',
@@ -96,31 +103,24 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
   ];
 
-  // 1. (platform × verifier)
+  // 1. (platform × verifier) static/contract matrix
   for (const platform of config.platforms) {
     for (const v of verifierNames) {
       const res = Object.hasOwn(invariantResults, v) ? invariantResults[v] : null;
       const passed = res ? Boolean(res.ok) : false;
       const available = Object.hasOwn(tc, platform) ? Boolean(tc[platform]) : false;
-      cells.push(
-        makeCell(
-          'platform_x_verifier',
-          platform,
-          v,
-          true,
-          available ? '' : `${platform}-toolchain`,
-          available,
-          passed,
-          passed ? '' : (res?.errors?.[0] ?? `missing verifier result for ${v}`),
-        ),
-      );
+      cells.push(makeCell(
+        'platform_x_verifier', platform, v, true, available ? '' : `${platform}-toolchain`,
+        available, passed, passed ? '' : (res?.errors?.[0] ?? `missing verifier result for ${v}`),
+      ));
     }
   }
 
-  // 2. (c_abi_symbol × platform) for inproc + cabi-bytes
+  // 2. (c_abi_symbol × platform) — separates declaration vs compiled-symbol verification!
   if (config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
     const headerPath = path.join(repoRoot, 'core', 'include', 'spina_kernel.h');
-    const headerText = fs.existsSync(headerPath) ? fs.readFileSync(headerPath, 'utf8') : '';
+    const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
+    const compiledPlatforms = loadCompiledAbiManifest(repoRoot);
     const bridgeFiles = {
       macos: 'apple/Generated/SpinaKernelBridge.generated.swift',
       ios: 'apple/Generated/SpinaKernelBridge.generated.swift',
@@ -130,6 +130,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       web: 'web/generated/spina-kernel-bridge.generated.ts',
     };
     for (const sym of CABI_BYTES_SYMBOLS) {
+      const symRe = new RegExp(`\\b${sym}\\b`);
       for (const platform of config.platforms) {
         if (platform === 'linux') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'direct Cargo link in gtk4-rs', true, true));
@@ -137,23 +138,18 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         }
         const rel = bridgeFiles[platform];
         const abs = rel ? path.join(repoRoot, rel) : null;
-        const stubText = abs && fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-        const stripC = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-        const symRe = new RegExp(`\\b${sym}\\b`);
-        const bound = symRe.test(stripC(headerText)) && symRe.test(stripC(stubText));
-        const available = Boolean(tc[platform]);
-        cells.push(
-          makeCell(
-            'cabi_x_platform',
-            sym,
-            platform,
-            true,
-            available ? '' : `${platform}-toolchain`,
-            available,
-            bound,
-            bound ? '' : `symbol "${sym}" missing in header or ${rel}`,
-          ),
-        );
+        const stubText = abs && fs.existsSync(abs) ? stripComments(fs.readFileSync(abs, 'utf8')) : '';
+        const declared = symRe.test(headerText) && symRe.test(stubText);
+        const compiledList = compiledPlatforms && Array.isArray(compiledPlatforms[platform]) ? compiledPlatforms[platform] : null;
+        const compiledVerified = Boolean(compiledList && compiledList.includes(sym));
+        const available = Boolean(tc[platform]) && (!declared ? true : Boolean(compiledList));
+        const missingReason = !tc[platform] ? `${platform}-toolchain` : 'compiled-abi-manifest (generated/abi-verified.json)';
+        cells.push(makeCell(
+          'cabi_x_platform', sym, platform, true, available ? '' : missingReason,
+          available, declared && compiledVerified,
+          !declared ? `symbol "${sym}" missing in header or ${rel}` : (compiledList && !compiledVerified ? `symbol "${sym}" missing from compiled manifest` : ''),
+          { declaration_status: declared ? 'DECLARED' : 'MISSING', compiled_verified: compiledVerified },
+        ));
       }
     }
   }
@@ -167,31 +163,19 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
 
   let failCount = 0;
   let unprovisionedCount = 0;
-  let missingReasonCount = 0;
   for (const c of cells) {
-    if (c.status === 'FAIL') {
-      failCount++;
-      if (c.axis === 'platform_x_verifier' && !c.detail) missingReasonCount++;
-    } else if (c.status === 'UNPROVISIONED') {
-      unprovisionedCount++;
-    } else if (c.status === 'NOT_APPLICABLE' && !c.reason) {
-      missingReasonCount++;
-    }
+    if (c.status === 'FAIL') failCount++;
+    else if (c.status === 'UNPROVISIONED') unprovisionedCount++;
   }
+  if (detected.overrideActive && mode === 'release') failCount++;
 
   const modeCode = mode === 'release' ? 1 : 0;
-  const verdictCode = evaluateMatrixGate(modeCode, failCount, unprovisionedCount, missingReasonCount);
-  const errors = [];
-  if (failCount > 0) errors.push(`${failCount} cell(s) resolved to FAIL`);
+  const verdictCode = evaluateMatrixGate(modeCode, failCount, unprovisionedCount, 0);
+  if (failCount > 0 && !(detected.overrideActive && mode === 'release' && failCount === 1)) {
+    errors.push(`${failCount} cell(s) resolved to FAIL`);
+  }
   if (unprovisionedCount > 0 && mode === 'release') {
     errors.push(`INV_NO_SILENT_SKIP (release mode): ${unprovisionedCount} UNPROVISIONED cell(s) fail closed`);
-  }
-  const warnings = [];
-  for (const res of Object.values(invariantResults)) {
-    for (const w of res?.warnings ?? []) warnings.push(w);
-  }
-  if (detected.overrideActive) {
-    warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden by environment)');
   }
   if (unprovisionedCount > 0 && mode === 'dev') {
     warnings.push(`INV_NO_SILENT_SKIP (dev mode): ${unprovisionedCount} UNPROVISIONED cell(s) surfaced (not PASS)`);
@@ -199,18 +183,14 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
 
   return {
     ok: verdictCode === GATE_VERDICT.GATE_PASS || (mode === 'dev' && verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN),
-    verdict: verdictCode === GATE_VERDICT.GATE_PASS
-      ? 'PASS'
-      : verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN
-        ? 'UNPROVISIONED'
-        : 'FAIL',
+    verdict: verdictCode === GATE_VERDICT.GATE_PASS ? 'PASS' : verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN ? 'UNPROVISIONED' : 'FAIL',
     verdictCode,
     mode,
     toolchains_override_active: detected.overrideActive,
     counts: {
       total: cells.length,
       pass: cells.filter((c) => c.status === 'PASS').length,
-      fail: failCount,
+      fail: cells.filter((c) => c.status === 'FAIL').length,
       not_applicable: cells.filter((c) => c.status === 'NOT_APPLICABLE').length,
       unprovisioned: unprovisionedCount,
     },
