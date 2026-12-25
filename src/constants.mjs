@@ -4,7 +4,7 @@
  * 7-symbol `cabi-bytes` v1 C-ABI contract.
  */
 
-export const SPINA_VERSION = '0.1.0';
+export const SPINA_VERSION = '0.1.1';
 export const SPINA_SCHEMA_VERSION = 1;
 export const CABI_BYTES_ABI_VERSION = 1;
 
