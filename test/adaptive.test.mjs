@@ -10,6 +10,7 @@ import { defaultAdaptiveDoc, validateAdaptiveContract } from '../src/adaptive.mj
 import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 import { runGen } from '../src/gen.mjs';
+import { wasmExportsMatch } from '../src/cell-matrix.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -193,14 +194,26 @@ test('INV_ADAPTIVE_NO_DEVICE_HARDCODE catches all 6 surfaces (incl. obfuscated &
     wf('web/src/clean_str.ts', 'export const example = \'navigator["user" + "Agent"]\';\n');
     wf('linux/src/clean_str.rs', 'pub const HELP: &str = "Run hostnamectl for details";\n');
     wf('apple/Sources/Latest.swift', 'let badProd = UIScreen.main.bounds.width\n');
+    wf('android/src/test/java/LayoutFixture.kt', 'val m = Build.MODEL\n');
+    wf('web/src/bad_second.ts', 'const doc = \'navigator["userAgent"]\'; export const ua = navigator["userAgent"];\n');
+    wf('web/src/bad_opt_bracket.ts', 'export const ua = navigator?.["userAgent"];\n');
+    wf('web/src/bad_js_str.ts', 'const t = "hello ${"; export const ua = navigator.userAgent;\n');
+    wf('web/src/bad_tpl.ts', 'export const text = `${navigator["userAgent"]}`;\n');
+    wf('web/src/bad_re_concat.ts', 'const re = /\'/g; export const ua = navigator[\'user\' + \'Agent\'];\n');
+    wf('web/src/bad_re.jsx', 'const re = /\'/g; export const ua = navigator.userAgent;\n');
+    wf('windows/Verbatim.cs', 'var s = $@"{AnalyticsInfo.VersionInfo.DeviceFamily}";\n');
+    wf('apple/Sources/RawInterp.swift', 'let s = #"\\#(UIDevice.current.model)"#\n');
+    wf('apple/Sources/RawLiteral.swift', 'let s = #"\\(UIDevice.current.model)"#\n');
     const badRes = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
     assert.equal(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.ok, false);
     const badFiles = new Set(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings.map((f) => f.file));
-    for (const f of ['apple/Sources/Bad.swift', 'android/src/Bad.kt', 'harmony/entry/src/main/ets/Bad.ets', 'windows/Bad.cs', 'linux/src/bad.rs', 'web/src/bad.ts', 'web/src/bad_concat.ts', 'apple/Sources/Interp.swift', 'android/src/Interp.kt', 'windows/Interp.cs', 'apple/Sources/Latest.swift']) {
+    for (const f of ['apple/Sources/Bad.swift', 'android/src/Bad.kt', 'harmony/entry/src/main/ets/Bad.ets', 'windows/Bad.cs', 'linux/src/bad.rs', 'web/src/bad.ts', 'web/src/bad_concat.ts', 'apple/Sources/Interp.swift', 'android/src/Interp.kt', 'windows/Interp.cs', 'apple/Sources/Latest.swift', 'web/src/bad_second.ts', 'web/src/bad_opt_bracket.ts', 'web/src/bad_js_str.ts', 'web/src/bad_tpl.ts', 'web/src/bad_re_concat.ts', 'web/src/bad_re.jsx', 'windows/Verbatim.cs', 'apple/Sources/RawInterp.swift']) {
       assert.ok(badFiles.has(f), `expected finding in ${f}, got ${[...badFiles].join(', ')}`);
     }
     assert.ok(!badFiles.has('web/src/clean_str.ts'), 'string literal must not false-positive');
     assert.ok(!badFiles.has('linux/src/clean_str.rs'), 'help string must not false-positive');
+    assert.ok(!badFiles.has('android/src/test/java/LayoutFixture.kt'), 'lowercase test/ dir must stay excluded');
+    assert.ok(!badFiles.has('apple/Sources/RawLiteral.swift'), 'Swift raw literal \\( must not false-positive');
     const surfaces = new Set(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings.map((f) => f.surface));
     assert.deepEqual([...surfaces].sort(), ['android', 'apple', 'harmony', 'linux', 'web', 'windows']);
   } finally {
@@ -245,13 +258,15 @@ test('WASM32 Section 1/3 cabi-bytes signature check (real rustc cdylib positive 
     const goodChk = runCheck(appDir, { mode: 'dev', toolchains: { web: true } });
     assert.equal(goodChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'PASS').length, 7, JSON.stringify(goodChk.cell_matrix.cells));
 
-    // Wrong return signature (i64 instead of i32) must fail closed (UNPROVISIONED, never PASS).
+    // Wrong return signature (i64 instead of i32) must fail wasmExportsMatch directly & keep all 7 web ABI cells UNPROVISIONED.
     const badWasm = path.join(appDir, 'generated/artifacts/bad.wasm');
     compileWasm('u64', badWasm);
+    assert.equal(wasmExportsMatch(fs.readFileSync(goodWasm), [...CABI_BYTES_SYMBOLS]), true);
+    assert.equal(wasmExportsMatch(fs.readFileSync(badWasm), [...CABI_BYTES_SYMBOLS]), false);
     writeManifest('generated/artifacts/bad.wasm');
     const badChk = runCheck(appDir, { mode: 'dev', toolchains: { web: true } });
     const badAbi = badChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'web');
-    assert.equal(badAbi.length, 7);
+    assert.deepEqual(badAbi.map((c) => c.row).sort(), [...CABI_BYTES_SYMBOLS].sort());
     assert.ok(badAbi.every((c) => c.status === 'UNPROVISIONED' && c.compiled_verified === false && /compiled-abi-manifest/.test(c.missing_toolchain ?? '')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

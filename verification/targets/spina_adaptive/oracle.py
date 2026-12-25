@@ -103,6 +103,12 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
     ("cls_1440_wide", 2, [1440, 375, 600, 840, 1200], expected_classify_tier(1440, 375, 600, 840, 1200)),
     ("cls_custom_594_b2_580_medium", 2, [594, 375, 580, 840, 1200], expected_classify_tier(594, 375, 580, 840, 1200)),
     ("cls_custom_579_b2_580_compact", 2, [579, 375, 580, 840, 1200], expected_classify_tier(579, 375, 580, 840, 1200)),
+    ("cls_custom_365_b1_360_compact", 2, [365, 360, 600, 840, 1200], expected_classify_tier(365, 360, 600, 840, 1200)),
+    ("cls_custom_359_b1_360_cover", 2, [359, 360, 600, 840, 1200], expected_classify_tier(359, 360, 600, 840, 1200)),
+    ("cls_custom_810_b3_800_expanded", 2, [810, 375, 600, 800, 1200], expected_classify_tier(810, 375, 600, 800, 1200)),
+    ("cls_custom_799_b3_800_medium", 2, [799, 375, 600, 800, 1200], expected_classify_tier(799, 375, 600, 800, 1200)),
+    ("cls_custom_1110_b4_1100_wide", 2, [1110, 375, 600, 840, 1100], expected_classify_tier(1110, 375, 600, 840, 1100)),
+    ("cls_custom_1099_b4_1100_expanded", 2, [1099, 375, 600, 840, 1100], expected_classify_tier(1099, 375, 600, 840, 1100)),
     # Tag 3: tier spec
     ("spec_bad_tier", 3, [5, 1, 0, 16, 48, 0, 0], expected_validate_tier_spec(5, 1, 0, 16, 48, 0, 0)),
     ("spec_cover_1pane_ok", 3, [0, 1, 0, 12, 44, 0, 0], expected_validate_tier_spec(0, 1, 0, 12, 44, 0, 0)),

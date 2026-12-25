@@ -164,7 +164,7 @@ function readUleb128(buf, pos, end) {
   return null;
 }
 
-function wasmExportsMatch(buf, expectedSyms) {
+export function wasmExportsMatch(buf, expectedSyms) {
   if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.validate === 'function' && !WebAssembly.validate(buf)) {
     return false;
   }

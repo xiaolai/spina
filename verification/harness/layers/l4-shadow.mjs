@@ -72,7 +72,8 @@ function summarizeErrors(errs, limit = 15) {
   return { count: sorted.length, sample: sorted.slice(0, limit) };
 }
 
-const TEST_FIXTURE_PATH_RE = /(?:^|\/)(?:Tests?|__tests__|fixtures?|mocks?)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.go)$/;
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|fixtures?|mocks?)\//i;
+const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.go)$/;
 
 function classifyRawUrls(errs) {
   let prod = 0;
@@ -80,7 +81,7 @@ function classifyRawUrls(errs) {
   for (const e of errs) {
     if (!/\(raw-url=\d+\):/.test(e)) continue;
     const m = e.match(/\(raw-url=\d+\):\s+(.+?)\s+hardcodes\b/);
-    if (m && TEST_FIXTURE_PATH_RE.test(m[1])) testFixture++;
+    if (m && (TEST_DIR_RE.test(m[1]) || TEST_FILE_RE.test(m[1]))) testFixture++;
     else prod++;
   }
   return { prod, test_fixture: testFixture };

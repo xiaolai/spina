@@ -9,7 +9,7 @@ export function langForPath(p) {
   if (p.endsWith('.go')) return 'go';
   if (p.endsWith('.swift')) return 'swift';
   if (p.endsWith('.kt')) return 'kotlin';
-  if (/\.(?:js|mjs|cjs|ts|tsx|ets)$/.test(p)) return 'js';
+  if (/\.(?:js|mjs|cjs|jsx|ts|tsx|ets)$/.test(p)) return 'js';
   return 'c';
 }
 
@@ -319,15 +319,44 @@ export function maskStrings(s, { lang = 'c' } = {}) {
       prevWord = '';
       continue;
     }
+    // Swift raw strings `#"..."#` (only `\#(...)` interpolates; plain `\(` is literal).
+    if (lang === 'swift' && q === '#') {
+      let j = i;
+      while (j < n && s[j] === '#') j++;
+      if (s[j] === '"') {
+        const hashes = j - i;
+        const close = '"' + '#'.repeat(hashes);
+        const interpOpen = '\\' + '#'.repeat(hashes) + '(';
+        const chunks = [];
+        i = j + 1;
+        while (i < n) {
+          if (s.startsWith(interpOpen, i)) {
+            const r = scanInterp(')', i + interpOpen.length);
+            chunks.push(maskStrings(r.inner, { lang }));
+            i = r.next;
+            continue;
+          }
+          if (s.startsWith(close, i)) { i += close.length; break; }
+          i++;
+        }
+        out += chunks.length > 0 ? `"" ${chunks.join(' ')} ` : '""';
+        prevSig = '"'; prevWord = ''; afterCtrlParen = false;
+        continue;
+      }
+    }
     if (q === '"') {
-      const isCsharpInterp = lang === 'c' && i > 0 && s[i - 1] === '$';
-      const allowDollarBrace = lang === 'kotlin' || lang === 'js' || isCsharpInterp;
+      const prev1 = i > 0 ? s[i - 1] : '';
+      const prev2 = i > 1 ? s[i - 2] : '';
+      const isCsharpInterp = lang === 'c' && (prev1 === '$' || (prev1 === '@' && prev2 === '$'));
+      const isCsharpVerbatim = lang === 'c' && (prev1 === '@' || (prev1 === '$' && prev2 === '@'));
+      const allowDollarBrace = lang === 'kotlin';
       const allowSwiftInterp = lang === 'swift';
       const allowCsharpBrace = isCsharpInterp;
       i++;
       const chunks = [];
       while (i < n) {
-        if (s[i] === '\\') {
+        if (isCsharpVerbatim && s[i] === '"' && s[i + 1] === '"') { i += 2; continue; }
+        if (!isCsharpVerbatim && s[i] === '\\') {
           if (allowSwiftInterp && s[i + 1] === '(') {
             const r = scanInterp(')', i + 2);
             chunks.push(maskStrings(r.inner, { lang }));
@@ -423,7 +452,7 @@ export function maskStrings(s, { lang = 'c' } = {}) {
  * Fold adjacent quoted string literal concatenations (including mixed quotes: `"user" + 'Agent'`)
  * strictly at code token boundaries — never mutates text inside an enclosing string literal.
  */
-export function foldStrConcat(s) {
+export function foldStrConcat(s, { lang = 'c' } = {}) {
   const readLit = (src, start) => {
     const q = src[start];
     let j = start + 1;
@@ -440,11 +469,33 @@ export function foldStrConcat(s) {
     let out = '';
     let changed = false;
     let i = 0;
+    let prevSig = '';
+    let prevWord = '';
+    let lastWordBeforeParen = '';
+    const parenStack = [];
+    let afterCtrlParen = false;
     while (i < cur.length) {
       const ch = cur[i];
+      const nextCh = cur[i + 1];
+      if (lang === 'js' && ch === '/' && nextCh !== '/' && nextCh !== '*'
+        && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
+        afterCtrlParen = false;
+        out += cur[i++];
+        let inCls = false;
+        while (i < cur.length && !isJsTerm(cur[i])) {
+          if (cur[i] === '\\' && i + 1 < cur.length) { out += cur[i] + cur[i + 1]; i += 2; continue; }
+          const c = cur[i++];
+          out += c;
+          if (c === '[') inCls = true;
+          else if (c === ']') inCls = false;
+          else if (c === '/' && !inCls) break;
+        }
+        prevSig = '/'; prevWord = '';
+        continue;
+      }
       if (ch === '"' || ch === "'") {
         const first = readLit(cur, i);
-        if (!first) { out += ch; i++; continue; }
+        if (!first) { out += ch; i++; prevSig = ch; prevWord = ''; continue; }
         let acc = first.val;
         let end = first.end;
         let qStyle = first.q;
@@ -466,8 +517,26 @@ export function foldStrConcat(s) {
         }
         out += changed && k !== first.end ? `${qStyle}${acc}${qStyle}` : cur.slice(i, first.end);
         i = end;
+        prevSig = qStyle; prevWord = ''; afterCtrlParen = false;
         continue;
       }
+      if (isIdentCh(ch)) {
+        let j = i;
+        while (j < cur.length && isIdentCh(cur[j])) j++;
+        prevWord = cur.slice(i, j);
+        lastWordBeforeParen = prevWord;
+        prevSig = prevWord[prevWord.length - 1];
+        afterCtrlParen = false;
+        out += prevWord;
+        i = j;
+        continue;
+      }
+      if (lang === 'js') {
+        if (ch === '(') { parenStack.push(CTRL_COND_KW.has(lastWordBeforeParen)); lastWordBeforeParen = ''; afterCtrlParen = false; }
+        else if (ch === ')') { afterCtrlParen = Boolean(parenStack.pop()); }
+        else if (!/\s/.test(ch)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
+      }
+      if (!/\s/.test(ch)) { prevSig = ch; prevWord = ''; }
       out += ch;
       i++;
     }

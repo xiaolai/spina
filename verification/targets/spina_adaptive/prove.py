@@ -230,6 +230,32 @@ def build_vectors(binary: Path) -> list[dict[str, Any]]:
     return vectors
 
 
+def verify_per_function_contracts(main_rt: Path) -> tuple[int, int]:
+    text = main_rt.read_text(encoding="utf-8")
+    expected_min = {
+        "adaptive_validate_breakpoints": 8,
+        "adaptive_classify_tier": 6,
+        "adaptive_validate_tier_spec": 25,
+        "adaptive_effective_panes": 7,
+        "adaptive_hinge_avoidance": 4,
+        "adaptive_guard_decision": 6,
+    }
+    seen_funcs = 0
+    seen_clauses = 0
+    for fn, min_c in expected_min.items():
+        m = re.search(rf"#\[total\]\s+pub fn {fn}\s*\([^)]*\)[\s\S]*?\n\{{", text)
+        if not m:
+            raise RuntimeError(f"Missing #[total] function {fn} in main.rt")
+        header = m.group(0)
+        clauses = re.findall(r"^\s*ensures\s+\{.*\}", header, re.MULTILINE)
+        distinct = {re.sub(r"\s+", " ", c).strip() for c in clauses}
+        if len(distinct) < min_c:
+            raise RuntimeError(f"Proof coverage regression in {fn}: {len(distinct)} distinct ensures < {min_c}")
+        seen_funcs += 1
+        seen_clauses += len(clauses)
+    return seen_funcs, seen_clauses
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--rattle-root", type=Path, required=True)
@@ -239,11 +265,9 @@ def main() -> int:
 
     src_dir = HERE / "rattle" / CRATE
     hashes = check_no_escapes(src_dir)
-    total_funcs, total_clauses = count_rattle_proofs(src_dir / "src/main.rt")
-    if total_funcs != 6 or total_clauses < 56:
-        raise RuntimeError(f"Proof coverage regression: expected 6 #[total] fns & >=56 ensures clauses, got {total_funcs} & {total_clauses}")
+    total_funcs, total_clauses = verify_per_function_contracts(src_dir / "src/main.rt")
 
-    # Verify prover platform & pinned Rattle Git revision before attesting provenance.
+    # Verify prover platform, pinned Rattle Git revision, AND clean checkout before attesting provenance.
     sys_name = platform.system()
     mach = platform.machine()
     if sys_name != "Linux" or mach not in ("x86_64", "amd64"):
@@ -251,6 +275,9 @@ def main() -> int:
     rattle_rev = subprocess.check_output(["git", "-C", str(args.rattle_root), "rev-parse", "HEAD"], text=True, timeout=15).strip()
     if rattle_rev != PINNED_RATTLE:
         raise RuntimeError(f"Rattle revision mismatch at {args.rattle_root}: got {rattle_rev}, expected {PINNED_RATTLE}")
+    dirty = subprocess.check_output(["git", "-C", str(args.rattle_root), "status", "--porcelain", "--untracked-files=no"], text=True, timeout=15).strip()
+    if dirty:
+        raise RuntimeError(f"Rattle prover checkout at {args.rattle_root} has uncommitted tracked modifications:\n{dirty}")
     prover_host = f"{sys_name.lower()}-{mach}"
     oracle_sha = sha256_file(HERE / "oracle.py")
 

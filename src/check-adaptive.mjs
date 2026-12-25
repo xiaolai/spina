@@ -11,8 +11,9 @@ import { foldStrConcat, langForPath, maskStrings, stripComments } from './lexer.
 
 const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
 const GENERATED_RE = /(?:^|\/)[Gg]enerated\//;
-// Case-sensitive suffix prevents matching ordinary production files like Latest.swift / Contest.kt.
-const TEST_FILE_RE = /(?:^|\/)(?:Tests?|__tests__)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.go)$/;
+// Case-insensitive directory matching, case-sensitive filename suffix (excludes android/src/test/..., keeps Latest.swift / Contest.kt).
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
+const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.go)$/;
 
 /** Rattle tag 6: 0=ALLOW, 1=BLOCK_DEVICE_HARDCODE, 2=COMMENT_STR, 3=TEST, 4=ADAPTIVE_OR_GEN */
 export function decideAdaptiveGuard(inCommentOrString, isTestFixture, isGenerated, isAdaptiveApi, isDeviceHardcode) {
@@ -59,7 +60,7 @@ const SURFACE_RULES = {
       /\b(?:isTablet|isPhone|isFoldableDevice)\b[^\n;]*\b(?:deviceInfo|productModel)\b/,
     ],
     hardcodeFolded: [
-      /\bdeviceInfo\s*\[\s*["']deviceType["']\s*\]/,
+      /\bdeviceInfo(?:\?\.)?\s*\[\s*["']deviceType["']\s*\]/,
     ],
     adaptiveApi: /\b(?:display\.getFoldStatus|getFoldCreaseRegion|foldStatusChange|GridRow|NavigationMode\.Auto|mediaquery\.matchMediaSync|classifyAdaptive)\b/,
   },
@@ -103,11 +104,11 @@ const SURFACE_RULES = {
       /\b(?:isMobile|isTablet)\b[^\n;]*\buserAgent\b/i,
     ],
     hardcodeFolded: [
-      /\bnavigator\s*\[\s*["']userAgent(?:Data)?["']\s*\]/,
-      /\bnavigator\s*\[\s*["']platform["']\s*\]/,
-      /\bglobalThis\s*\[\s*["']navigator["']\s*\]\s*\[\s*["']userAgent(?:Data)?["']\s*\]/,
-      /\bwindow\s*\[\s*["']screen["']\s*\]\s*\[\s*["'](?:width|height|availWidth|availHeight)["']\s*\]/,
-      /\bscreen\s*\[\s*["'](?:width|height|availWidth|availHeight)["']\s*\]/,
+      /\bnavigator(?:\?\.)?\s*\[\s*["']userAgent(?:Data)?["']\s*\]/,
+      /\bnavigator(?:\?\.)?\s*\[\s*["']platform["']\s*\]/,
+      /\bglobalThis(?:\?\.)?\s*\[\s*["']navigator["']\s*\](?:\?\.)?\s*\[\s*["']userAgent(?:Data)?["']\s*\]/,
+      /\bwindow(?:\?\.)?\s*\[\s*["']screen["']\s*\](?:\?\.)?\s*\[\s*["'](?:width|height|availWidth|availHeight)["']\s*\]/,
+      /\bscreen(?:\?\.)?\s*\[\s*["'](?:width|height|availWidth|availHeight)["']\s*\]/,
     ],
     adaptiveApi: /\b(?:ResizeObserver|matchMedia|innerWidth|@container|classifyAdaptive)\b/,
   },
@@ -143,7 +144,7 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
     if (!SHELL_PREFIXES.some((p) => rel.startsWith(p))) continue;
     if (rel.startsWith('contracts/') || rel.endsWith('.md')) continue;
     const isGen = GENERATED_RE.test(rel);
-    const isTest = TEST_FILE_RE.test(rel);
+    const isTest = TEST_DIR_RE.test(rel) || TEST_FILE_RE.test(rel);
     if (isGen || isTest) continue;
     const surface = surfaceForPath(rel);
     if (!surface) continue;
@@ -160,24 +161,23 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
 
     const lang = langForPath(rel);
     const stripped = stripComments(raw, { lang });
-    const folded = foldStrConcat(stripped);
+    const folded = foldStrConcat(stripped, { lang });
     const foldedCode = maskStrings(folded, { lang });
     const masked = maskStrings(stripped, { lang });
     const isAdaptive = rule.adaptiveApi.test(masked) ? 1 : 0;
 
     let hit = null;
     for (const rx of rule.hardcodeFolded) {
-      const m = folded.match(rx);
-      if (m) {
-        // Ensure the match anchor itself starts in executable code, not inside a harmless quoted literal.
-        const prefix = folded.slice(0, m.index);
-        if (lang === 'js' || lang === 'rust' || lang === 'c' || lang === 'swift' || lang === 'kotlin') {
-          const maskedPrefix = maskStrings(prefix + ' __SPINA_ANCHOR__', { lang });
-          if (!maskedPrefix.includes('__SPINA_ANCHOR__')) continue;
+      const globalRx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
+      for (const m of folded.matchAll(globalRx)) {
+        // Splice marker into the FULL source so closing template delimiters stay intact.
+        const probe = folded.slice(0, m.index) + ' __SPINA_ANCHOR__ ' + folded.slice(m.index);
+        if (maskStrings(probe, { lang }).includes('__SPINA_ANCHOR__')) {
+          hit = m[0];
+          break;
         }
-        hit = m[0];
-        break;
       }
+      if (hit) break;
     }
     if (!hit) {
       for (const rx of rule.hardcodeCode) {
