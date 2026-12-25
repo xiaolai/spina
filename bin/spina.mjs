@@ -12,7 +12,7 @@ import { runCheck } from '../src/check.mjs';
 
 const COMMANDS = {
   init: {
-    flags: { '--audio-rt': 'audioRt', '--all': 'all' },
+    flags: { '--audio-rt': 'audioRt', '--all': 'all', '--adaptive': 'adaptive' },
     values: {
       '--dir': 'dir', '--archetype': 'archetype', '--bridge': 'bridge',
       '--transport': 'transport', '--timeline-diff': 'timelineDiff',
@@ -30,13 +30,15 @@ function usage() {
 
 Usage:
   spina init <name> [--dir <path>] [--archetype inproc|daemon]
-                    [--bridge cabi-bytes|uniffi] [--audio-rt]
+                    [--bridge cabi-bytes|uniffi] [--audio-rt] [--adaptive]
                     [--transport loopback-http|uds] [--timeline-diff none|vector-diff]
                     [--tokens dtcg|none] [--i18n json|none] [--schema json-lossless|protobuf]
                     [--all | --platforms <p1,p2,...>]
   spina add-platform <p...> [--dir <path>]
   spina gen [--check] [--dir <path>]
-  spina check [--mode dev|release] [--json] [--dir <path>]`);
+  spina check [--mode dev|release] [--json] [--dir <path>]
+  spina --version | -v
+  spina --help | -h`);
 }
 
 function parseCommandArgs(spec, argv) {

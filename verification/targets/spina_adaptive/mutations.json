@@ -1,0 +1,63 @@
+[
+  {
+    "id": "m01_bp_cover_nonzero",
+    "file": "src/adaptive.mjs",
+    "old": "if (b0 !== 0) return 1;",
+    "new": "if (b0 > 1) return 1;"
+  },
+  {
+    "id": "m02_bp_equal_overlap",
+    "file": "src/adaptive.mjs",
+    "old": "if (b1 <= b0 || b2 <= b1 || b3 <= b2 || b4 <= b3) return 2;",
+    "new": "if (b1 <= b0 || b2 < b1 || b3 <= b2 || b4 <= b3) return 2;"
+  },
+  {
+    "id": "m03_bp_max_4096",
+    "file": "src/adaptive.mjs",
+    "old": "if (b4 > 4096) return 3;",
+    "new": "if (b4 > 8192) return 3;"
+  },
+  {
+    "id": "m04_classify_wide_offby1",
+    "file": "src/adaptive.mjs",
+    "old": "if (w < b4) return 3;",
+    "new": "if (w <= b4) return 3;"
+  },
+  {
+    "id": "m05_cover_multipane",
+    "file": "src/adaptive.mjs",
+    "old": "if (paneCount < 1 || paneCount > 3 || (tier === 0 && paneCount > 1)) return 2;",
+    "new": "if (paneCount < 1 || paneCount > 3 || (tier === 0 && paneCount > 2)) return 2;"
+  },
+  {
+    "id": "m06_touch_below_44",
+    "file": "src/adaptive.mjs",
+    "old": "if (minTouchTarget < 44 || (isAndroidOrHarmony === 1 && minTouchTarget < 48)) return 5;",
+    "new": "if (minTouchTarget < 40 || (isAndroidOrHarmony === 1 && minTouchTarget < 48)) return 5;"
+  },
+  {
+    "id": "m07_android_touch_below_48",
+    "file": "src/adaptive.mjs",
+    "old": "if (minTouchTarget < 44 || (isAndroidOrHarmony === 1 && minTouchTarget < 48)) return 5;",
+    "new": "if (minTouchTarget < 44 || (isAndroidOrHarmony === 1 && minTouchTarget < 44)) return 5;"
+  },
+  {
+    "id": "m08_tabletop_no_hinge",
+    "file": "src/adaptive.mjs",
+    "old": "return posture === 1 || posture === 2;",
+    "new": "return posture === 2;",
+    "note": "tabletop posture hinge avoidance dropped"
+  },
+  {
+    "id": "m09_book_min_one_pane",
+    "file": "src/adaptive.mjs",
+    "old": "if (posture === 2 && tier >= 2 && basePanes < 2) return 2;",
+    "new": "if (posture === 2 && tier >= 2 && basePanes < 1) return 2;"
+  },
+  {
+    "id": "m10_guard_adaptive_masks_hardcode",
+    "file": "src/check-adaptive.mjs",
+    "old": "  if (isDeviceHardcode === 1) return 1;\n  if (isAdaptiveApi === 1) return 4;",
+    "new": "  if (isAdaptiveApi === 1) return 4;\n  if (isDeviceHardcode === 1) return 1;"
+  }
+]

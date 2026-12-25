@@ -28,6 +28,37 @@ export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'none']);
 export const ALLOWED_I18N = Object.freeze(['json', 'none']);
 export const ALLOWED_SCHEMAS = Object.freeze(['json-lossless', 'protobuf']);
 
+/** Adaptive multi-form-factor / foldable contract enums (v0.2.0). */
+export const ADAPTIVE_SIZE_CLASSES = Object.freeze([
+  'cover',
+  'compact',
+  'medium_fold',
+  'expanded',
+  'wide',
+]);
+export const ADAPTIVE_POSTURES = Object.freeze(['flat', 'tabletop', 'book']);
+export const ADAPTIVE_DENSITIES = Object.freeze(['compact', 'regular', 'comfortable']);
+export const ADAPTIVE_NAV_PATTERNS = Object.freeze([
+  'bottom_bar_single_pane',
+  'navigation_rail_two_pane',
+  'split_view_two_pane',
+  'permanent_sidebar_three_pane',
+  'tabletop_top_stage_bottom_controls',
+]);
+export const DEFAULT_ADAPTIVE_CONTRACT_PATH = 'contracts/adaptive.json';
+export const DEFAULT_COMPACT_HEIGHT_MAX = 480;
+
+/** Canonical `cabi-bytes` v1 WASM32 function signatures (live-probed via rustc wasm32-unknown-unknown). */
+export const CABI_BYTES_WASM_SIGNATURES = Object.freeze({
+  spina_kernel_abi_version: Object.freeze({ params: Object.freeze([]), results: Object.freeze([0x7f]) }),
+  spina_kernel_open: Object.freeze({ params: Object.freeze([0x7f, 0x7f, 0x7f, 0x7f]), results: Object.freeze([0x7f]) }),
+  spina_kernel_dispatch: Object.freeze({ params: Object.freeze([0x7f, 0x7f, 0x7f, 0x7f]), results: Object.freeze([0x7f]) }),
+  spina_kernel_snapshot: Object.freeze({ params: Object.freeze([0x7f, 0x7f]), results: Object.freeze([0x7f]) }),
+  spina_kernel_poll_effects: Object.freeze({ params: Object.freeze([0x7f, 0x7f, 0x7f]), results: Object.freeze([0x7f]) }),
+  spina_kernel_close: Object.freeze({ params: Object.freeze([0x7f]), results: Object.freeze([]) }),
+  spina_buf_free: Object.freeze({ params: Object.freeze([0x7f]), results: Object.freeze([]) }),
+});
+
 /** Canonical 7-symbol fixed `cabi-bytes` v1 C-ABI surface. */
 export const CABI_BYTES_SYMBOLS = Object.freeze([
   'spina_kernel_abi_version',
@@ -73,7 +104,7 @@ export const FORBIDDEN_TIER2_TOKEN_PREFIXES = Object.freeze([
 ]);
 
 /** Canonical managed output path patterns (never bare basenames — Task #3095 P0). */
-export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-tokens\.generated\.css|spina_defaults\.rs|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-tokens\.generated\.css|spina-defaults\.generated\.ts|spina-kernel-bridge\.generated\.ts|i18n\.generated\.json)|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/ffi-(?:coverage|profile)\.json)$/;
+export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/ffi-(?:coverage|profile)\.json)$/;
 
 /** Enum numeric mappings matching verification/targets/spina_invariants/rattle/src/main.rt */
 export const ERROR_CODES = Object.freeze({

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { detectLocalToolchains } from './lib/env.mjs';
 import { parseSeed } from './lib/prng.mjs';
 import { cleanGitEnv, execSafe } from './lib/proc.mjs';
-import { buildScorecard, sha256Text, writeFileAtomic } from './lib/schema.mjs';
+import { buildScorecard, canonicalJson, sha256Text, writeFileAtomic } from './lib/schema.mjs';
 import { runLayer1 } from './layers/l1-compilers.mjs';
 import { runLayer2 } from './layers/l2-fuzz.mjs';
 import { runLayer3 } from './layers/l3-redteam.mjs';
@@ -29,11 +29,12 @@ function parseArgs(argv) {
   const opts = {
     layers: [1, 2, 3, 4],
     seed: 0x5f3759df,
-    fuzzCases: 1000,
+    fuzzCases: 1250,
     shadowRepos: ['tonus', 'gravitas', 'mochie-clients'],
     remoteLinux: false,
     requireGtk4: false,
     strictUnprovisioned: false,
+    verifyDeterminism: false,
     json: false,
     out: null,
     proofCard: null,
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     if (a === '--remote-linux') { opts.remoteLinux = true; continue; }
     if (a === '--require-gtk4') { opts.requireGtk4 = true; continue; }
     if (a === '--strict-unprovisioned') { opts.strictUnprovisioned = true; continue; }
+    if (a === '--verify-determinism') { opts.verifyDeterminism = true; continue; }
     if (a === '--json') { opts.json = true; continue; }
     if (a === '--layers' && argv[i + 1] !== undefined) {
       const parts = argv[++i].split(',').map((s) => s.trim());
@@ -55,9 +57,9 @@ function parseArgs(argv) {
     if (a === '--seed' && argv[i + 1] !== undefined) { opts.seed = parseSeed(argv[++i]); continue; }
     if (a === '--fuzz-cases' && argv[i + 1] !== undefined) {
       const raw = argv[++i].trim();
-      if (!/^\d+$/.test(raw)) throw new Error('--fuzz-cases must be a decimal integer >= 4');
+      if (!/^\d+$/.test(raw)) throw new Error('--fuzz-cases must be a decimal integer >= 5');
       const n = Number(raw);
-      if (!Number.isSafeInteger(n) || n < 4) throw new Error('--fuzz-cases must be an integer >= 4');
+      if (!Number.isSafeInteger(n) || n < 5) throw new Error('--fuzz-cases must be an integer >= 5');
       opts.fuzzCases = n;
       continue;
     }
@@ -105,6 +107,33 @@ function hashHarnessInputs(excludePaths = []) {
   return sha256Text(parts.join('\n'));
 }
 
+export function executeOnce(opts, toolchains, headSha, spinaDirty, inputSha) {
+  const layers = {};
+  if (opts.layers.includes(1)) layers.L1 = runLayer1({ toolchains, remoteLinux: opts.remoteLinux, requireGtk4: opts.requireGtk4 });
+  if (opts.layers.includes(2)) layers.L2 = runLayer2({ seed: opts.seed, totalCases: opts.fuzzCases, toolchains });
+  if (opts.layers.includes(3)) layers.L3 = runLayer3({ toolchains });
+  if (opts.layers.includes(4)) layers.L4 = runLayer4({ shadowRepoSpecs: opts.shadowRepos });
+  const scorecard = buildScorecard({
+    spinaHeadSha: headSha, spinaDirty, seed: opts.seed, fuzzCases: opts.fuzzCases,
+    requestedLayers: opts.layers, hostPlatform: toolchains.host_platform,
+    toolchains, layers, strictUnprovisioned: opts.strictUnprovisioned, inputSha256: inputSha,
+  });
+  if (spinaDirty === null) scorecard.overall_verdict = 'FAIL';
+  return scorecard;
+}
+
+export function compareScorecardDeterminism(r1, r2) {
+  if (r1.canonical_digest_sha256 !== r2.canonical_digest_sha256) {
+    return { ok: false, reason: `canonical_digest_sha256 mismatch: ${r1.canonical_digest_sha256} vs ${r2.canonical_digest_sha256}` };
+  }
+  const c1 = canonicalJson(r1);
+  const c2 = canonicalJson(r2);
+  if (c1 !== c2) {
+    return { ok: false, reason: 'normalized scorecard JSON mismatch (excluding volatile fields)' };
+  }
+  return { ok: true, run1_digest: r1.canonical_digest_sha256, run2_digest: r2.canonical_digest_sha256 };
+}
+
 function main() {
   let opts;
   try {
@@ -116,37 +145,27 @@ function main() {
 
   const headRes = execSafe('git', ['-C', REPO_ROOT, 'rev-parse', 'HEAD'], { env: cleanGitEnv(), timeout: 5000 });
   const dirtyRes = execSafe('git', ['--no-optional-locks', '-C', REPO_ROOT, 'status', '--porcelain'], { env: cleanGitEnv(), timeout: 5000 });
+  const headSha = headRes.ok ? headRes.stdout.trim() : 'unknown';
   const spinaDirty = dirtyRes.ok ? dirtyRes.stdout.trim().length > 0 : null;
   const toolchains = detectLocalToolchains();
-  const layers = {};
+  const inputSha = hashHarnessInputs([opts.out, opts.proofCard]);
 
-  if (opts.layers.includes(1)) layers.L1 = runLayer1({ toolchains, remoteLinux: opts.remoteLinux, requireGtk4: opts.requireGtk4 });
-  if (opts.layers.includes(2)) layers.L2 = runLayer2({ seed: opts.seed, totalCases: opts.fuzzCases, toolchains });
-  if (opts.layers.includes(3)) layers.L3 = runLayer3({ toolchains });
-  if (opts.layers.includes(4)) layers.L4 = runLayer4({ shadowRepoSpecs: opts.shadowRepos });
-
-  const scorecard = buildScorecard({
-    spinaHeadSha: headRes.ok ? headRes.stdout.trim() : 'unknown',
-    spinaDirty,
-    seed: opts.seed,
-    fuzzCases: opts.fuzzCases,
-    requestedLayers: opts.layers,
-    hostPlatform: toolchains.host_platform,
-    toolchains,
-    layers,
-    strictUnprovisioned: opts.strictUnprovisioned,
-    inputSha256: hashHarnessInputs([opts.out, opts.proofCard]),
-  });
-
-  if (spinaDirty === null) scorecard.overall_verdict = 'FAIL';
+  const scorecard = executeOnce(opts, toolchains, headSha, spinaDirty, inputSha);
+  if (opts.verifyDeterminism) {
+    const second = executeOnce(opts, toolchains, headSha, spinaDirty, inputSha);
+    const det = compareScorecardDeterminism(scorecard, second);
+    scorecard.determinism = det;
+    if (!det.ok) scorecard.overall_verdict = 'FAIL';
+  }
 
   const jsonOut = JSON.stringify(scorecard, null, 2) + '\n';
   if (opts.out) writeFileAtomic(opts.out, jsonOut);
   if (opts.proofCard) writeFileAtomic(opts.proofCard, renderProofCard(scorecard));
   if (opts.json) process.stdout.write(jsonOut);
-  else process.stdout.write(`Spina harness: ${scorecard.overall_verdict} (${Object.entries(layers).map(([k, v]) => `${k}=${v.status}`).join(' ')}) digest=${scorecard.canonical_digest_sha256.slice(0, 12)}\n`);
+  else process.stdout.write(`Spina harness: ${scorecard.overall_verdict} (${Object.entries(scorecard.layers).map(([k, v]) => `${k}=${v.status}`).join(' ')}) digest=${scorecard.canonical_digest_sha256.slice(0, 12)}\n`);
 
   process.exit(scorecard.overall_verdict === 'FAIL' ? 1 : 0);
 }
 
-main();
+const isEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntry) main();

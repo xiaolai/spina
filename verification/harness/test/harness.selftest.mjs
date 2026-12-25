@@ -15,6 +15,7 @@ import { createPrng, parseSeed } from '../lib/prng.mjs';
 import { copyRepoReadOnly, snapshotGitState } from '../lib/shadow-copy.mjs';
 import { buildScorecard } from '../lib/schema.mjs';
 import { renderProofCard } from '../layers/l5-proof-card.mjs';
+import { compareScorecardDeterminism } from '../run.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUN_BIN = path.resolve(__dirname, '../run.mjs');
@@ -49,6 +50,7 @@ test('shadow-copy strictly excludes .env*, .git dir/file, node_modules, target, 
     fs.mkdirSync(path.join(src, '.git'), { recursive: true });
     fs.mkdirSync(path.join(src, 'node_modules/pkg'), { recursive: true });
     fs.mkdirSync(path.join(src, 'target/debug'), { recursive: true });
+    fs.mkdirSync(path.join(src, '.next/server/chunks'), { recursive: true });
     fs.mkdirSync(path.join(src, 'sub'), { recursive: true });
     fs.writeFileSync(path.join(src, '.env'), 'SAMPLE_VAR=1\n');
     fs.writeFileSync(path.join(src, '.env.local'), 'SAMPLE_VAR=2\n');
@@ -56,6 +58,7 @@ test('shadow-copy strictly excludes .env*, .git dir/file, node_modules, target, 
     fs.writeFileSync(path.join(src, '.git/config'), '[core]\n');
     fs.writeFileSync(path.join(src, 'node_modules/pkg/index.js'), 'x\n');
     fs.writeFileSync(path.join(src, 'target/debug/bin'), 'y\n');
+    fs.writeFileSync(path.join(src, '.next/server/chunks/chunk.js'), 'z\n');
     fs.writeFileSync(path.join(src, 'sub/ok.txt'), 'hello\n');
     fs.symlinkSync('/etc/hosts', path.join(src, 'link'));
     const symRoot = path.join(tmp, 'sym-src');
@@ -76,7 +79,8 @@ test('shadow-copy strictly excludes .env*, .git dir/file, node_modules, target, 
     assert.equal(stats.files_copied, 1);
     assert.equal(stats.excluded_env_count, 3);
     assert.equal(stats.excluded_symlinks, 1);
-    assert.equal(stats.excluded_dirs, 3);
+    assert.equal(stats.excluded_dirs, 4);
+    assert.ok(!fs.existsSync(path.join(dst, '.next')));
     assert.ok(fs.existsSync(path.join(dst, 'sub/ok.txt')));
     assert.ok(!fs.existsSync(path.join(dst, '.env')));
     assert.ok(!fs.existsSync(path.join(dst, '.env.local')));
@@ -134,8 +138,22 @@ test('snapshotGitState excludes staged .env files from status_sha256', () => {
     assert.equal(a.status_sha256, b.status_sha256);
     fs.writeFileSync(path.join(dir, 'ok.txt'), 'v2\n');
     execFileSync('git', ['-C', dir, 'add', 'ok.txt'], { env });
-    assert.notEqual(snapshotGitState(dir).status_sha256, b.status_sha256);
+      assert.notEqual(snapshotGitState(dir).status_sha256, b.status_sha256);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('compareScorecardDeterminism passes on identical runs (ignoring duration_ms) and fails on digest drift', () => {
+  const mk = (dur, verdict) => buildScorecard({
+    spinaHeadSha: 'abc', spinaDirty: false, seed: 0x5f3759df, fuzzCases: 1250,
+    requestedLayers: [1], hostPlatform: 'darwin/arm64', toolchains: { tools: {} },
+    layers: { L1: { layer: 1, name: 'L1', status: verdict, counts: { pass: verdict === 'PASS' ? 1 : 0 }, cells: [], duration_ms: dur } },
+    inputSha256: '0'.repeat(64),
+  });
+  const ok = compareScorecardDeterminism(mk(100, 'PASS'), mk(999, 'PASS'));
+  assert.equal(ok.ok, true);
+  const bad = compareScorecardDeterminism(mk(100, 'PASS'), mk(100, 'FAIL'));
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /canonical_digest_sha256 mismatch/);
 });

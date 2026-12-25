@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT } from './constants.mjs';
 import { assertNoSymlinkEscape, hashContractsDir, hashCoreSources, sha256File } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
@@ -169,8 +169,9 @@ function wasmExportsMatch(buf, expectedSyms) {
     return false;
   }
   if (buf.length < 8 || buf.readUInt32LE(4) !== 1) return false;
-  let importedFuncs = 0;
-  let definedFuncs = 0;
+  const types = [];
+  const importedFuncTypes = [];
+  const definedFuncTypes = [];
   let codeBodies = 0;
   const exported = new Map();
   let pos = 8;
@@ -181,7 +182,22 @@ function wasmExportsMatch(buf, expectedSyms) {
     pos = secLenR.pos;
     const secEnd = pos + secLenR.val;
     if (secEnd > buf.length) return false;
-    if (secId === 2) {
+    if (secId === 1) {
+      const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
+      let p = cntR.pos;
+      for (let i = 0; i < cntR.val; i++) {
+        if (p >= secEnd || buf[p++] !== 0x60) return false;
+        const pCnt = readUleb128(buf, p, secEnd); if (!pCnt || pCnt.pos + pCnt.val > secEnd) return false;
+        const params = [];
+        p = pCnt.pos;
+        for (let j = 0; j < pCnt.val; j++) params.push(buf[p++]);
+        const rCnt = readUleb128(buf, p, secEnd); if (!rCnt || rCnt.pos + rCnt.val > secEnd) return false;
+        const results = [];
+        p = rCnt.pos;
+        for (let j = 0; j < rCnt.val; j++) results.push(buf[p++]);
+        types.push({ params, results });
+      }
+    } else if (secId === 2) {
       const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
       let p = cntR.pos;
       for (let i = 0; i < cntR.val; i++) {
@@ -190,7 +206,7 @@ function wasmExportsMatch(buf, expectedSyms) {
         const nLen = readUleb128(buf, p, secEnd); if (!nLen || nLen.pos + nLen.val + 1 > secEnd) return false;
         p = nLen.pos + nLen.val;
         const kind = buf[p++];
-        if (kind === 0) { importedFuncs++; const idx = readUleb128(buf, p, secEnd); if (!idx) return false; p = idx.pos; }
+        if (kind === 0) { const idx = readUleb128(buf, p, secEnd); if (!idx) return false; importedFuncTypes.push(idx.val); p = idx.pos; }
         else if (kind === 1) { if (p + 1 > secEnd) return false; p += 1; const lim = readUleb128(buf, p, secEnd); if (!lim) return false; p = lim.pos; const a = readUleb128(buf, p, secEnd); if (!a) return false; p = a.pos; if (buf[lim.pos - 1] & 1) { const b = readUleb128(buf, p, secEnd); if (!b) return false; p = b.pos; } }
         else if (kind === 2) { const lim = readUleb128(buf, p, secEnd); if (!lim) return false; p = lim.pos; const a = readUleb128(buf, p, secEnd); if (!a) return false; p = a.pos; if (lim.val & 1) { const b = readUleb128(buf, p, secEnd); if (!b) return false; p = b.pos; } }
         else if (kind === 3) { if (p + 2 > secEnd) return false; p += 2; }
@@ -198,7 +214,12 @@ function wasmExportsMatch(buf, expectedSyms) {
       }
     } else if (secId === 3) {
       const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
-      definedFuncs = cntR.val;
+      let p = cntR.pos;
+      for (let i = 0; i < cntR.val; i++) {
+        const tIdx = readUleb128(buf, p, secEnd); if (!tIdx) return false;
+        definedFuncTypes.push(tIdx.val);
+        p = tIdx.pos;
+      }
     } else if (secId === 7) {
       const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
       let p = cntR.pos;
@@ -217,11 +238,22 @@ function wasmExportsMatch(buf, expectedSyms) {
     }
     pos = secEnd;
   }
+  const importedFuncs = importedFuncTypes.length;
+  const definedFuncs = definedFuncTypes.length;
   const totalFuncs = importedFuncs + definedFuncs;
   if (definedFuncs === 0 || definedFuncs !== codeBodies) return false;
   return expectedSyms.every((sym) => {
     const idx = exported.get(sym);
-    return idx !== undefined && idx >= importedFuncs && idx < totalFuncs;
+    if (idx === undefined || idx < importedFuncs || idx >= totalFuncs) return false;
+    if (Object.hasOwn(CABI_BYTES_WASM_SIGNATURES, sym)) {
+      const expected = CABI_BYTES_WASM_SIGNATURES[sym];
+      const actual = types[definedFuncTypes[idx - importedFuncs]];
+      if (!actual) return false;
+      if (actual.params.length !== expected.params.length || actual.results.length !== expected.results.length) return false;
+      if (!expected.params.every((v, i) => actual.params[i] === v)) return false;
+      if (!expected.results.every((v, i) => actual.results[i] === v)) return false;
+    }
+    return true;
   });
 }
 
@@ -306,12 +338,17 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_ONE_OWNER_RATCHET',
     'INV_RT_AND_WIRING_ISOLATION',
     'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
+    'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
   ];
 
   // 1. (platform × verifier) static/contract matrix
   for (const platform of config.platforms) {
     for (const v of verifierNames) {
       const res = Object.hasOwn(invariantResults, v) ? invariantResults[v] : null;
+      if (res && typeof res.skipped_reason === 'string' && res.skipped_reason.trim().length > 0) {
+        cells.push(makeCell('platform_x_verifier', platform, v, false, res.skipped_reason, true, true));
+        continue;
+      }
       const passed = res ? Boolean(res.ok) : false;
       const available = Object.hasOwn(tc, platform) ? Boolean(tc[platform]) : false;
       cells.push(makeCell(

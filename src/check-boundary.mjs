@@ -11,45 +11,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_LEAK_PATTERNS_REF } from './constants.mjs';
 import { assertNoSymlinkEscape, inventoryRepo, sha256File } from './hash.mjs';
-import { langForPath, stripComments } from './lexer.mjs';
+import { langForPath, maskStrings, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//i;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown|ESObject)\b)|\bas\s+(?:any|unknown|ESObject)\b|<\s*(?:[^>\n]*\b(?:any|unknown|ESObject)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown|ESObject)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
-
-function maskStrings(s) {
-  let out = '';
-  for (let i = 0; i < s.length; i++) {
-    const q = s[i];
-    if (q === '"' || q === "'") {
-      i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i] === q) break; else i++; }
-      out += '""';
-    } else if (q === '`') {
-      i++;
-      while (i < s.length) {
-        if (s[i] === '\\') { i += 2; continue; }
-        if (s[i] === '`') break;
-        if (s[i] === '$' && s[i + 1] === '{') {
-          i += 2; let d = 1; const start = i;
-          while (i < s.length && d > 0) {
-            const c = s[i];
-            if (c === '"' || c === "'") { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === c) break; } continue; }
-            if (c === '`') { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === '`') break; } continue; }
-            if (c === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
-            if (c === '/' && s[i + 1] === '*') { i += 2; while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++; i += 2; continue; }
-            if (c === '{') d++; else if (c === '}') d--; i++;
-          }
-          out += ' ' + maskStrings(s.slice(start, Math.max(start, i - 1))) + ' ';
-          continue;
-        }
-        i++;
-      }
-      out += ' ';
-    } else out += q;
-  }
-  return out;
-}
 
 function collectJsonStrings(val, out = []) {
   if (typeof val === 'string') out.push(val);

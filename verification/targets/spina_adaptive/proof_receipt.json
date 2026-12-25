@@ -1,0 +1,23 @@
+{
+  "target": "spina_adaptive",
+  "crate": "spina_adaptive",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "proved_at": "2026-12-25T06:09:59Z",
+  "prover_host": "linux-x86_64",
+  "binary_sha256": "70fe697ab54dd50af327e18383d768f02ae7b0f9e9afce8e4c474011f5837b3a",
+  "vectors_sha256": "40d575ae7b893bf47d40a4c7d7ce9579fc16624c46513919ee90c68cae2ee63e",
+  "total_functions": 6,
+  "ensures_clauses": 47,
+  "proof_escapes": 0,
+  "oracle_passed": true,
+  "oracle_scenarios_total": 53,
+  "oracle_scenarios_passed": 53,
+  "vector_count": 135,
+  "negative_controls_total": 8,
+  "negative_controls_caught": 8,
+  "inputs": {
+    "BUILD.bazel": "ae813d2267e2e5079d439daef2e9294803ebfbb49166cb032cb1d1b45b0506a0",
+    "src/main.rt": "1a42d405e189ef6cb229237a69947f761b37d78afbe8c46cd8b2d05366d72c67",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  }
+}

@@ -16,8 +16,9 @@ import { checkOneOwnerRatchet } from '../../../src/check-ratchet.mjs';
 import { checkRtAndWiringIsolation } from '../../../src/check-rt-wiring.mjs';
 import { checkPlatformBoundary } from '../../../src/check-boundary.mjs';
 import { detectToolchains, evaluateCellMatrix } from '../../../src/cell-matrix.mjs';
-import { hashContractsDir, hashCoreSources, sha256File } from '../../../src/hash.mjs';
 import { cleanGitEnv, execSafe } from '../lib/proc.mjs';
+import { hashContractsDir, hashCoreSources, sha256File } from '../../../src/hash.mjs';
+import { runAdaptiveAttack, runAdaptiveControl } from './l3-adaptive-cases.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CASES_PATH = path.resolve(__dirname, '../fixtures/redteam-cases.json');
@@ -286,6 +287,8 @@ function runAttack(id, root) {
       && rDir.errors.some((e) => /regular file/i.test(e))
       && rSym.errors.some((e) => /symlink/i.test(e));
   }
+  const adp = runAdaptiveAttack(id, root, { initTmp, wf });
+  if (adp !== null) return adp;
   throw new Error(`Unknown attack id: ${id}`);
 }
 
@@ -302,13 +305,15 @@ function runControl(id, root) {
   if (id === 'FP10') { const d = initTmp(root, id); wf(d, 'contracts/i18n/en.json', JSON.stringify({ meta: { $group: true, description: 'D', value: 'V' } })); wf(d, 'contracts/i18n/zh-Hans.json', JSON.stringify({ meta: { $group: true, description: '描', value: '值' } })); return runGen(d).ok; }
   if (id === 'FP11') { const d = initTmp(root, id), tp = path.join(d, 'contracts/tokens.json'), tok = JSON.parse(fs.readFileSync(tp, 'utf8')); tok.space.md = { $value: { value: 16, unit: 'px' }, $type: 'dimension' }; tok.space.copy = { $value: '{space.md}', $type: 'dimension' }; wf(d, 'contracts/tokens.json', JSON.stringify(tok, null, 2) + '\n'); return runGen(d).ok; }
   if (id === 'FP12') { const d = initTmp(root, id, { platforms: ['macos'] }); wf(d, 'spina.toml', fs.readFileSync(path.join(d, 'spina.toml'), 'utf8') + 'ratchet_file = "spina.ratchet.json"\n'); wf(d, 'spina.ratchet.json', JSON.stringify({ store_files: { 'apple/Sources/S.swift': 600 }, store_aggregates: {}, go_files: {} })); wf(d, 'spina.ratchet.json.prev', JSON.stringify({ store_files: { 'apple/Sources/S.swift': 605 }, store_aggregates: {}, go_files: {} })); return checkOneOwnerRatchet(d, loadSpinaConfig(d).config).ok; }
+  const adp = runAdaptiveControl(id, root, { initTmp, wf });
+  if (adp !== null) return adp;
   throw new Error(`Unknown control id: ${id}`);
 }
 
 export function runLayer3({ toolchains }) {
   const t0 = performance.now();
-  const reqAttacks = Array.from({ length: 36 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`);
-  const reqControls = Array.from({ length: 12 }, (_, i) => `FP${String(i + 1).padStart(2, '0')}`);
+  const reqAttacks = Array.from({ length: 44 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`);
+  const reqControls = Array.from({ length: 16 }, (_, i) => `FP${String(i + 1).padStart(2, '0')}`);
   let spec;
   try { spec = JSON.parse(fs.readFileSync(CASES_PATH, 'utf8')); } catch (err) {
     return { layer: 3, name: 'Adversarial Red-Team Suite', status: 'FAIL', counts: { attacks_total: 0, attacks_caught: 0, attacks_escaped: 0, fp_total: 0, fp_triggered: 0, infra_errors: 1 }, results: [{ id: 'MANIFEST', status: 'INFRA_ERROR', error: err.message }], duration_ms: Math.round(performance.now() - t0) };
@@ -318,7 +323,7 @@ export function runLayer3({ toolchains }) {
   const cIds = okArr(spec?.controls) ? spec.controls.map((x) => x.id) : [];
   const hasAllReq = reqAttacks.every((k) => aIds.includes(k)) && reqControls.every((k) => cIds.includes(k));
   if (!okArr(spec?.attacks) || !okArr(spec?.controls) || !hasAllReq || new Set([...aIds, ...cIds]).size !== aIds.length + cIds.length) {
-    return { layer: 3, name: 'Adversarial Red-Team Suite', status: 'FAIL', counts: { attacks_total: aIds.length, attacks_caught: 0, attacks_escaped: 0, fp_total: cIds.length, fp_triggered: 0, infra_errors: 1 }, results: [{ id: 'MANIFEST', status: 'INFRA_ERROR', error: 'invalid or incomplete redteam-cases.json (requires A01-A36, FP01-FP12)' }], duration_ms: Math.round(performance.now() - t0) };
+    return { layer: 3, name: 'Adversarial Red-Team Suite', status: 'FAIL', counts: { attacks_total: aIds.length, attacks_caught: 0, attacks_escaped: 0, fp_total: cIds.length, fp_triggered: 0, infra_errors: 1 }, results: [{ id: 'MANIFEST', status: 'INFRA_ERROR', error: 'invalid or incomplete redteam-cases.json (requires A01-A44, FP01-FP16)' }], duration_ms: Math.round(performance.now() - t0) };
   }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-harness-l3-'));
   const results = [];

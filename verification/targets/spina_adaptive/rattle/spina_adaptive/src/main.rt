@@ -1,0 +1,241 @@
+// Spina v0.2.0 Adaptive Multi-Form-Factor & Foldable Contracts (Task #3156)
+//
+// Size Class / Tier Codes:
+//   0 = cover, 1 = compact, 2 = medium_fold, 3 = expanded, 4 = wide
+// Posture Codes:
+//   0 = flat, 1 = tabletop, 2 = book
+// Density Codes:
+//   0 = compact, 1 = regular, 2 = comfortable
+// Nav Pattern Codes:
+//   0 = bottom_bar_single_pane, 1 = navigation_rail_two_pane,
+//   2 = split_view_two_pane, 3 = permanent_sidebar_three_pane,
+//   4 = tabletop_top_stage_bottom_controls
+// Guard Decision Codes:
+//   0 = ALLOW, 1 = BLOCK_DEVICE_HARDCODE, 2 = ALLOW_COMMENT_OR_STRING,
+//   3 = ALLOW_TEST_FIXTURE, 4 = ALLOW_ADAPTIVE_API_OR_GENERATED
+
+// 1. Half-Open Viewport Breakpoint Monotonicity Validator
+#[total]
+pub fn adaptive_validate_breakpoints(
+    b0: u64,
+    b1: u64,
+    b2: u64,
+    b3: u64,
+    b4: u64
+) -> u64
+    ensures { 0 < b0 → result ≡ 1 }
+    ensures { (b0 ≡ 0) × (b1 ≤ b0) → result ≡ 2 }
+    ensures { (b0 ≡ 0) × (b2 ≤ b1) → result ≡ 2 }
+    ensures { (b0 ≡ 0) × (b3 ≤ b2) → result ≡ 2 }
+    ensures { (b0 ≡ 0) × (b4 ≤ b3) → result ≡ 2 }
+    ensures { (b0 ≡ 0) × (b0 < b1) × (b1 < b2) × (b2 < b3) × (b3 < b4) × (4096 < b4) → result ≡ 3 }
+    ensures { (b0 ≡ 0) × (b0 < b1) × (b1 < b2) × (b2 < b3) × (b3 < b4) × (b4 ≤ 4096) → result ≡ 0 }
+    ensures { result ≡ 0 → (b0 ≡ 0) × (b0 < b1) × (b1 < b2) × (b2 < b3) × (b3 < b4) × (b4 ≤ 4096) }
+{
+    if b0 != 0 {
+        1
+    } else if (b1 <= b0) | (b2 <= b1) | (b3 <= b2) | (b4 <= b3) {
+        2
+    } else if 4096 < b4 {
+        3
+    } else {
+        0
+    }
+}
+
+// 2. Total Half-Open Width Classifier
+#[total]
+pub fn adaptive_classify_tier(
+    width: u64,
+    b1: u64,
+    b2: u64,
+    b3: u64,
+    b4: u64
+) -> u64
+    ensures { result ≤ 4 }
+    ensures { width < b1 → result ≡ 0 }
+    ensures { (b1 ≤ width) × (width < b2) → result ≡ 1 }
+    ensures { (b1 < b2) × (b2 ≤ width) × (width < b3) → result ≡ 2 }
+    ensures { (b1 < b2) × (b2 < b3) × (b3 ≤ width) × (width < b4) → result ≡ 3 }
+    ensures { (b1 < b2) × (b2 < b3) × (b3 < b4) × (b4 ≤ width) → result ≡ 4 }
+{
+    if width < b1 {
+        0
+    } else if width < b2 {
+        1
+    } else if width < b3 {
+        2
+    } else if width < b4 {
+        3
+    } else {
+        4
+    }
+}
+
+// 3. Per-Tier Contract Spec Validator (44pt global / 48 Android & HarmonyOS)
+#[total]
+pub fn adaptive_validate_tier_spec(
+    tier: u64,
+    pane_count: u64,
+    density: u64,
+    gutter: u64,
+    min_touch_target: u64,
+    nav_pattern: u64,
+    is_android_or_harmony: u64
+) -> u64
+    ensures { 4 < tier → result ≡ 1 }
+    ensures { (tier ≤ 4) × (pane_count < 1) → result ≡ 2 }
+    ensures { (tier ≤ 4) × (3 < pane_count) → result ≡ 2 }
+    ensures { (tier ≡ 0) × (1 < pane_count) → result ≡ 2 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (2 < density) → result ≡ 3 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (2 < density) → result ≡ 3 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (gutter < 4) → result ≡ 4 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (gutter < 4) → result ≡ 4 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (64 < gutter) → result ≡ 4 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (64 < gutter) → result ≡ 4 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (min_touch_target < 44) → result ≡ 5 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (min_touch_target < 44) → result ≡ 5 }
+    ensures { (1 ≤ tier) × (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (is_android_or_harmony ≡ 1) × (min_touch_target < 48) → result ≡ 5 }
+    ensures { (tier ≡ 0) × (pane_count ≡ 1) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (is_android_or_harmony ≡ 1) × (min_touch_target < 48) → result ≡ 5 }
+    ensures { result ≡ 0 → (tier ≤ 4) × (1 ≤ pane_count) × (pane_count ≤ 3) × (density ≤ 2) × (4 ≤ gutter) × (gutter ≤ 64) × (44 ≤ min_touch_target) × (nav_pattern ≤ 4) }
+    ensures { (result ≡ 0) × (tier ≡ 0) → pane_count ≡ 1 }
+    ensures { (result ≡ 0) × (is_android_or_harmony ≡ 1) → 48 ≤ min_touch_target }
+{
+    if 4 < tier {
+        1
+    } else if (pane_count < 1) | (3 < pane_count) | ((tier == 0) & (1 < pane_count)) {
+        2
+    } else if 2 < density {
+        3
+    } else if (gutter < 4) | (64 < gutter) {
+        4
+    } else if (min_touch_target < 44) | ((is_android_or_harmony == 1) & (min_touch_target < 48)) {
+        5
+    } else if 4 < nav_pattern {
+        6
+    } else {
+        0
+    }
+}
+
+// 4. Effective Pane Count (Posture-Aware, Bounded 1..3)
+#[total]
+pub fn adaptive_effective_panes(
+    tier: u64,
+    posture: u64,
+    base_panes: u64
+) -> u64
+    ensures { (1 ≤ result) × (result ≤ 3) }
+    ensures { tier ≡ 0 → result ≡ 1 }
+    ensures { (1 ≤ tier) × (posture ≡ 1) → result ≡ 2 }
+    ensures { (2 ≤ tier) × (posture ≡ 2) × (base_panes < 2) → result ≡ 2 }
+    ensures { (2 ≤ tier) × (posture ≡ 2) × (2 ≤ base_panes) × (base_panes ≤ 3) → result ≡ base_panes }
+    ensures { (1 ≤ tier) × (posture ≡ 0) × (1 ≤ base_panes) × (base_panes ≤ 3) → result ≡ base_panes }
+{
+    if tier == 0 {
+        1
+    } else if posture == 1 {
+        2
+    } else if (posture == 2) & (2 <= tier) & (base_panes < 2) {
+        2
+    } else if base_panes < 1 {
+        1
+    } else if 3 < base_panes {
+        3
+    } else {
+        base_panes
+    }
+}
+
+// 5. Hinge Avoidance Predicate
+#[total]
+pub fn adaptive_hinge_avoidance(posture: u64) -> bool
+    ensures { posture ≡ 0 → result ≡ false }
+    ensures { posture ≡ 1 → result ≡ true }
+    ensures { posture ≡ 2 → result ≡ true }
+    ensures { 2 < posture → result ≡ false }
+{
+    (posture == 1) | (posture == 2)
+}
+
+// 6. INV_ADAPTIVE_NO_DEVICE_HARDCODE Precedence Decision Table
+#[total]
+pub fn adaptive_guard_decision(
+    in_comment_or_str: u64,
+    is_test: u64,
+    is_gen: u64,
+    is_adaptive_api: u64,
+    is_hardcode: u64
+) -> u64
+    ensures { in_comment_or_str ≡ 1 → result ≡ 2 }
+    ensures { (in_comment_or_str ≡ 0) × (is_test ≡ 1) → result ≡ 3 }
+    ensures { (in_comment_or_str ≡ 0) × (is_test ≡ 0) × (is_gen ≡ 1) → result ≡ 4 }
+    ensures { (in_comment_or_str ≡ 0) × (is_test ≡ 0) × (is_gen ≡ 0) × (is_hardcode ≡ 1) → result ≡ 1 }
+    ensures { (in_comment_or_str ≡ 0) × (is_test ≡ 0) × (is_gen ≡ 0) × (is_hardcode ≡ 0) × (is_adaptive_api ≡ 1) → result ≡ 4 }
+    ensures { (in_comment_or_str ≡ 0) × (is_test ≡ 0) × (is_gen ≡ 0) × (is_hardcode ≡ 0) × (is_adaptive_api ≡ 0) → result ≡ 0 }
+{
+    if in_comment_or_str == 1 {
+        2
+    } else if is_test == 1 {
+        3
+    } else if is_gen == 1 {
+        4
+    } else if is_hardcode == 1 {
+        1
+    } else if is_adaptive_api == 1 {
+        4
+    } else {
+        0
+    }
+}
+
+#[unconfined]
+fn main() {
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+        let mut fields = line.split_whitespace();
+        let tag_opt = fields.next();
+        if tag_opt.is_none() { continue; }
+        let tag: u64 = tag_opt.unwrap().parse().unwrap();
+        if tag == 1 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", adaptive_validate_breakpoints(a, b, c, d, e));
+        } else if tag == 2 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", adaptive_classify_tier(a, b, c, d, e));
+        } else if tag == 3 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", adaptive_validate_tier_spec(a, b, c, d, e, f, g));
+        } else if tag == 4 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", adaptive_effective_panes(a, b, c));
+        } else if tag == 5 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", adaptive_hinge_avoidance(a) as u64);
+        } else if tag == 6 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", adaptive_guard_decision(a, b, c, d, e));
+        }
+    }
+}

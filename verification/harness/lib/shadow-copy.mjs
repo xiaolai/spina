@@ -12,7 +12,7 @@ import path from 'node:path';
 import { cleanGitEnv, execSafe } from './proc.mjs';
 import { sha256Text } from './schema.mjs';
 
-const EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', 'build', '.build', '.wt']);
+const EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', 'build', '.build', '.wt', '.next']);
 
 export function isEnvFile(name) {
   return name === '.env' || name.startsWith('.env.');

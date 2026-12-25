@@ -7,10 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ALL_PLATFORMS,
+  DEFAULT_ADAPTIVE_CONTRACT_PATH,
+  DEFAULT_COMPACT_HEIGHT_MAX,
   DEFAULT_LEAK_PATTERNS_REF,
   DEFAULT_PLATFORMS,
   SPINA_SCHEMA_VERSION,
 } from './constants.mjs';
+import { defaultAdaptiveDoc } from './adaptive.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { formatSpinaToml, assertNoSymlinkEscape } from './hash.mjs';
 import { runGen } from './gen.mjs';
@@ -165,6 +168,19 @@ export function initProject(targetDir, opts) {
   if (opts.transport !== undefined) raw.core.transport = opts.transport;
   if (opts.macosUnifiedTcc !== undefined) raw.core.macos_unified_tcc = opts.macosUnifiedTcc;
   if (opts.timelineDiff !== undefined) raw.core.timeline_diff = opts.timelineDiff;
+  if (opts.adaptive) {
+    const vpDefaults = {
+      ios: ['phone', 'fold_cover', 'fold_inner', 'tablet'],
+      android: ['phone', 'fold_cover', 'fold_inner', 'fold_tabletop', 'tablet'],
+      harmony: ['phone', 'fold_cover', 'fold_inner', 'tablet'],
+      macos: ['window_compact', 'window_standard', 'window_wide'],
+      windows: ['window_compact', 'window_standard', 'window_wide'],
+      linux: ['window_compact', 'window_standard', 'window_wide'],
+      web: ['mobile', 'tablet', 'desktop'],
+    };
+    raw.adaptive = { enabled: true, contract: DEFAULT_ADAPTIVE_CONTRACT_PATH, compact_height_max: DEFAULT_COMPACT_HEIGHT_MAX };
+    raw.viewports = Object.fromEntries(platforms.filter((p) => Object.hasOwn(vpDefaults, p)).map((p) => [p, vpDefaults[p]]));
+  }
 
   const validated = validateAndExpandConfig(raw);
   if (!validated.ok) return { ok: false, errors: validated.errors };
@@ -180,7 +196,8 @@ export function initProject(targetDir, opts) {
       || (opts.bridge !== undefined && ec.core.bridge !== opts.bridge)
       || (opts.transport !== undefined && ec.core.transport !== opts.transport)
       || (opts.macosUnifiedTcc !== undefined && ec.core.macos_unified_tcc !== opts.macosUnifiedTcc)
-      || (opts.timelineDiff !== undefined && ec.core.timeline_diff !== opts.timelineDiff)) {
+      || (opts.timelineDiff !== undefined && ec.core.timeline_diff !== opts.timelineDiff)
+      || (opts.adaptive !== undefined && ec.adaptive.enabled !== Boolean(opts.adaptive))) {
       return { ok: false, errors: ['Re-init flags conflict with existing spina.toml'] };
     }
   }
@@ -207,6 +224,9 @@ export function initProject(targetDir, opts) {
     writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'schema_v1.json'), JSON.stringify(defaultSchemaDoc(), null, 2) + '\n', created, createdDirs);
     writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'surfaces.json'), JSON.stringify({ commands: ['spina.ping'] }, null, 2) + '\n', created, createdDirs);
     writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'brand.json'), JSON.stringify({ forbidden_terms: [], allow_masks: [], allow_paths: [] }, null, 2) + '\n', created, createdDirs);
+    if (config.adaptive?.enabled) {
+      writeIfMissing(targetDir, path.join(targetDir, config.adaptive.contract), JSON.stringify(defaultAdaptiveDoc(config.platforms, config.adaptive.compact_height_max), null, 2) + '\n', created, createdDirs);
+    }
     if (config.contracts.i18n === 'json') {
       writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'en.json'), JSON.stringify(defaultI18nEn(config.app_name), null, 2) + '\n', created, createdDirs);
       writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'i18n', 'zh-Hans.json'), JSON.stringify(defaultI18nZh(config.app_name), null, 2) + '\n', created, createdDirs);

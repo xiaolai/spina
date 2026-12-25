@@ -1,0 +1,1686 @@
+{
+  "target": "spina_adaptive",
+  "vectors": [
+    {
+      "id": "sa-0001",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0002",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        1,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0003",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        0,
+        600,
+        840,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0004",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        375,
+        840,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0005",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        600,
+        600,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0006",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        600,
+        840,
+        840
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0007",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        600,
+        840,
+        4096
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0008",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        600,
+        840,
+        4097
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0009",
+      "tag": 1,
+      "action": "adaptive_validate_breakpoints",
+      "inputs": [
+        0,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0010",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        0,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0011",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0012",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        359,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0013",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        360,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0014",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        374,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0015",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        375,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0016",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        393,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0017",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        594,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0018",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        599,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0019",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        600,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0020",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        839,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0021",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        840,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0022",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1100,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0023",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1199,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0024",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1200,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0025",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1440,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0026",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        4096,
+        375,
+        600,
+        840,
+        1200
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0027",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        0,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0028",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        374,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0029",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        375,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0030",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        579,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0031",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        580,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0032",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        839,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0033",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        840,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0034",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1199,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0035",
+      "tag": 2,
+      "action": "adaptive_classify_tier",
+      "inputs": [
+        1200,
+        375,
+        580,
+        840,
+        1200
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0036",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        0,
+        1,
+        0,
+        12,
+        44,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0037",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        0,
+        1,
+        0,
+        12,
+        48,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0038",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        0,
+        2,
+        0,
+        12,
+        48,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0039",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        5,
+        1,
+        0,
+        16,
+        48,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0040",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        0,
+        1,
+        16,
+        48,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0041",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        4,
+        1,
+        16,
+        48,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0042",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        3,
+        16,
+        48,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0043",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        3,
+        48,
+        0,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0044",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        65,
+        48,
+        0,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0045",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        16,
+        43,
+        0,
+        0
+      ],
+      "expected": 5
+    },
+    {
+      "id": "sa-0046",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        16,
+        47,
+        0,
+        1
+      ],
+      "expected": 5
+    },
+    {
+      "id": "sa-0047",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        16,
+        48,
+        0,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0048",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        2,
+        2,
+        1,
+        20,
+        48,
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0049",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        3,
+        2,
+        2,
+        24,
+        48,
+        2,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0050",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        4,
+        3,
+        2,
+        24,
+        48,
+        3,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0051",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        4,
+        3,
+        2,
+        24,
+        48,
+        5,
+        1
+      ],
+      "expected": 6
+    },
+    {
+      "id": "sa-0052",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        4,
+        44,
+        4,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0053",
+      "tag": 3,
+      "action": "adaptive_validate_tier_spec",
+      "inputs": [
+        1,
+        1,
+        1,
+        64,
+        44,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0054",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0055",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        0,
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0056",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        0,
+        3
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0057",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0058",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        1,
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0059",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        1,
+        3
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0060",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        2,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0061",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        2,
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0062",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        0,
+        2,
+        3
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0063",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0064",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        0,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0065",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        0,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0066",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0067",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        1,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0068",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        1,
+        3
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0069",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        2,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0070",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        2,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0071",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        1,
+        2,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0072",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0073",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        0,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0074",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        0,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0075",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0076",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        1,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0077",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        1,
+        3
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0078",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        2,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0079",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        2,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0080",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        2,
+        2,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0081",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0082",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        0,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0083",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        0,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0084",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0085",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        1,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0086",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        1,
+        3
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0087",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        2,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0088",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        2,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0089",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        3,
+        2,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0090",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0091",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        0,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0092",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        0,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0093",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0094",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        1,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0095",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        1,
+        3
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0096",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        2,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0097",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        2,
+        2
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0098",
+      "tag": 4,
+      "action": "adaptive_effective_panes",
+      "inputs": [
+        4,
+        2,
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0099",
+      "tag": 5,
+      "action": "adaptive_hinge_avoidance",
+      "inputs": [
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0100",
+      "tag": 5,
+      "action": "adaptive_hinge_avoidance",
+      "inputs": [
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0101",
+      "tag": 5,
+      "action": "adaptive_hinge_avoidance",
+      "inputs": [
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0102",
+      "tag": 5,
+      "action": "adaptive_hinge_avoidance",
+      "inputs": [
+        3
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0103",
+      "tag": 5,
+      "action": "adaptive_hinge_avoidance",
+      "inputs": [
+        9
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0104",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "sa-0105",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0106",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0107",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "id": "sa-0108",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        1,
+        0,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0109",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0110",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0111",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        0,
+        1,
+        1,
+        1
+      ],
+      "expected": 4
+    },
+    {
+      "id": "sa-0112",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0113",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0114",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0115",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0116",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0117",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0118",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0119",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        0,
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "sa-0120",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0121",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0122",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0123",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0124",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        1,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0125",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0126",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        1,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0127",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0128",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0129",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        0,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0130",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0131",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        0,
+        1,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0132",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        1,
+        0,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0133",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0134",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        1,
+        1,
+        0
+      ],
+      "expected": 2
+    },
+    {
+      "id": "sa-0135",
+      "tag": 6,
+      "action": "adaptive_guard_decision",
+      "inputs": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": 2
+    }
+  ]
+}

@@ -263,6 +263,21 @@ export function formatSpinaToml(config) {
     lines.push(`ratchet_file = ${JSON.stringify(config.guards.ratchet_file)}`);
   }
   lines.push(`leak_patterns_ref = ${JSON.stringify(config.guards.leak_patterns_ref)}`);
+  if (config.adaptive?.enabled || config._hasAdaptiveSec) {
+    lines.push('');
+    lines.push('[adaptive]');
+    lines.push(`enabled = ${config.adaptive.enabled ? 'true' : 'false'}`);
+    lines.push(`contract = ${JSON.stringify(config.adaptive.contract)}`);
+    lines.push(`compact_height_max = ${config.adaptive.compact_height_max}`);
+  }
+  const vpEntries = config.viewports ? Object.entries(config.viewports).filter(([, arr]) => Array.isArray(arr) && arr.length > 0) : [];
+  if (vpEntries.length > 0) {
+    lines.push('');
+    lines.push('[viewports]');
+    for (const [plat, arr] of vpEntries) {
+      lines.push(`${plat} = [${arr.map((s) => JSON.stringify(s)).join(', ')}]`);
+    }
+  }
   lines.push('');
   return lines.join('\n');
 }

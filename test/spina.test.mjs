@@ -5,19 +5,30 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES } from '../src/constants.mjs';
 import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 
 function buildValidWasmStub(tagByte, symbols) {
   const uleb = (n) => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
   const sec = (id, payload) => [id, ...uleb(payload.length), ...payload];
-  const typeSec = sec(1, [1, 0x60, 0, 0]);
-  const funcSec = sec(3, [...uleb(symbols.length), ...symbols.map(() => 0)]);
+  const types = [];
+  const funcTypeIdxs = [];
+  const bodies = [];
+  for (const sym of symbols) {
+    const sig = CABI_BYTES_WASM_SIGNATURES[sym] ?? { params: [], results: [] };
+    types.push([0x60, ...uleb(sig.params.length), ...sig.params, ...uleb(sig.results.length), ...sig.results]);
+    funcTypeIdxs.push(types.length - 1);
+    const body = sig.results.length === 1 && sig.results[0] === 0x7f
+      ? [0, 0x41, 0x00, 0x0b]
+      : [0, 0x0b];
+    bodies.push([...uleb(body.length), ...body]);
+  }
+  const typeSec = sec(1, [...uleb(types.length), ...types.flat()]);
+  const funcSec = sec(3, [...uleb(symbols.length), ...funcTypeIdxs]);
   const expBytes = symbols.flatMap((s, i) => { const b = Buffer.from(s, 'utf8'); return [...uleb(b.length), ...b, 0, ...uleb(i)]; });
   const expSec = sec(7, [...uleb(symbols.length), ...expBytes]);
-  const body = [0, 0x0b];
-  const codeSec = sec(10, [...uleb(symbols.length), ...symbols.flatMap(() => [...uleb(body.length), ...body])]);
+  const codeSec = sec(10, [...uleb(symbols.length), ...bodies.flat()]);
   const cust = Buffer.from(`tag_${tagByte}`, 'utf8');
   const custSec = sec(0, [...uleb(cust.length), ...cust]);
   return Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...typeSec, ...funcSec, ...expSec, ...codeSec, ...custSec]);

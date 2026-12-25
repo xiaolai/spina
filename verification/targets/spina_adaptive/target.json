@@ -1,0 +1,101 @@
+{
+  "target": "spina_adaptive",
+  "crate": "spina_adaptive",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 6,
+  "ensures_clauses": 47,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_scenarios_total": 53,
+  "oracle_scenarios_passed": 53,
+  "binary_sha256": "70fe697ab54dd50af327e18383d768f02ae7b0f9e9afce8e4c474011f5837b3a",
+  "vectors_sha256": "40d575ae7b893bf47d40a4c7d7ce9579fc16624c46513919ee90c68cae2ee63e",
+  "vector_count": 135,
+  "inputs": {
+    "BUILD.bazel": "ae813d2267e2e5079d439daef2e9294803ebfbb49166cb032cb1d1b45b0506a0",
+    "src/main.rt": "1a42d405e189ef6cb229237a69947f761b37d78afbe8c46cd8b2d05366d72c67",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_bp_overlap_allowed",
+      "invariant": "SPINA_ADAPTIVE_HALF_OPEN",
+      "fn": "adaptive_validate_breakpoints",
+      "old": "(b1 <= b0) | (b2 <= b1) | (b3 <= b2) | (b4 <= b3)",
+      "new": "(b1 <= b0) | (b2 < b1) | (b3 <= b2) | (b4 <= b3)",
+      "title": "Equal breakpoints allowed to overlap",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_validate_breakpoints` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_bp_cover_nonzero",
+      "invariant": "SPINA_ADAPTIVE_HALF_OPEN",
+      "fn": "adaptive_validate_breakpoints",
+      "old": "if b0 != 0 {\n        1",
+      "new": "if 1 < b0 {\n        1",
+      "title": "Cover tier allowed to start above 0",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_validate_breakpoints` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_tier_gap_wide",
+      "invariant": "SPINA_ADAPTIVE_HALF_OPEN",
+      "fn": "adaptive_classify_tier",
+      "old": "} else if width < b4 {\n        3",
+      "new": "} else if width <= b4 {\n        3",
+      "title": "Wide tier boundary shifted off-by-one",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_classify_tier` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_cover_allows_multipane",
+      "invariant": "SPINA_ADAPTIVE_SPEC",
+      "fn": "adaptive_validate_tier_spec",
+      "old": "((tier == 0) & (1 < pane_count))",
+      "new": "((tier == 0) & (2 < pane_count))",
+      "title": "Cover tier silently allows 2 panes",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_validate_tier_spec` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_touch_target_below_44",
+      "invariant": "SPINA_ADAPTIVE_SPEC",
+      "fn": "adaptive_validate_tier_spec",
+      "old": "else if (min_touch_target < 44)",
+      "new": "else if (min_touch_target < 40)",
+      "title": "Global touch target floor lowered below 44pt",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_validate_tier_spec` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_android_touch_target_below_48",
+      "invariant": "SPINA_ADAPTIVE_SPEC",
+      "fn": "adaptive_validate_tier_spec",
+      "old": "| ((is_android_or_harmony == 1) & (min_touch_target < 48))",
+      "new": "| ((is_android_or_harmony == 1) & (min_touch_target < 44))",
+      "title": "Android/HarmonyOS touch target floor lowered below 48",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_validate_tier_spec` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_tabletop_no_hinge_avoidance",
+      "invariant": "SPINA_ADAPTIVE_POSTURE",
+      "fn": "adaptive_hinge_avoidance",
+      "old": "{\n    (posture == 1) | (posture == 2)\n}",
+      "new": "{\n    posture == 2\n}",
+      "title": "Tabletop posture omits hinge avoidance",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_hinge_avoidance` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_guard_adaptive_api_masks_hardcode",
+      "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE",
+      "fn": "adaptive_guard_decision",
+      "old": "} else if is_hardcode == 1 {\n        1\n    } else if is_adaptive_api == 1 {\n        4",
+      "new": "} else if is_adaptive_api == 1 {\n        4\n    } else if is_hardcode == 1 {\n        1",
+      "title": "Same-line adaptive API masks device hardcode",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_guard_decision` has goals that its tactic doesn't prove"
+    }
+  ]
+}

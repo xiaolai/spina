@@ -12,6 +12,7 @@ import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
 import { generateI18n } from './gen-i18n.mjs';
 import { generateTokens } from './gen-tokens.mjs';
+import { generateAdaptive } from './gen-adaptive.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, sha256File, sha256String } from './hash.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
@@ -74,6 +75,13 @@ export function buildAllArtifacts(repoRoot, config) {
   if (!sch.ok) throw new Error(sch.error);
   outputs.push(...generateDefaults(config, sch.value, contractSha256));
   outputs.push(...generateCabi(config, contractSha256));
+  if (config.adaptive?.enabled) {
+    const adpRel = config.adaptive.contract ?? 'contracts/adaptive.json';
+    const adpAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, adpRel));
+    const adp = readJsonSafe(adpAbs, adpRel, { rejectDuplicateKeys: true });
+    if (!adp.ok) throw new Error(adp.error);
+    outputs.push(...generateAdaptive(config, adp.value, contractSha256));
+  }
 
   outputs.sort((a, b) => cmpCodeUnit(a.relPath, b.relPath));
 
@@ -235,6 +243,10 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
     if (FORBIDDEN_LOCAL_GENERATORS.includes(path.basename(abs))) {
       errors.push(`INV_SPINA_CLEAN_GEN: forbidden local generator fork "${path.relative(repoRoot, abs).split(path.sep).join('/')}"`);
     }
+  }
+  const orphanAdaptive = path.join(repoRoot, 'contracts', 'adaptive.json');
+  if (!config.adaptive?.enabled && fs.existsSync(orphanAdaptive)) {
+    errors.push('INV_SPINA_CLEAN_GEN: contracts/adaptive.json exists but [adaptive] is not enabled in spina.toml — enable [adaptive] or remove unused contract');
   }
 
   let bundle = prebuiltBundle;

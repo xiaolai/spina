@@ -262,3 +262,57 @@ export function extractGoImports(goSource) {
   }
   return [...new Set(imports)];
 }
+
+/** Replace quoted/template string literal contents while keeping template `${...}` code visible. */
+export function maskStrings(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const q = s[i];
+    if (q === '"' || q === "'") {
+      i++;
+      while (i < s.length) {
+        if (s[i] === '\\') i += 2;
+        else if (s[i] === q) break;
+        else i++;
+      }
+      out += '""';
+    } else if (q === '`') {
+      i++;
+      while (i < s.length) {
+        if (s[i] === '\\') { i += 2; continue; }
+        if (s[i] === '`') break;
+        if (s[i] === '$' && s[i + 1] === '{') {
+          i += 2; let d = 1; const start = i;
+          while (i < s.length && d > 0) {
+            const c = s[i];
+            if (c === '"' || c === "'") { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === c) break; } continue; }
+            if (c === '`') { i++; while (i < s.length) { if (s[i] === '\\') i += 2; else if (s[i++] === '`') break; } continue; }
+            if (c === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
+            if (c === '/' && s[i + 1] === '*') { i += 2; while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++; i += 2; continue; }
+            if (c === '{') d++; else if (c === '}') d--;
+            i++;
+          }
+          out += ' ' + maskStrings(s.slice(start, Math.max(start, i - 1))) + ' ';
+          continue;
+        }
+        i++;
+      }
+      out += ' ';
+    } else out += q;
+  }
+  return out;
+}
+
+/** Fold adjacent quoted string concatenations like `"user" + "Agent"` -> `"userAgent"`. */
+export function foldStrConcat(s) {
+  let cur = s;
+  for (let i = 0; i < 16; i++) {
+    const next = cur.replace(
+      /"((?:\\.|[^"\\])*)"\s*\+\s*"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'\s*\+\s*'((?:\\.|[^'\\])*)'/g,
+      (_, a, b, c, d) => (a !== undefined ? `"${a}${b}"` : `'${c}${d}'`),
+    );
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}

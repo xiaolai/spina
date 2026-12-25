@@ -8,17 +8,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { validateAndExpandConfig, validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from '../../../src/config.mjs';
+import { validateAndExpandConfig } from '../../../src/config.mjs';
 import { parseToml } from '../../../src/toml.mjs';
 import { formatSpinaToml, hashContractsDir, sha256String } from '../../../src/hash.mjs';
 import { generateTokens } from '../../../src/gen-tokens.mjs';
 import { generateDefaults } from '../../../src/gen-defaults.mjs';
 import { generateI18n } from '../../../src/gen-i18n.mjs';
-import { resolveCellStatus, evaluateMatrixGate } from '../../../src/cell-matrix.mjs';
-import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from '../../../src/check-ratchet.mjs';
+import { generateAdaptive } from '../../../src/gen-adaptive.mjs';
 import { findDuplicateJsonKey } from '../../../src/utils.mjs';
 import { createPrng, shrinkCase } from '../lib/prng.mjs';
 import { cleanGitEnv, execSafe } from '../lib/proc.mjs';
+import { checkFullOracleParity, genAdaptiveCase } from './l2-oracle.mjs';
 
 const KEYWORDS = ['init', 'guard', 'class', 'default', 'protocol', 'self', 'Self', 'event', 'async', 'await', 'type', 'object', 'string', 'int', 'match', 'crate', 'unsafe', 'extension', 'catch', 'where', 'override', 'sealed', 'loop', 'move', 'union', 'yield', 'goto', 'fallthrough'];
 const SPECIAL_STRS = [
@@ -94,7 +94,7 @@ function genI18nCase(rng, idx) {
   const s = () => rng.bool(0.6) ? rng.pick(SPECIAL_STRS) : `msg_${rng.alphaStr(1, 6)} {n}`, mode = idx % 7;
   if (mode === 0) { const k = rng.pick(KEYWORDS); return { en: { [k]: s(), 'app.title': 'Demo' }, 'zh-Hans': { [k]: s(), 'app.title': '演示' } }; }
   if (mode === 1) return { en: { genres: { '-1': 'Unknown', 0: 'Zero', 1: 'Rock', 10: 'Jazz' } }, 'zh-Hans': { genres: { '-1': '未知', 0: '零', 1: '摇滚', 10: '爵士' } } };
-  if (mode === 2) { const v = idx % 14 === 2 ? '{n} items' : rng.pick(SPECIAL_STRS); const zv = idx % 14 === 2 ? '{n} 项' : v; return { en: { items: { $leaf: true, description: 'count', plural: { one: idx % 14 === 2 ? '{n} item' : '{n} item', other: v }, value: v } }, 'zh-Hans': { items: { $leaf: true, description: '数量', plural: { one: idx % 14 === 2 ? '{n} 项' : '{n} 项', other: zv }, value: zv } } }; }
+  if (mode === 2) { const v = idx % 14 === 2 ? '{n} items' : rng.pick(SPECIAL_STRS); const zv = idx % 14 === 2 ? '{n} 项' : v; return { en: { items: { $leaf: true, description: 'count', plural: { one: '{n} item', other: v }, value: v } }, 'zh-Hans': { items: { $leaf: true, description: '数量', plural: { one: '{n} 项', other: zv }, value: zv } } }; }
   if (mode === 3) return { en: { meta: { description: 'Desc', value: 'Val' }, nav: { home: 'Home' } }, 'zh-Hans': { meta: { description: '说明', value: '值' }, nav: { home: '首页' } } };
   if (mode === 4) return { en: { items: { $leaf: true, plural: { one: '{n}' }, value: '{n}' } }, 'zh-Hans': { items: { $leaf: true, plural: { one: '{n}' }, value: '{n}' } } };
   if (mode === 5) return { en: { nav: { deep: { a: { b: { c: s() } } } } }, 'zh-Hans': { nav: { deep: { a: { b: { c: s() } } } } } };
@@ -129,7 +129,7 @@ function checkNoStackLeak(errMsg) {
   return typeof errMsg === 'string' && errMsg.trim().length > 0 && !/^\s*at\s+/m.test(errMsg);
 }
 
-const VALIDATION_ERR_RE = /(?:Invalid|Duplicate|Unknown|Missing|Unsupported|Incompatible|Cyclic|Tier-2|ambiguous|forbidden|forbids|must |cannot |Expected |CLDR|parity|collision|exceeds|out of range|negative|control char|surrogate|empty|key |type |owner|minimum|maximum|placeholder|Plural-Forms|Nested|section|Unterminated|non-finite|non-negative|overflow|reserved|nullable|alias|enum|unit|duration|dimension|hex|color)/i;
+const VALIDATION_ERR_RE = /(?:Invalid|Duplicate|Unknown|Missing|Unsupported|Incompatible|Cyclic|Tier-2|ambiguous|forbidden|forbids|must |cannot |Expected |CLDR|parity|collision|exceeds|out of range|negative|control char|surrogate|empty|key |type |owner|minimum|maximum|placeholder|Plural-Forms|Nested|section|Unterminated|non-finite|non-negative|overflow|reserved|nullable|alias|enum|unit|duration|dimension|hex|color|violates|monotonic|gap\/overlap)/i;
 
 function isExpectedValidationError(err) {
   if (!(err instanceof Error) || err.constructor !== Error) return false;
@@ -188,45 +188,29 @@ function runBatchCompilers(batches, toolchains) {
       batches.xcstrings.forEach((x, i) => { const xd = path.join(root, `xcs_${i}`); fs.mkdirSync(xd, { recursive: true }); const xf = path.join(xd, 'Localizable.xcstrings'); fs.writeFileSync(xf, x); const r = execSafe('xcrun', ['xcstringstool', 'compile', '--output-directory', xd, xf], { timeout: 15000 }); if (!r.ok) { f++; if (!sample) sample = (r.stderr || r.stdout).slice(0, 400); } });
       if (f > 0) failures.push({ tool: 'xcstringstool', count: f, error: sample });
     } else if (batches.xcstrings.length > 0) skipped.push('xcstringstool');
+    if (batches.cs.length > 0 && tools.dotnet.status === 'FOUND') {
+      executed.push('dotnet');
+      const dDir = path.join(root, 'csbatch'), emptySrc = path.join(dDir, 'empty-nuget');
+      fs.mkdirSync(emptySrc, { recursive: true });
+      const items = batches.cs.map((src, i) => { const fp = path.join(dDir, `C${i}.cs`); fs.writeFileSync(fp, src.replace(/^namespace Spina\.Generated;/m, `namespace Spina.Generated.C${i};`)); return `    <Compile Include="${fp}" />`; }).join('\n');
+      fs.writeFileSync(path.join(dDir, 'Batch.csproj'), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup>\n${items}\n</ItemGroup></Project>\n`);
+      const r = execSafe('dotnet', ['build', '--source', emptySrc, '-nologo', '--warnaserror', path.join(dDir, 'Batch.csproj')], { cwd: dDir, env: cleanGitEnv({ DOTNET_NOLOGO: '1', DOTNET_CLI_TELEMETRY_OPTOUT: '1' }), timeout: 60000 });
+      if (!r.ok) failures.push({ tool: 'dotnet', count: batches.cs.length, error: (r.stdout || r.stderr).slice(0, 600) });
+    } else if (batches.cs.length > 0) skipped.push('dotnet');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
   return { failures, executed, skipped };
 }
 
-function checkOracleParity(rng) {
-  const cases = Array.from({ length: 60 }, () => ({
-    archetype: rng.int(0, 2), hasBridge: rng.int(0, 1), hasAudioRt: rng.int(0, 1), audioRt: rng.int(0, 1),
-    hasTransport: rng.int(0, 1), hasMacosTcc: rng.int(0, 1), macosTcc: rng.int(0, 1), hasMacosPlatform: rng.int(0, 1),
-    macosTccLinkedNonMacos: rng.int(0, 1), unknownKeyCount: rng.int(0, 2), platformCount: rng.int(0, 3),
-    i18nMode: rng.int(0, 2), tokensMode: rng.int(0, 2), schemaMode: rng.int(0, 2), bridgeMode: rng.int(0, 2), transportMode: rng.int(0, 2),
-    applicable: rng.int(0, 2), hasReason: rng.int(0, 1), tcAvail: rng.int(0, 2), passed: rng.int(0, 1),
-    mode: rng.int(0, 1), failCount: rng.int(0, 2), unprovCount: rng.int(0, 2), missReason: rng.int(0, 1),
-    fileLoc: rng.pick([0, 499, 500, 501, 1000, 1001]), aggLoc: rng.pick([0, 1200, 1201]), hasRatchet: rng.int(0, 1), cap: rng.pick([500, 600]),
-  }));
-  const py = `import json,sys\nout=[]\nfor c in json.loads(sys.stdin.read()):\n ac=2 if c["archetype"]>1 else 9 if c["macosTccLinkedNonMacos"]==1 else (4 if (c["hasAudioRt"]>0 or c["audioRt"]>0) else 5 if c["hasBridge"]>0 else 8 if (c["macosTcc"]==1 and c["hasMacosPlatform"]==0) else 0) if c["archetype"]==1 else (6 if c["hasTransport"]>0 else 7 if (c["hasMacosTcc"]>0 or c["macosTcc"]>0) else 0)\n cs=(2 if c["hasReason"]==1 else 1) if c["applicable"]==0 else 1 if c["applicable"]!=1 else 3 if c["tcAvail"]==0 else 1 if c["tcAvail"]!=1 else (0 if c["passed"]==1 else 1)\n mv=1 if (c["failCount"]>0 or c["missReason"]>0) else ((1 if c["mode"]==1 else 2) if c["unprovCount"]>0 else 0)\n out.append([ac,cs,mv,c["fileLoc"]<=c["cap"]])\nprint(json.dumps(out))`;
-  const r = execSafe('python3', ['-c', py], { input: JSON.stringify(cases), timeout: 10000 });
-  if (!r.ok) return 1;
-  const expected = JSON.parse(r.stdout);
-  let div = 0;
-  for (let i = 0; i < cases.length; i++) {
-    const c = cases[i];
-    if (validateConfigModel({ kind: 'archetype', ...c }) !== expected[i][0]
-      || resolveCellStatus(c.applicable, c.hasReason, c.tcAvail, c.passed) !== expected[i][1]
-      || evaluateMatrixGate(c.mode, c.failCount, c.unprovCount, c.missReason) !== expected[i][2]
-      || checkRatchetMonotonic(c.cap, c.fileLoc) !== expected[i][3]) div++;
-  }
-  return div;
-}
-
-export function runLayer2({ seed = 0x5f3759df, totalCases = 1000, toolchains }) {
+export function runLayer2({ seed = 0x5f3759df, totalCases = 1250, toolchains }) {
   const t0 = performance.now();
   const rng = createPrng(seed);
-  const baseG = Math.floor(totalCases / 4), remG = totalCases % 4;
-  const nToml = baseG + (remG > 0 ? 1 : 0), nTok = baseG + (remG > 1 ? 1 : 0), nI18n = baseG + (remG > 2 ? 1 : 0), nSch = baseG;
-  const counts = { total: nToml + nTok + nI18n + nSch, fuzz_cases_requested: totalCases, passed: 0, accepted: 0, rejected: 0, crashes: 0, non_idempotent: 0, order_drift: 0, compiler_failures: 0, oracle_divergences: 0 };
+  const baseG = Math.floor(totalCases / 5), remG = totalCases % 5;
+  const nToml = baseG + (remG > 0 ? 1 : 0), nTok = baseG + (remG > 1 ? 1 : 0), nI18n = baseG + (remG > 2 ? 1 : 0), nSch = baseG + (remG > 3 ? 1 : 0), nAdp = baseG;
+  const counts = { total: nToml + nTok + nI18n + nSch + nAdp, fuzz_cases_requested: totalCases, passed: 0, accepted: 0, rejected: 0, crashes: 0, non_idempotent: 0, order_drift: 0, compiler_failures: 0, oracle_divergences: 0 };
   const failures = [];
-  const batches = { rust: [], swift: [], ts: [], go: [], xml: [], po: [], xcstrings: [] };
+  const batches = { rust: [], swift: [], ts: [], go: [], cs: [], xml: [], po: [], xcstrings: [] };
   const baseCfg = {
     schema_version: 1, app_name: 'fuzzapp', archetype: 'inproc', platforms: ALL_PLATS,
     core: { bridge: 'cabi-bytes', audio_rt: false, transport: null, macos_unified_tcc: false, timeline_diff: 'none' },
@@ -270,9 +254,14 @@ export function runLayer2({ seed = 0x5f3759df, totalCases = 1000, toolchains }) 
     for (let i = 0; i < nTok; i++) {
       const doc = genTokensCase(rng, i), reDoc = reorderObject(doc, rng);
       const s1 = canonicalJsonSha(doc), s2 = canonicalJsonSha(reDoc);
-      const mustFail = i % 13 === 0 || i % 17 === 0 || i % 19 === 0 || i % 23 === 0 || doc.color.dark.primary.$value === 'bad';
+      const mustFail = i % 13 === 0 || i % 17 === 0 || i % 19 === 0 || i % 23 === 0 || i % 29 === 0 || doc.color.dark.primary.$value === 'bad';
+      const isValidDim = ({ $value: v }) => (typeof v === 'string' ? /^\d+(?:\.\d+)?px$/.test(v) : v && typeof v === 'object' && typeof v.value === 'number' && v.value >= 0 && v.unit === 'px');
+      const isValidDur = ({ $value: v }) => (typeof v === 'string' ? (/^\d+(?:\.\d+)?(?:ms|s)$/.test(v) && (v.endsWith('s') && !v.endsWith('ms') ? Number.parseFloat(v) * 1000 : Number.parseFloat(v)) <= 2147483647) : v && typeof v === 'object' && typeof v.value === 'number' && v.value >= 0 && v.value <= 2147483647 && (v.unit === 'ms' || v.unit === 's'));
+      const spKeys = Object.keys(doc.space), noSpCol = new Set(spKeys.map((k) => k.toLowerCase())).size === spKeys.length;
+      const expectValid = !mustFail && noSpCol && doc.color.dark.primary.$value !== 'bad' && Object.values(doc.space).every(isValidDim) && isValidDur(doc.motion.fast);
       let out1;
       try { out1 = generateTokens(baseCfg, doc, s1); } catch (err) {
+        if (expectValid) { counts.crashes++; failures.push({ kind: 'tokens', id: i, property: 'valid_rejected', reason: String(err?.message).slice(0, 160) }); continue; }
         counts.rejected++;
         if (!isExpectedValidationError(err)) { counts.crashes++; failures.push({ kind: 'tokens', id: i, property: 'uncaught', reason: `${err?.name}: ${String(err?.message).slice(0, 160)}` }); }
         else counts.passed++;
@@ -296,10 +285,12 @@ export function runLayer2({ seed = 0x5f3759df, totalCases = 1000, toolchains }) 
       fs.writeFileSync(path.join(caseDir, 'contracts/i18n/en.json'), JSON.stringify(pair.en));
       fs.writeFileSync(path.join(caseDir, 'contracts/i18n/zh-Hans.json'), JSON.stringify(pair['zh-Hans']));
       let out1, realSha;
+      const expectValidI18n = i % 7 === 1 || i % 14 === 2;
       try {
         realSha = hashContractsDir(caseDir).contractSha256;
         out1 = generateI18n(baseCfg, caseDir, realSha);
       } catch (err) {
+        if (expectValidI18n) { counts.crashes++; failures.push({ kind: 'i18n', id: i, property: 'valid_rejected', reason: String(err?.message).slice(0, 160) }); fs.rmSync(caseDir, { recursive: true, force: true }); continue; }
         counts.rejected++;
         if (!isExpectedValidationError(err)) { counts.crashes++; failures.push({ kind: 'i18n', id: i, property: 'uncaught', reason: `${err?.name}: ${String(err?.message).slice(0, 160)}` }); }
         else counts.passed++;
@@ -364,11 +355,32 @@ export function runLayer2({ seed = 0x5f3759df, totalCases = 1000, toolchains }) 
       counts.accepted++; counts.passed++;
     }
 
+    // 5. adaptive.json grammar + dotnet offline batch
+    for (let i = 0; i < nAdp; i++) {
+      const { doc, expectValid, mustFail } = genAdaptiveCase(rng, i), reDoc = reorderObject(doc, rng);
+      const s1 = canonicalJsonSha(doc), s2 = canonicalJsonSha(reDoc);
+      let out1;
+      try { out1 = generateAdaptive(baseCfg, doc, s1); } catch (err) {
+        if (expectValid) { counts.crashes++; failures.push({ kind: 'adaptive', id: i, property: 'valid_rejected', reason: String(err?.message).slice(0, 160) }); continue; }
+        counts.rejected++;
+        if (!isExpectedValidationError(err)) { counts.crashes++; failures.push({ kind: 'adaptive', id: i, property: 'uncaught', reason: `${err?.name}: ${String(err?.message).slice(0, 160)}` }); } else counts.passed++;
+        continue;
+      }
+      if (mustFail) { counts.crashes++; failures.push({ kind: 'adaptive', id: i, property: 'invalid_accepted', reason: 'invalid adaptive contract accepted' }); continue; }
+      try {
+        const out2 = generateAdaptive(baseCfg, doc, s1), reordered = generateAdaptive(baseCfg, reDoc, s2);
+        if (JSON.stringify(out1) !== JSON.stringify(out2)) { counts.non_idempotent++; failures.push({ kind: 'adaptive', id: i, property: 'idempotency', reason: 'second emit drifted' }); continue; }
+        if (s1 !== s2 || JSON.stringify(out1) !== JSON.stringify(reordered)) { counts.order_drift++; failures.push({ kind: 'adaptive', id: i, property: 'generated_body_order_invariance', reason: 'reordered keys drifted' }); continue; }
+      } catch (err) { counts.crashes++; failures.push({ kind: 'adaptive', id: i, property: 'second_gen_throw', reason: String(err?.message).slice(0, 160) }); continue; }
+      for (const o of out1) { if (o.relPath.endsWith('.rs')) batches.rust.push(o.content); if (o.relPath.endsWith('.swift')) batches.swift.push(o.content); if (o.relPath.endsWith('.ts')) batches.ts.push(o.content); if (o.relPath.endsWith('.cs')) batches.cs.push(o.content); }
+      counts.accepted++; counts.passed++;
+    }
+
     const batchRes = runBatchCompilers(batches, toolchains);
     counts.compiler_failures = batchRes.failures.length + (batchRes.executed.length === 0 ? 1 : 0);
     if (batchRes.executed.length === 0) failures.push({ kind: 'compiler_batch', id: 'none', property: 'compiler_coverage', reason: 'zero compilers executed' });
     for (const cf of batchRes.failures) failures.push({ kind: 'compiler_batch', id: cf.tool, property: 'zero_injection', reason: cf.error });
-    counts.oracle_divergences = checkOracleParity(rng);
+    counts.oracle_divergences = checkFullOracleParity(rng);
     if (counts.oracle_divergences > 0) failures.push({ kind: 'oracle', id: 'differential', property: 'python_parity', reason: `${counts.oracle_divergences} divergences` });
     counts.executed_compilers = batchRes.executed.length;
     counts.skipped_compilers = batchRes.skipped.length;

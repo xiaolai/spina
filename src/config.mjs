@@ -14,6 +14,8 @@ import {
   ALLOWED_TIMELINE_DIFFS,
   ALLOWED_TOKENS,
   ALLOWED_TRANSPORTS,
+  DEFAULT_ADAPTIVE_CONTRACT_PATH,
+  DEFAULT_COMPACT_HEIGHT_MAX,
   DEFAULT_LEAK_PATTERNS_REF,
   DEFAULT_PLATFORMS,
   ERROR_CODES,
@@ -30,6 +32,8 @@ const TOP_LEVEL_KEYS = new Set([
   'core',
   'contracts',
   'guards',
+  'adaptive',
+  'viewports',
 ]);
 
 const CORE_KEYS = new Set([
@@ -42,6 +46,9 @@ const CORE_KEYS = new Set([
 
 const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema']);
 const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
+const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
+const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
+const ADAPTIVE_CONTRACT_RE = /^contracts\/[a-zA-Z0-9._/-]+\.json$/;
 
 /**
  * Pure model functions replayed 1:1 against frozen Rattle/AnTT vectors.
@@ -111,6 +118,7 @@ function collectUnknownKeys(raw) {
     ['core', CORE_KEYS],
     ['contracts', CONTRACT_KEYS],
     ['guards', GUARD_KEYS],
+    ['adaptive', ADAPTIVE_KEYS],
   ]) {
     if (Object.hasOwn(raw, sec)) {
       const obj = raw[sec];
@@ -120,6 +128,16 @@ function collectUnknownKeys(raw) {
         for (const k of Object.keys(obj)) {
           if (!allowed.has(k)) unknown.push(`${sec}.${k}`);
         }
+      }
+    }
+  }
+  if (Object.hasOwn(raw, 'viewports')) {
+    const vp = raw.viewports;
+    if (!vp || typeof vp !== 'object' || Array.isArray(vp)) {
+      unknown.push('viewports (must be table)');
+    } else {
+      for (const k of Object.keys(vp)) {
+        if (!ALL_PLATFORMS.includes(k)) unknown.push(`viewports.${k}`);
       }
     }
   }
@@ -167,6 +185,68 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const core = raw.core && typeof raw.core === 'object' && !Array.isArray(raw.core) ? raw.core : {};
   const contracts = raw.contracts && typeof raw.contracts === 'object' && !Array.isArray(raw.contracts) ? raw.contracts : {};
   const guards = raw.guards && typeof raw.guards === 'object' && !Array.isArray(raw.guards) ? raw.guards : {};
+  const hasAdaptiveSec = Object.hasOwn(raw, 'adaptive') && raw.adaptive && typeof raw.adaptive === 'object' && !Array.isArray(raw.adaptive);
+  const adaptiveRaw = hasAdaptiveSec ? raw.adaptive : {};
+  const hasViewportsSec = Object.hasOwn(raw, 'viewports') && raw.viewports && typeof raw.viewports === 'object' && !Array.isArray(raw.viewports);
+  const viewportsRaw = hasViewportsSec ? raw.viewports : {};
+
+  let adaptiveEnabled = false;
+  let adaptiveContract = DEFAULT_ADAPTIVE_CONTRACT_PATH;
+  let compactHeightMax = DEFAULT_COMPACT_HEIGHT_MAX;
+  let compactHeightExplicit = false;
+  if (hasAdaptiveSec) {
+    if (Object.hasOwn(adaptiveRaw, 'enabled')) {
+      if (typeof adaptiveRaw.enabled !== 'boolean') errors.push('adaptive.enabled must be a boolean');
+      else adaptiveEnabled = adaptiveRaw.enabled;
+    } else {
+      adaptiveEnabled = true;
+    }
+    if (Object.hasOwn(adaptiveRaw, 'contract')) {
+      const ac = adaptiveRaw.contract;
+      const norm = typeof ac === 'string' ? path.posix.normalize(ac.replace(/\\/g, '/')) : '';
+      if (typeof ac !== 'string' || ac.trim() === '' || ac.includes('\\') || path.isAbsolute(ac) || path.win32.isAbsolute(ac) || /^[a-zA-Z]:/.test(ac) || ac.startsWith('-') || norm === '..' || norm.startsWith('../') || norm.includes('/../') || !ADAPTIVE_CONTRACT_RE.test(norm)) {
+        errors.push(`adaptive.contract must match ${ADAPTIVE_CONTRACT_RE} with no traversal: ${JSON.stringify(ac)}`);
+      } else {
+        adaptiveContract = norm;
+      }
+    }
+    if (Object.hasOwn(adaptiveRaw, 'compact_height_max')) {
+      compactHeightExplicit = true;
+      if (!Number.isInteger(adaptiveRaw.compact_height_max) || adaptiveRaw.compact_height_max < 240 || adaptiveRaw.compact_height_max > 720) {
+        errors.push(`adaptive.compact_height_max must be an integer in [240, 720] (got ${JSON.stringify(adaptiveRaw.compact_height_max)})`);
+      } else {
+        compactHeightMax = adaptiveRaw.compact_height_max;
+      }
+    }
+  }
+
+  const viewports = {};
+  if (hasViewportsSec) {
+    for (const [plat, list] of Object.entries(viewportsRaw)) {
+      if (!ALL_PLATFORMS.includes(plat)) continue;
+      if (!platforms.includes(plat)) {
+        errors.push(`viewports.${plat} targets platform "${plat}" which is not enabled in platforms`);
+        continue;
+      }
+      if (!Array.isArray(list) || list.length === 0) {
+        errors.push(`viewports.${plat} must be a non-empty array of viewport slugs`);
+        continue;
+      }
+      const seen = new Set();
+      let valid = true;
+      for (const s of list) {
+        if (typeof s !== 'string' || !VIEWPORT_SLUG_RE.test(s)) {
+          errors.push(`Invalid viewport slug ${JSON.stringify(s)} in viewports.${plat}`);
+          valid = false;
+        } else if (seen.has(s)) {
+          errors.push(`Duplicate viewport slug ${JSON.stringify(s)} in viewports.${plat}`);
+          valid = false;
+        }
+        seen.add(s);
+      }
+      if (valid) viewports[plat] = [...list];
+    }
+  }
 
   if (core.audio_rt !== undefined && typeof core.audio_rt !== 'boolean') {
     errors.push('core.audio_rt must be a boolean');
@@ -277,11 +357,19 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         ? guards.leak_patterns_ref
         : DEFAULT_LEAK_PATTERNS_REF,
     },
+    adaptive: {
+      enabled: adaptiveEnabled,
+      contract: adaptiveContract,
+      compact_height_max: compactHeightMax,
+    },
+    viewports,
   };
 
   const rawCode = archCode || shapeCode;
   const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_VALIDATION : rawCode;
   Object.defineProperty(expanded, '_explicitTcc', { value: hasMacosTcc === 1 });
+  Object.defineProperty(expanded, '_hasAdaptiveSec', { value: hasAdaptiveSec });
+  Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
 

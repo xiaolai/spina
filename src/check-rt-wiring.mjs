@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
-import { langForPath, stripComments } from './lexer.mjs';
+import { foldStrConcat, langForPath, stripComments } from './lexer.mjs';
 import { readJsonSafe } from './utils.mjs';
 
 const REQUIRED_RT_LINTS = [
@@ -27,15 +27,6 @@ const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(|\bg_timeout
 const RAW_LOOPBACK_URL_RE = /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|127\.1|0\.0\.0\.0|\[\:\:\]|\[\:\:1\]|2130706433)(?::(?:\d+|\$\{[^}]+\}|\\\([^)]+\)|\$[A-Za-z_]\w*)?)?(?![A-Za-z0-9.-])/gi;
 const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3|GRDB|SwiftData)|use\s+(?:rusqlite|sqlx|reqwest))|\brequire\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\bimport\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|androidx\.room|java\.sql)\.)/im;
 const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
-function foldStrConcat(s) {
-  let cur = s;
-  for (let i = 0; i < 16; i++) {
-    const next = cur.replace(/"((?:\\.|[^"\\])*)"\s*\+\s*"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'\s*\+\s*'((?:\\.|[^'\\])*)'/g, (_, a, b, c, d) => (a !== undefined ? `"${a}${b}"` : `'${c}${d}'`));
-    if (next === cur) break;
-    cur = next;
-  }
-  return cur;
-}
 
 const isShellFile = (rel) => SHELL_PREFIXES.some((p) => rel.startsWith(p)) && !/\/generated\//i.test(rel);
 const isCodeFile = (rel) => /\.(?:rs|go|swift|kt|java|ets|cs|ts|tsx|js|mjs|cpp|cc|h|hpp)$/.test(rel);

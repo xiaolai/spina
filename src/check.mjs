@@ -10,6 +10,7 @@ import { evaluateCellMatrix } from './cell-matrix.mjs';
 import { checkOneOwnerRatchet } from './check-ratchet.mjs';
 import { checkRtAndWiringIsolation } from './check-rt-wiring.mjs';
 import { checkPlatformBoundary } from './check-boundary.mjs';
+import { checkAdaptive } from './check-adaptive.mjs';
 
 export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
@@ -42,12 +43,14 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   const oneOwner = checkOneOwnerRatchet(repoRoot, config, { mode, inventory });
   const rtWiring = checkRtAndWiringIsolation(repoRoot, config, { inventory });
   const boundary = checkPlatformBoundary(repoRoot, config, { mode, inventory });
+  const adaptive = checkAdaptive(repoRoot, config, { inventory });
 
   const invariantResults = {
     INV_SPINA_CLEAN_GEN: { invariant: 'INV_SPINA_CLEAN_GEN', ok: cleanGen.ok, errors: cleanGen.errors, drifted: cleanGen.drifted },
     INV_ONE_OWNER_RATCHET: oneOwner,
     INV_RT_AND_WIRING_ISOLATION: rtWiring,
     INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: boundary,
+    INV_ADAPTIVE_NO_DEVICE_HARDCODE: adaptive,
   };
 
   const matrix = evaluateCellMatrix(repoRoot, config, { mode, invariantResults, toolchains });

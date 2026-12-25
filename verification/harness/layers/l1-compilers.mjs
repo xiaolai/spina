@@ -19,6 +19,8 @@ const PROFILES = [
   { id: 'inproc_uniffi', args: { archetype: 'inproc', bridge: 'uniffi', audioRt: false, all: true } },
   { id: 'daemon_http', args: { archetype: 'daemon', transport: 'loopback-http', all: true } },
   { id: 'daemon_uds', args: { archetype: 'daemon', transport: 'uds', all: true } },
+  { id: 'inproc_adaptive', args: { archetype: 'inproc', bridge: 'cabi-bytes', audioRt: false, adaptive: true, all: true } },
+  { id: 'daemon_adaptive', args: { archetype: 'daemon', transport: 'loopback-http', adaptive: true, all: true } },
 ];
 
 const GTK_PROBE_C = `#include <gtk/gtk.h>
@@ -112,7 +114,7 @@ function runRemoteGtk4Probe(cssText) {
   return { status: res.ok ? 'PASS' : 'FAIL', detail: res.ok ? '' : (res.stderr || res.stdout) };
 }
 
-function verifyHarmonyParityAndSyntax(appDir, tmpDir, tools, profileId, cells, isCabi = false) {
+function verifyHarmonyParityAndSyntax(appDir, tmpDir, tools, profileId, cells, isCabi = false, isAdaptive = false) {
   const basePath = path.join(appDir, 'harmony/entry/src/main/resources/base/element/color.json');
   const darkPath = path.join(appDir, 'harmony/entry/src/main/resources/dark/element/color.json');
   try {
@@ -123,7 +125,7 @@ function verifyHarmonyParityAndSyntax(appDir, tmpDir, tools, profileId, cells, i
   } catch (err) {
     cells.push(cell(profileId, 'harmony/.../color.json', 'json-dark-parity', 'FAIL', err.message));
   }
-  const etsFiles = ['SpinaTokens.generated.ets', 'SpinaDefaults.generated.ets', ...(isCabi ? ['SpinaKernelBridge.generated.ets'] : [])].map((f) => path.join(appDir, 'harmony/generated', f));
+  const etsFiles = ['SpinaTokens.generated.ets', 'SpinaDefaults.generated.ets', ...(isCabi ? ['SpinaKernelBridge.generated.ets'] : []), ...(isAdaptive ? ['SpinaAdaptive.generated.ets'] : [])].map((f) => path.join(appDir, 'harmony/generated', f));
   if (etsFiles.some((f) => !fs.existsSync(f) || fs.statSync(f).size === 0)) cells.push(cell(profileId, 'harmony/generated/*.ets', 'tsc-ambient', 'FAIL', 'missing or empty HarmonyOS generated .ets file(s)'));
   else if (tools.tsc.status !== 'FOUND') cells.push(cell(profileId, 'harmony/generated/*.ets', 'tsc-ambient', 'UNPROVISIONED', 'tsc not installed locally'));
   else {
@@ -157,6 +159,7 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       const isCabi = prof.args.bridge === 'cabi-bytes';
       const isDaemon = prof.args.archetype === 'daemon';
       const isRt = Boolean(prof.args.audioRt);
+      const isAdaptive = Boolean(prof.args.adaptive);
       const reqCheck = (rel, validator, fn) => {
         const abs = path.join(appDir, rel);
         if (!fs.existsSync(abs) || fs.statSync(abs).size === 0) { cells.push(cell(prof.id, rel, validator, 'FAIL', `required artifact missing or empty: ${rel}`)); return; }
@@ -172,7 +175,7 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       });
 
       // Rust checks (inproc has core/generated/spina_defaults.rs; daemon uses Go defaults_gen.go)
-      for (const rel of [...(!isDaemon ? ['core/generated/spina_defaults.rs'] : []), 'linux/generated/spina_defaults.rs']) reqCheck(rel, 'rustc-host', (rs) => {
+      for (const rel of [...(!isDaemon ? ['core/generated/spina_defaults.rs'] : []), 'linux/generated/spina_defaults.rs', ...(isAdaptive ? ['linux/generated/spina_adaptive.rs'] : [])]) reqCheck(rel, 'rustc-host', (rs) => {
         if (tools.rustc.status !== 'FOUND') { cells.push(cell(prof.id, rel, 'rustc-host', 'UNPROVISIONED', 'rustc absent')); return; }
         const r = execSafe('rustc', ['--crate-type', 'lib', '--edition', '2021', '-D', 'warnings', '-o', path.join(outDir, `${path.basename(rel, '.rs')}.rlib`), rs]);
         cells.push(cell(prof.id, rel, 'rustc-host', r.ok ? 'PASS' : 'FAIL', r.ok ? '' : (r.stderr || r.stdout)));
@@ -192,7 +195,7 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       });
 
       // Swift (explicit macOS target/SDK + iOS SDK)
-      const swiftFiles = ['SpinaTokens.generated.swift', 'SpinaDefaults.generated.swift', ...(isCabi ? ['SpinaKernelBridge.generated.swift'] : [])].map((f) => path.join(appDir, 'apple/Generated', f));
+      const swiftFiles = ['SpinaTokens.generated.swift', 'SpinaDefaults.generated.swift', ...(isCabi ? ['SpinaKernelBridge.generated.swift'] : []), ...(isAdaptive ? ['SpinaAdaptive.generated.swift'] : [])].map((f) => path.join(appDir, 'apple/Generated', f));
       const missingSwift = swiftFiles.filter((f) => !fs.existsSync(f));
       if (missingSwift.length > 0) cells.push(cell(prof.id, 'apple/Generated/*.swift', 'swiftc-macos', 'FAIL', `missing: ${missingSwift.map((f) => path.basename(f)).join(', ')}`));
       else if (tools.swiftc.status !== 'FOUND') {
@@ -232,7 +235,7 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       }
 
       // .NET C# offline build
-      const csFiles = ['SpinaDefaults.g.cs', ...(isCabi ? ['SpinaKernelBridge.g.cs'] : [])].map((f) => path.join(appDir, 'windows/Generated', f));
+      const csFiles = ['SpinaDefaults.g.cs', ...(isCabi ? ['SpinaKernelBridge.g.cs'] : []), ...(isAdaptive ? ['SpinaAdaptive.generated.cs'] : [])].map((f) => path.join(appDir, 'windows/Generated', f));
       if (csFiles.some((f) => !fs.existsSync(f))) cells.push(cell(prof.id, 'windows/Generated/*.cs', 'dotnet-props', 'FAIL', 'missing generated .cs file(s)'));
       else if (tools.dotnet.status !== 'FOUND') cells.push(cell(prof.id, 'windows/Generated/*.cs', 'dotnet-props', 'UNPROVISIONED', 'dotnet absent'));
       else {
@@ -248,7 +251,7 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       }
 
       // TypeScript strict --noEmit (zero DOM lib)
-      const tsReq = ['web/generated/spina-defaults.generated.ts', ...(isCabi ? ['web/generated/spina-kernel-bridge.generated.ts'] : []), ...(isRt ? ['web/src/spina-audio-worklet.ts'] : [])];
+      const tsReq = ['web/generated/spina-defaults.generated.ts', ...(isCabi ? ['web/generated/spina-kernel-bridge.generated.ts'] : []), ...(isAdaptive ? ['web/generated/spina-adaptive.generated.ts'] : []), ...(isRt ? ['web/src/spina-audio-worklet.ts'] : [])];
       const tsFiles = tsReq.map((r) => path.join(appDir, r));
       if (tsFiles.some((f) => !fs.existsSync(f))) cells.push(cell(prof.id, 'web/**/*.ts', 'tsc-strict-nodom', 'FAIL', 'missing required web TypeScript file(s)'));
       else if (tools.tsc.status !== 'FOUND') cells.push(cell(prof.id, 'web/**/*.ts', 'tsc-strict-nodom', 'UNPROVISIONED', 'tsc absent'));
@@ -264,6 +267,10 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       reqCheck('web/generated/spina-tokens.generated.css', 'css-tokenizer', (webCss) => {
         const err = validateCssSyntax(fs.readFileSync(webCss, 'utf8'));
         cells.push(cell(prof.id, 'web/generated/spina-tokens.generated.css', 'css-tokenizer', err ? 'FAIL' : 'SYNTAX_ONLY', err ?? 'syntax balanced (no CSSOM engine)'));
+      });
+      if (isAdaptive) reqCheck('web/generated/spina-adaptive.generated.css', 'css-tokenizer', (webCss) => {
+        const err = validateCssSyntax(fs.readFileSync(webCss, 'utf8'));
+        cells.push(cell(prof.id, 'web/generated/spina-adaptive.generated.css', 'css-tokenizer', err ? 'FAIL' : 'SYNTAX_ONLY', err ?? 'syntax balanced (no CSSOM engine)'));
       });
 
       // Gettext PO
@@ -289,8 +296,8 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
         });
       }
 
-      verifyHarmonyParityAndSyntax(appDir, outDir, tools, prof.id, cells, isCabi);
-      const ktFiles = ['SpinaTokens.generated.kt', 'SpinaDefaults.generated.kt', ...(isCabi ? ['SpinaKernelBridge.generated.kt'] : [])].map((f) => path.join(appDir, 'android/generated', f));
+      verifyHarmonyParityAndSyntax(appDir, outDir, tools, prof.id, cells, isCabi, isAdaptive);
+      const ktFiles = ['SpinaTokens.generated.kt', 'SpinaDefaults.generated.kt', ...(isCabi ? ['SpinaKernelBridge.generated.kt'] : []), ...(isAdaptive ? ['SpinaAdaptive.generated.kt'] : [])].map((f) => path.join(appDir, 'android/generated', f));
       const ktMiss = ktFiles.filter((f) => !fs.existsSync(f) || fs.statSync(f).size === 0);
       if (ktMiss.length > 0) cells.push(cell(prof.id, 'android/generated/*.kt', 'kotlinc', 'FAIL', `missing or empty: ${ktMiss.map((f) => path.basename(f)).join(', ')}`));
       else if (tools.kotlinc.status === 'FOUND') {
@@ -304,7 +311,10 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       cells.push(cell(prof.id, 'windows/Generated/SpinaTokens.generated.xaml', 'winui3-xaml', 'UNPROVISIONED', tools.winui3_xaml.status === 'FOUND' ? 'WinUI XAML compiler detected; XAML AppHost project required' : 'WinUI 3 XAML compiler absent on macOS'));
 
       reqCheck('linux/generated/spina-tokens.generated.css', 'gtk4-css-parser', (gtkPath) => {
-        gtkEntries.push({ profile: prof.id, css: fs.readFileSync(gtkPath, 'utf8') });
+        gtkEntries.push({ profile: prof.id, artifact: 'linux/generated/spina-tokens.generated.css', css: fs.readFileSync(gtkPath, 'utf8') });
+      });
+      if (isAdaptive) reqCheck('linux/generated/spina-adaptive.generated.css', 'gtk4-css-parser', (gtkPath) => {
+        gtkEntries.push({ profile: prof.id, artifact: 'linux/generated/spina-adaptive.generated.css', css: fs.readFileSync(gtkPath, 'utf8') });
       });
     }
 
@@ -320,7 +330,7 @@ export function runLayer1({ toolchains, remoteLinux = false, requireGtk4 = false
       }
       const finalStatus = requireGtk4 && res.status !== 'PASS' ? 'FAIL' : res.status;
       const finalDetail = requireGtk4 && res.status !== 'PASS' ? `GTK4 required (--require-gtk4): ${res.detail || res.status}` : res.detail;
-      cells.push(cell(ent.profile, 'linux/generated/spina-tokens.generated.css', remoteLinux ? 'ssh:linux_avx2 gtk4' : 'gtk4-css-parser', finalStatus, finalDetail));
+      cells.push(cell(ent.profile, ent.artifact, remoteLinux ? 'ssh:linux_avx2 gtk4' : 'gtk4-css-parser', finalStatus, finalDetail));
     }
     if (requireGtk4 && gtkEntries.length === 0) {
       cells.push(cell('all', 'linux/generated/spina-tokens.generated.css', 'gtk4-css-parser', 'FAIL', 'GTK4 required (--require-gtk4) but no CSS probes executed'));

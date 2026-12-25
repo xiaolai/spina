@@ -72,6 +72,29 @@ function summarizeErrors(errs, limit = 15) {
   return { count: sorted.length, sample: sorted.slice(0, limit) };
 }
 
+const TEST_FIXTURE_PATH_RE = /(?:^|\/)(?:Tests?|__tests__|fixtures?|mocks?)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?|Tests?\.(?:swift|kt|java|cs)|_test\.go)$/i;
+
+function classifyRawUrls(errs) {
+  let prod = 0;
+  let testFixture = 0;
+  for (const e of errs) {
+    if (!/\(raw-url=\d+\):/.test(e)) continue;
+    const m = e.match(/\(raw-url=\d+\):\s+([^\s]+)\s+hardcodes/);
+    if (m && TEST_FIXTURE_PATH_RE.test(m[1])) testFixture++;
+    else prod++;
+  }
+  return { prod, test_fixture: testFixture };
+}
+
+function breakdownSecretsByPattern(errs) {
+  const counts = {};
+  for (const e of errs) {
+    const m = e.match(/\(secret-scan\):\s+pattern\s+"([^"]+)"\s+matched/);
+    if (m) counts[m[1]] = (counts[m[1]] ?? 0) + 1;
+  }
+  return Object.fromEntries(Object.keys(counts).sort().map((k) => [k, counts[k]]));
+}
+
 export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clients'] }) {
   const t0 = performance.now();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-harness-l4-'));
@@ -172,7 +195,10 @@ export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clie
           forked_generators: forkedGens,
           one_owner_ratchet: summarizeErrors(oneOwner.errors),
           rt_and_wiring: summarizeErrors(rtWiring.errors),
+          raw_url_breakdown: classifyRawUrls(rtWiring.errors),
           platform_boundary: summarizeErrors(boundary.errors),
+          secret_scan_by_pattern: breakdownSecretsByPattern(boundary.errors),
+          advisory_identifier_patterns: ['account_id'],
           unprovisioned_checks: unprovChecks,
         },
       });

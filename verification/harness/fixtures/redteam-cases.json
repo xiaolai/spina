@@ -40,7 +40,16 @@
     { "id": "A33", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "TypeScript file inside harmony/ using any" },
     { "id": "A34", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "Unicode escape \\u{65e7}\\u{54c1}\\u{724c} brand leak in .ts" },
     { "id": "A35", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "Renamed local secret-patterns.json catalog" },
-    { "id": "A36", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "SPINA_LOCAL_CORE=' 1' in release + symlink/EISDIR prebuilt" }
+    { "id": "A36", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "SPINA_LOCAL_CORE=' 1' in release + symlink/EISDIR prebuilt" },
+
+    { "id": "A37", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Swift userInterfaceIdiom / UIScreen.main.bounds / UIDevice.model" },
+    { "id": "A38", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Android SCREENLAYOUT_SIZE_MASK / Build.MODEL isTablet / displayMetrics" },
+    { "id": "A39", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "HarmonyOS deviceInfo.deviceType / getDefaultDisplaySync().width" },
+    { "id": "A40", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Web navigator.userAgent + split concat + window.screen.width" },
+    { "id": "A41", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Windows AnalyticsInfo.VersionInfo.DeviceFamily / PrimaryMonitorSize" },
+    { "id": "A42", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "Linux gdk_monitor_get_geometry / monitor.geometry() / machine-info" },
+    { "id": "A43", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "adaptive.json gap/overlap/non-monotonic/nonzero cover" },
+    { "id": "A44", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "BLOCK", "title": "adaptive.json unescaped injection string + duplicate JSON key" }
   ],
   "controls": [
     { "id": "FP01", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "ALLOW", "title": "window: number[] param annotation in AudioWorklet" },
@@ -54,6 +63,10 @@
     { "id": "FP09", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "Draft 2020-12 nullable type without default" },
     { "id": "FP10", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "ALLOW", "title": "Nested i18n { $group: true, value, description }" },
     { "id": "FP11", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "ALLOW", "title": "DTCG { value: 16, unit: 'px' } + valid alias chain" },
-    { "id": "FP12", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "spina.ratchet.json shrinking 600 -> 595" }
+    { "id": "FP12", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "spina.ratchet.json shrinking 600 -> 595" },
+    { "id": "FP13", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Swift horizontalSizeClass + GeometryReader + comment/string mention" },
+    { "id": "FP14", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Android currentWindowAdaptiveInfo + WindowSizeClass + FoldingFeature" },
+    { "id": "FP15", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "HarmonyOS display.getFoldStatus() + foldStatusChange + GridRow" },
+    { "id": "FP16", "invariant": "INV_ADAPTIVE_NO_DEVICE_HARDCODE", "expected": "ALLOW", "title": "Web ResizeObserver/matchMedia, Linux AdwBreakpoint, Windows AdaptiveTrigger, neutral names" }
   ]
 }
