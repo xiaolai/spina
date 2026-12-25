@@ -108,7 +108,7 @@ test('Task #3095 P0 — CJK brand leak, empty_secret_patterns.json decoy, lexer 
     assert.match(out.invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors.join('\n'), /clients\/ios\/Bad\.swift/);
     assert.match(out.invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /HugeStore\.swift/);
     assert.match(out.invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /apple:SplitStore/);
-    assert.match(out.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'), /unexpected extra file in web\/generated/i);
+    assert.match(out.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'), /unexpected extra file in managed output dir: web\/generated\/stray\.ts/i);
 
     // Standalone ../ traversal + drive-relative C:../ + fixtures/secret_patterns.json decoy rejected
     const tomlPath = path.join(appDir, 'spina.toml');
@@ -207,6 +207,154 @@ test('Task #3095 P1 — Tonus genres.-1/1, nested {value,description} namespace,
     badTok.space.badAlias = { $type: 'dimension', $value: '{aliases.mid}' };
     fs.writeFileSync(tPath, JSON.stringify(badTok, null, 2) + '\n');
     assert.match(runCli(['gen', '--dir', appDir]).stderr, /Incompatible token alias \$type "color" \(expected "dimension"\)/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Tonus #3090 rulings — git-aware inventory, NUL secret-scan sniff, onboarding ratchet, unsorted i18n input', () => {
+  const root = mkTmp('spina-tonus-');
+  const appDir = path.join(root, 'tonus-r');
+  try {
+    // 1. Non-git dir skips .build and Cargo.toml-sibling target/, still catches build/HugeStore.swift & non-Cargo target/
+    assert.equal(runCli(['init', 'tonus-r', '--dir', appDir, '--platforms', 'macos,web']).status, 0);
+    fs.writeFileSync(path.join(appDir, 'core/Cargo.toml'), '[package]\nname = "core"\nversion = "0.1.0"\n');
+    fs.mkdirSync(path.join(appDir, 'core/target/debug'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'core/target/debug/GenStore.swift'), Array.from({ length: 505 }, (_, i) => `let t${i}=0`).join('\n') + '\n');
+    fs.mkdirSync(path.join(appDir, 'bindings/swift/.build/debug'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'bindings/swift/.build/debug/BuildStore.swift'), Array.from({ length: 505 }, (_, i) => `let b${i}=0`).join('\n') + '\n');
+    assert.equal(runCli(['check', '--mode', 'dev', '--dir', appDir]).status, 0);
+
+    // Non-Cargo top-level target/ is NOT ignored in non-git dir
+    fs.mkdirSync(path.join(appDir, 'target'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'target/NonCargoStore.swift'), Array.from({ length: 501 }, (_, i) => `let n${i}=0`).join('\n') + '\n');
+    const nonCargo = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir]);
+    assert.equal(nonCargo.status, 1);
+    assert.match(JSON.parse(nonCargo.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /target\/NonCargoStore\.swift/);
+    fs.rmSync(path.join(appDir, 'target'), { recursive: true, force: true });
+
+    fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'build/HugeStore.swift'), Array.from({ length: 501 }, (_, i) => `let h${i}=0`).join('\n') + '\n');
+    const nonGitBuild = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir]);
+    assert.equal(nonGitBuild.status, 1);
+    assert.match(JSON.parse(nonGitBuild.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /build\/HugeStore\.swift/);
+    fs.rmSync(path.join(appDir, 'build'), { recursive: true, force: true });
+
+    // 2. Unsorted human-authored i18n input accepted, emits canonically sorted identical outputs, dup keys rejected
+    const enSorted = path.join(appDir, 'contracts/i18n/en.json');
+    const zhSorted = path.join(appDir, 'contracts/i18n/zh-Hans.json');
+    fs.writeFileSync(enSorted, JSON.stringify({ zKey: 'Last', aKey: 'First', nav: { tuner: 'Tuner', alpha: 'Alpha' } }, null, 2) + '\n');
+    fs.writeFileSync(zhSorted, JSON.stringify({ zKey: '末', aKey: '首', nav: { tuner: '调音', alpha: '甲' } }, null, 2) + '\n');
+    assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
+    const i18nA = JSON.parse(fs.readFileSync(path.join(appDir, 'web/generated/i18n.generated.json'), 'utf8'));
+    fs.writeFileSync(enSorted, JSON.stringify({ nav: { alpha: 'Alpha', tuner: 'Tuner' }, aKey: 'First', zKey: 'Last' }, null, 2) + '\n');
+    assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
+    const i18nB = JSON.parse(fs.readFileSync(path.join(appDir, 'web/generated/i18n.generated.json'), 'utf8'));
+    delete i18nA._generated;
+    delete i18nB._generated;
+    assert.deepEqual(i18nB, i18nA);
+    assert.deepEqual(Object.keys(i18nB.messages.en), ['aKey', 'nav.alpha', 'nav.tuner', 'zKey']);
+    fs.writeFileSync(enSorted, '{"dup":"a","dup":"b"}\n');
+    assert.match(runCli(['gen', '--dir', appDir]).stderr, /duplicate JSON key/i);
+    fs.writeFileSync(enSorted, JSON.stringify({ aKey: 'First', nav: { alpha: 'Alpha', tuner: 'Tuner' }, zKey: 'Last' }, null, 2) + '\n');
+    assert.equal(runCli(['gen', '--dir', appDir]).status, 0);
+
+    // 3. Git-aware inventory excludes gitignored ordinary dir while catching force-tracked file in .build/ + secret-scan positive/negative control
+    const gitEnv = { ...process.env };
+    for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete gitEnv[k];
+    fs.writeFileSync(path.join(appDir, '.gitignore'), 'core/target/\nbindings/swift/.build/\nignored_ordinary/\n');
+    fs.mkdirSync(path.join(appDir, 'ignored_ordinary'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'ignored_ordinary/IgnoredStore.swift'), Array.from({ length: 505 }, (_, i) => `let z${i}=0`).join('\n') + '\n');
+    execFileSync('git', ['-C', appDir, 'init', '-q'], { env: gitEnv });
+    execFileSync('git', ['-C', appDir, 'config', 'user.email', 't@spina.local'], { env: gitEnv });
+    execFileSync('git', ['-C', appDir, 'config', 'user.name', 'Test'], { env: gitEnv });
+    const secCatDir = path.join(root, 'legion-sec', 'scripts');
+    fs.mkdirSync(secCatDir, { recursive: true });
+    fs.writeFileSync(path.join(secCatDir, 'secret_patterns.json'), JSON.stringify([{ name: 'tok', pattern: 'SECRET_TOKEN_XYZ' }]));
+    // Positive control: plaintext + single planted NUL must STILL trigger secret scan
+    fs.writeFileSync(path.join(appDir, 'blob.dat'), Buffer.concat([Buffer.from([0x00]), Buffer.from('SECRET_TOKEN_XYZ')]));
+    execFileSync('git', ['-C', appDir, 'add', '-A'], { env: gitEnv });
+    execFileSync('git', ['-C', appDir, 'commit', '--no-verify', '-q', '-m', 'base'], { env: gitEnv });
+    const secPos = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(secPos.status, 1);
+    assert.match(JSON.parse(secPos.stdout).invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors.join('\n'), /pattern "tok" matched in blob\.dat/);
+    // Negative control: real ELF binary magic is skipped cleanly
+    fs.writeFileSync(path.join(appDir, 'blob.dat'), Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x00, 0x00, 0x00]), Buffer.from('SECRET_TOKEN_XYZ')]));
+    assert.equal(runCli(['check', '--mode', 'dev', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') }).status, 0);
+    // Plaintext GIF89a=example (no NULs) must STILL trigger secret scan
+    fs.writeFileSync(path.join(appDir, 'gif_note.txt'), 'GIF89a=example SECRET_TOKEN_XYZ\n');
+    const gifPos = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(gifPos.status, 1);
+    assert.match(JSON.parse(gifPos.stdout).invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors.join('\n'), /gif_note\.txt/);
+    fs.rmSync(path.join(appDir, 'gif_note.txt'));
+    // Swift/Kotlin interpolated loopback URLs caught
+    const dmUrl = path.join(root, 'dm-url');
+    assert.equal(runCli(['init', 'dm-url', '--dir', dmUrl, '--archetype', 'daemon']).status, 0);
+    fs.mkdirSync(path.join(dmUrl, 'apple/Sources'), { recursive: true });
+    fs.writeFileSync(path.join(dmUrl, 'apple/Sources/Net.swift'), 'let u = "http://127.0.0.1:\\(port)/ping"\n');
+    fs.writeFileSync(path.join(dmUrl, 'android/Net.kt'), 'val u = "http://localhost:$port/"\n');
+    fs.writeFileSync(path.join(dmUrl, 'web/src/net.ts'), 'export const u = "http://localhost:" + port;\n');
+    const dmChk = runCli(['check', '--mode', 'dev', '--json', '--dir', dmUrl], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(dmChk.status, 1);
+    const rtErrs = JSON.parse(dmChk.stdout).invariants.INV_RT_AND_WIRING_ISOLATION.errors.join('\n');
+    assert.match(rtErrs, /Net\.swift/);
+    assert.match(rtErrs, /Net\.kt/);
+    assert.match(rtErrs, /net\.ts/);
+    // Force-tracked file inside .build/ IS caught inside git repo
+    fs.writeFileSync(path.join(appDir, 'bindings/swift/.build/debug/TrackedBuildStore.swift'), Array.from({ length: 501 }, (_, i) => `let k${i}=0`).join('\n') + '\n');
+    execFileSync('git', ['-C', appDir, 'add', '-f', 'bindings/swift/.build/debug/TrackedBuildStore.swift'], { env: gitEnv });
+    const trackedDotBuild = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(trackedDotBuild.status, 1);
+    assert.match(JSON.parse(trackedDotBuild.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /TrackedBuildStore\.swift/);
+    execFileSync('git', ['-C', appDir, 'rm', '-f', '--quiet', 'bindings/swift/.build/debug/TrackedBuildStore.swift'], { env: gitEnv });
+
+    // 4. First-time onboarding ratchet (4-part rule): dev WARN ok when <= measured LOC, release fails, inflated fails, renamed fails
+    fs.mkdirSync(path.join(appDir, 'apple/Sources'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'apple/Sources/LegacyStore.swift'), Array.from({ length: 520 }, (_, i) => `let l${i}=0`).join('\n') + '\n');
+    const tomlPath = path.join(appDir, 'spina.toml');
+    const origToml = fs.readFileSync(tomlPath, 'utf8');
+    fs.writeFileSync(tomlPath, origToml.replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { './apple/Sources/LegacyStore.swift': 520 }, store_aggregates: {}, go_files: {} }));
+    const onbDev = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(onbDev.status, 0, onbDev.stdout + onbDev.stderr);
+    assert.match(JSON.parse(onbDev.stdout).invariants.INV_ONE_OWNER_RATCHET.warnings.join('\n'), /first-time onboarding ratchet accepted/i);
+    const onbRel = runCli(['check', '--mode', 'release', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(onbRel.status, 1);
+    assert.match(JSON.parse(onbRel.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /no git baseline found/i);
+
+    // Pre-inflated cap rejected on day 1
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'apple/Sources/LegacyStore.swift': 550 }, store_aggregates: {}, go_files: {} }));
+    const onbInfl = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(onbInfl.status, 1);
+    assert.match(JSON.parse(onbInfl.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /exceeds current measured LOC/i);
+
+    // Missing file cap rejected on day 1
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'apple/Sources/GhostStore.swift': 10 }, store_aggregates: {}, go_files: {} }));
+    const onbGhost = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(onbGhost.status, 1);
+    assert.match(JSON.parse(onbGhost.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /does not match an existing store file/i);
+
+    // Renaming ratchet_file blocked when base commit's spina.toml already declared guards.ratchet_file
+    fs.writeFileSync(tomlPath, origToml.replace('[guards]\n', '[guards]\nratchet_file = "old.ratchet.json"\n'));
+    fs.writeFileSync(path.join(appDir, 'old.ratchet.json'), JSON.stringify({ store_files: { 'apple/Sources/LegacyStore.swift': 520 }, store_aggregates: {}, go_files: {} }));
+    fs.rmSync(path.join(appDir, 'spina.ratchet.json'));
+    execFileSync('git', ['-C', appDir, 'add', '-A'], { env: gitEnv });
+    execFileSync('git', ['-C', appDir, 'commit', '--no-verify', '-q', '-m', 'with old ratchet'], { env: gitEnv });
+    fs.writeFileSync(tomlPath, origToml.replace('[guards]\n', '[guards]\nratchet_file = "spina.ratchet.json"\n'));
+    fs.writeFileSync(path.join(appDir, 'spina.ratchet.json'), JSON.stringify({ store_files: { 'apple/Sources/LegacyStore.swift': 520 }, store_aggregates: {}, go_files: {} }));
+    const onbRen = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(onbRen.status, 1);
+    assert.match(JSON.parse(onbRen.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /renaming ratchet file is forbidden/i);
+
+    // Tracked build/HugeStore.swift caught even inside git repo when .gitignore ignores build/
+    fs.writeFileSync(tomlPath, origToml);
+    fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });
+    fs.appendFileSync(path.join(appDir, '.gitignore'), 'build/\n');
+    fs.writeFileSync(path.join(appDir, 'build/HugeStore.swift'), Array.from({ length: 501 }, (_, i) => `let g${i}=0`).join('\n') + '\n');
+    execFileSync('git', ['-C', appDir, 'add', '-f', 'build/HugeStore.swift'], { env: gitEnv });
+    const trackedBuild = runCli(['check', '--mode', 'dev', '--json', '--dir', appDir], { LEGION13_ROOT: path.join(root, 'legion-sec') });
+    assert.equal(trackedBuild.status, 1);
+    assert.match(JSON.parse(trackedBuild.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /build\/HugeStore\.swift/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

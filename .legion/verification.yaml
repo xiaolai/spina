@@ -9,8 +9,34 @@ verifiers:
     repo: "."
     runner: "local"
     replay_target: "REAL_IMPL"
-    command: "node --test test/*.test.mjs"
+    command: "node --test test/*.test.mjs verification/harness/test/*.mjs"
     timeout_sec: 120
+    nightly: true
+    spec_version: "1"
+  spina_harness_pr_fast:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "node verification/harness/run.mjs --layers 1,3"
+    timeout_sec: 180
+    nightly: false
+    spec_version: "1"
+  spina_harness_full:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "node verification/harness/run.mjs --layers 1,2,3,4 --seed 0x5F3759DF --fuzz-cases 1000"
+    timeout_sec: 420
+    nightly: true
+    spec_version: "1"
+  # spina is local-only (not cloned on remote hosts); invoke locally with --remote-linux
+  # --require-gtk4 so l1-compilers fails closed unless ssh:linux_avx2 GTK4 parses & passes.
+  spina_harness_linux_gtk4:
+    repo: "."
+    runner: "local"
+    replay_target: "REAL_IMPL"
+    command: "node verification/harness/run.mjs --layers 1 --remote-linux --require-gtk4"
+    timeout_sec: 180
     nightly: true
     spec_version: "1"
   spina_rattle_differential:
@@ -57,3 +83,13 @@ rules:
       - "package.json"
     verifiers:
       - spina_unit_and_negative_controls
+      - spina_harness_pr_fast
+      - spina_harness_full
+      - spina_harness_linux_gtk4
+  - name: spina-verification-harness
+    match:
+      - "verification/**"
+    verifiers:
+      - spina_harness_pr_fast
+      - spina_harness_full
+      - spina_harness_linux_gtk4

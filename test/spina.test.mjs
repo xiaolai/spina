@@ -9,14 +9,53 @@ import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs
 import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 
+function buildValidWasmStub(tagByte, symbols) {
+  const uleb = (n) => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
+  const sec = (id, payload) => [id, ...uleb(payload.length), ...payload];
+  const typeSec = sec(1, [1, 0x60, 0, 0]);
+  const funcSec = sec(3, [...uleb(symbols.length), ...symbols.map(() => 0)]);
+  const expBytes = symbols.flatMap((s, i) => { const b = Buffer.from(s, 'utf8'); return [...uleb(b.length), ...b, 0, ...uleb(i)]; });
+  const expSec = sec(7, [...uleb(symbols.length), ...expBytes]);
+  const body = [0, 0x0b];
+  const codeSec = sec(10, [...uleb(symbols.length), ...symbols.flatMap(() => [...uleb(body.length), ...body])]);
+  const cust = Buffer.from(`tag_${tagByte}`, 'utf8');
+  const custSec = sec(0, [...uleb(cust.length), ...cust]);
+  return Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...typeSec, ...funcSec, ...expSec, ...codeSec, ...custSec]);
+}
+
 function writeAbiManifest(appDir, platforms) {
   const artDir = path.join(appDir, 'generated', 'artifacts');
   fs.mkdirSync(artDir, { recursive: true });
   const platMap = {};
+  const macSdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim();
+  const iosSdk = execFileSync('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path'], { encoding: 'utf8' }).trim();
   for (const p of platforms) {
-    const rel = `generated/artifacts/${p}.bin`;
+    const ext = p === 'web' ? 'wasm' : 'dylib';
+    const rel = `generated/artifacts/${p}.${ext}`;
     const abs = path.join(appDir, rel);
-    fs.writeFileSync(abs, `abi-bin-${p}\n`);
+    if (p === 'web') {
+      fs.writeFileSync(abs, buildValidWasmStub(p, [...CABI_BYTES_SYMBOLS]));
+    } else if (p === 'macos' || p === 'ios') {
+      const src = [
+        '#include <stdint.h>',
+        '#include <stddef.h>',
+        'typedef struct SpinaKernelHandle SpinaKernelHandle;',
+        'typedef struct { uint8_t *ptr; size_t len; size_t cap; } SpinaBuf;',
+        `const char *spina_test_platform(void) { return ${JSON.stringify(p)}; }`,
+        'uint32_t spina_kernel_abi_version(void) { return 1; }',
+        'int32_t spina_kernel_open(const uint8_t *a, size_t b, SpinaKernelHandle **c, SpinaBuf *d) { (void)a;(void)b;(void)c;(void)d; return 0; }',
+        'int32_t spina_kernel_dispatch(SpinaKernelHandle *a, const uint8_t *b, size_t c, SpinaBuf *d) { (void)a;(void)b;(void)c;(void)d; return 0; }',
+        'int32_t spina_kernel_snapshot(SpinaKernelHandle *a, SpinaBuf *b) { (void)a;(void)b; return 0; }',
+        'int32_t spina_kernel_poll_effects(SpinaKernelHandle *a, uint32_t b, SpinaBuf *c) { (void)a;(void)b;(void)c; return 0; }',
+        'void spina_kernel_close(SpinaKernelHandle *a) { (void)a; }',
+        'void spina_buf_free(SpinaBuf a) { (void)a; }',
+      ].join('\n');
+      const target = p === 'ios' ? 'arm64-apple-ios18.0' : 'arm64-apple-macos14.0';
+      const sdk = p === 'ios' ? iosSdk : macSdk;
+      execFileSync('clang', ['-shared', '-target', target, '-isysroot', sdk, '-x', 'c', '-', '-o', abs], { input: src, stdio: ['pipe', 'ignore', 'pipe'] });
+    } else {
+      throw new Error(`No native shared-library cross-linker provisioned on macOS for ${p}`);
+    }
     platMap[p] = { artifact_path: rel, artifact_sha256: sha256File(abs), symbols: [...CABI_BYTES_SYMBOLS] };
   }
   const manifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: hashContractsDir(appDir).contractSha256, core_sha256: hashCoreSources(appDir), platforms: platMap };
@@ -91,12 +130,11 @@ test('spina init default (inproc, 4 platforms, cabi-bytes 7 symbols) passes chec
     // Once compiled ABI manifest matches current contract_sha256, dev check with explicit toolchains passes cleanly
     // while release mode strictly rejects injected toolchains and stale manifests.
     fs.mkdirSync(path.join(appDir, 'generated'), { recursive: true });
-    const abiManifest = writeAbiManifest(appDir, ['macos', 'ios', 'android', 'web']);
+    const abiManifest = writeAbiManifest(appDir, ['macos', 'ios', 'web']);
     const tcAll = { macos: true, ios: true, android: true, web: true };
     const fullDev = runCheck(appDir, { mode: 'dev', toolchains: tcAll });
-    assert.equal(fullDev.ok, true, JSON.stringify(fullDev.errors));
-    assert.equal(fullDev.cell_matrix.counts.fail, 0);
-    assert.equal(fullDev.cell_matrix.counts.unprovisioned, 0);
+    assert.equal(fullDev.cell_matrix.counts.fail, 0, JSON.stringify(fullDev.errors));
+    assert.equal(fullDev.cell_matrix.counts.unprovisioned, 7);
     const relInj = runCheck(appDir, { mode: 'release', toolchains: tcAll });
     assert.equal(relInj.ok, false);
     assert.match(relInj.errors.join('\n'), /injected toolchains are forbidden in release/i);
@@ -145,10 +183,11 @@ test('spina init --archetype inproc --audio-rt --all + add-platform generate Har
     assert.ok(fs.existsSync(path.join(appDir, 'apple/Generated/Localizable.xcstrings')));
     assert.ok(fs.existsSync(path.join(appDir, 'web/generated/i18n.generated.json')));
 
-    writeAbiManifest(appDir, ['macos', 'ios', 'android', 'harmony', 'windows', 'web']);
+    // macOS/iOS (distinct LC_BUILD_VERSION Mach-O MH_DYLIB) & Web (valid WASM) verified; android/harmony/windows stay honestly UNPROVISIONED (21 cells).
+    writeAbiManifest(appDir, ['macos', 'ios', 'web']);
     const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
-    assert.equal(chk.ok, true, JSON.stringify(chk.errors));
-    assert.equal(chk.cell_matrix.counts.unprovisioned, 0);
+    assert.equal(chk.cell_matrix.counts.fail, 0, JSON.stringify(chk.errors));
+    assert.equal(chk.cell_matrix.counts.unprovisioned, 21);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -423,7 +462,7 @@ test('NEGATIVE CONTROL 5 — INV_PLATFORM_BOUNDARY_AND_FAST_LOOP catches TCC lea
     assert.match(errs, /any\/unknown/i);
     assert.match(errs, /@Sendable/i);
     assert.match(errs, /OldBrand/);
-    assert.match(errs, /forked local secret_patterns\.json/i);
+    assert.match(errs, /forked local secret catalog.*secret_patterns\.json/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

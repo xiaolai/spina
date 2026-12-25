@@ -22,6 +22,10 @@ export const IDENT_KEYWORDS = new Set([
   'chan', 'defer', 'select', 'range', 'public', 'private', 'internal', 'namespace',
   'export', 'import', 'extends', 'implements', 'void', 'new', 'readonly', 'self',
   'match', 'crate', 'unsafe', 'fallthrough', 'goto',
+  'init', 'guard', 'protocol', 'repeat', 'extension', 'catch', 'operator', 'where',
+  'deinit', 'fileprivate', 'inout', 'subscript', 'associatedtype', 'rethrows', 'Self', 'nil',
+  'event', 'object', 'string', 'int', 'out', 'ref', 'params', 'lock', 'checked',
+  'override', 'virtual', 'sealed', 'async', 'await', 'box', 'dyn', 'extern', 'loop', 'move', 'union', 'yield',
 ]);
 
 export const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -55,7 +59,7 @@ export function toSnakeUpper(key) {
 
 export function safeIdent(raw, fallback = 'value') {
   const s = raw || fallback;
-  return IDENT_KEYWORDS.has(s) || /^\d/.test(s) ? `k_${s}` : s;
+  return IDENT_KEYWORDS.has(s) || IDENT_KEYWORDS.has(s.toLowerCase()) || /^\d/.test(s) ? `k_${s}` : s;
 }
 
 export function safeKotlinPkg(appName) {
@@ -105,7 +109,7 @@ export function escapeTargetString(s, target) {
     else if (ch === '\r') out += '\\r';
     else if (ch === '\t') out += '\\t';
     else if (target === 'kotlin' && ch === '$') out += '\\$';
-    else if (cu < 0x20 || cu === 0x7f || cu === 0x0085 || cu === 0x2028 || cu === 0x2029 || cu === 0xfeff) {
+    else if (cu < 0x20 || cu === 0x7f || cu === 0x0085 || cu === 0x061c || cu === 0x200e || cu === 0x200f || (cu >= 0x2028 && cu <= 0x202e) || (cu >= 0x2066 && cu <= 0x2069) || cu === 0xfeff) {
       out += target === 'rust' || target === 'swift'
         ? `\\u{${cu.toString(16)}}`
         : `\\u${cu.toString(16).padStart(4, '0')}`;

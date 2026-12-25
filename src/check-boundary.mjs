@@ -14,8 +14,8 @@ import { assertNoSymlinkEscape, inventoryRepo, sha256File } from './hash.mjs';
 import { langForPath, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 
-const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//;
-const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown)\b)|\bas\s+(?:any|unknown)\b|<\s*(?:[^>\n]*\b(?:any|unknown)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown)\b))/s;
+const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//i;
+const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown|ESObject)\b)|\bas\s+(?:any|unknown|ESObject)\b|<\s*(?:[^>\n]*\b(?:any|unknown|ESObject)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown|ESObject)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
 function maskStrings(s) {
@@ -58,6 +58,26 @@ function collectJsonStrings(val, out = []) {
   return out;
 }
 
+function isBinaryContent(buf) {
+  const sample = buf.subarray(0, 8192);
+  let nulCount = 0;
+  for (let i = 0; i < sample.length; i++) if (sample[i] === 0) nulCount++;
+  if (buf.length >= 4 && nulCount >= 2) {
+    const m = buf.readUInt32BE(0);
+    const isPe = buf.length >= 64 && buf[0] === 0x4d && buf[1] === 0x5a
+      && (() => { const off = buf.readUInt32LE(60); return off + 4 <= buf.length && buf.readUInt32BE(off) === 0x50450000; })();
+    const isRiff = buf.length >= 12 && m === 0x52494646 && /^(?:WAVE|WEBP|AVI )$/.test(buf.subarray(8, 12).toString('ascii'));
+    const isPdf = buf.length >= 5 && m === 0x25504446 && buf[4] === 0x2d;
+    if (isPe || isRiff || isPdf || m === 0x7f454c46 || m === 0x0061736d || m === 0xfeedface || m === 0xfeedfacf
+      || m === 0xcefaedfe || m === 0xcffaedfe || m === 0xcafebabe || m === 0x89504e47
+      || m === 0x504b0304 || m === 0x47494638
+      || (buf[0] === 0x1f && buf[1] === 0x8b)
+      || (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) return true;
+  }
+  if (sample.length === 0) return false;
+  return nulCount >= 2 && (nulCount / sample.length) >= 0.02;
+}
+
 function safeReadText(abs, errors, label) {
   try {
     return fs.readFileSync(abs, 'utf8');
@@ -88,14 +108,15 @@ function checkMacosTccBoundary(repoRoot, config, allFiles, errors) {
     if (dylibRe.test(text)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: non-macOS target "${rel}" references macOS-only packaging/macos-tcc / lib${config.app_name}d.dylib`);
     }
-    if (/(?:^|\/)ios\//.test(rel) && /\bdlopen\s*\(/.test(stripComments(text, { lang: langForPath(rel) })) && /daemon|tcc|d\.dylib/i.test(text)) {
+    if (/(?:^|\/)ios\//i.test(rel) && /\bdlopen\s*\(/.test(stripComments(text, { lang: langForPath(rel) })) && /daemon|tcc|d\.dylib/i.test(text)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: iOS target "${rel}" must not dlopen daemon dylib`);
     }
   }
 }
 
 function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
-  if (mode === 'release' && process.env.SPINA_LOCAL_CORE === '1') {
+  const localCore = String(process.env.SPINA_LOCAL_CORE ?? '').trim().toLowerCase();
+  if (mode === 'release' && (localCore === '1' || localCore === 'true' || localCore === 'yes')) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: SPINA_LOCAL_CORE=1 is strictly forbidden in --mode release');
   }
   const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
@@ -137,13 +158,13 @@ function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
 function checkHarmonyDtos(repoRoot, allFiles, errors) {
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (!rel.startsWith('harmony/') || !rel.endsWith('.ets')) continue;
+    if (!rel.startsWith('harmony/') || !/\.(?:ets|ts)$/.test(rel)) continue;
     const raw = safeReadText(abs, errors, rel);
     if (raw === null) continue;
     const stripped = stripComments(raw, { lang: langForPath(rel) });
     const typeNorm = maskStrings(stripped).replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
     if (HARMONY_ANY_RE.test(typeNorm)) {
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown type`);
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown/ESObject type`);
     }
     if (HARMONY_HEX_RE.test(stripped)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" contains forbidden raw hex literal`);
@@ -151,7 +172,7 @@ function checkHarmonyDtos(repoRoot, allFiles, errors) {
     if (HARMONY_OHOS_RE.test(stripped)) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" contains legacy ohos_id_* reference`);
     }
-    if (rel.includes('/dto/') || /DTO\.ets$/.test(rel)) {
+    if (rel.includes('/dto/') || rel.includes('/models/') || /DTO\.(?:ets|ts)$/.test(rel)) {
       const declRe = /((?:@[A-Za-z0-9_]+(?:\([^)]*\))?\s+)*)(?:export\s+)?(?:class|interface)\s+([A-Za-z0-9_]+)/g;
       let dm;
       while ((dm = declRe.exec(stripped)) !== null) {
@@ -189,6 +210,12 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
     let extraTexts = [];
     if (rel.endsWith('.json')) {
       try { extraTexts = collectJsonStrings(JSON.parse(masked)); } catch {}
+    } else if (/\.(?:ts|tsx|js|mjs|ets|swift|rs)$/.test(rel)) {
+      const dec = masked.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g, (_, brace, four) => {
+        const cp = Number.parseInt(brace ?? four, 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      });
+      if (dec !== masked) extraTexts.push(dec);
     }
     const candidates = [masked, ...extraTexts].map((txt) => {
       let m = txt;
@@ -214,9 +241,9 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     return;
   }
   for (const abs of allFiles) {
-    if (path.basename(abs) === 'secret_patterns.json') {
+    if (/secret[-_]patterns\.json$/i.test(path.basename(abs))) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: forked local secret_patterns.json forbidden (${rel}); reference external $LEGION13_ROOT/scripts/secret_patterns.json`);
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: forked local secret catalog forbidden (${rel}); reference external $LEGION13_ROOT/scripts/secret_patterns.json`);
     }
   }
   const legionRoot = path.resolve(process.env.LEGION13_ROOT || path.join(process.env.HOME || '', 'Legion-13'));
@@ -294,12 +321,10 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   }
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (/\.(?:png|jpg|zip|aar|wasm)$/.test(rel)) continue;
-    if (rel.endsWith('.har')) {
-      try { if (fs.readFileSync(abs).includes(0)) continue; } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
-    }
-    const text = safeReadText(abs, errors, rel);
-    if (text === null) continue;
+    let buf;
+    try { buf = fs.readFileSync(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+    if (isBinaryContent(buf)) continue;
+    const text = buf.toString('utf8');
     for (const entry of compiled) {
       if (entry.rx.test(text)) {
         errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "${entry.name}" matched in ${rel}`);

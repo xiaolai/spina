@@ -42,6 +42,18 @@ function isExecFile(p) {
   try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; }
 }
 
+function hasPkgConfig(pkg) {
+  try { execFileSync('pkg-config', ['--exists', pkg], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+function hasAndroidBuildTool(androidHome) {
+  if (!androidHome) return false;
+  const bt = path.join(androidHome, 'build-tools');
+  try {
+    return fs.readdirSync(bt).some((v) => isExecFile(path.join(bt, v, 'aapt2')));
+  } catch { return false; }
+}
+
 export function detectToolchains() {
   if (process.env.SPINA_TOOLCHAINS_OVERRIDE) {
     const allowed = new Set(process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean));
@@ -51,16 +63,17 @@ export function detectToolchains() {
     };
   }
   const isMac = process.platform === 'darwin';
+  const isWin = process.platform === 'win32';
   const androidHome = process.env.ANDROID_HOME;
   const devecoHome = process.env.DEVECO_SDK_HOME;
   return {
     map: {
       macos: isMac && hasBinary('swiftc'),
       ios: isMac && hasBinary('xcrun'),
-      android: hasBinary('gradle') || Boolean(androidHome && (isExecFile(path.join(androidHome, 'platform-tools', 'adb')) || isExecFile(path.join(androidHome, 'cmdline-tools', 'latest', 'bin', 'sdkmanager')))),
+      android: (hasBinary('kotlinc') && hasBinary('aapt2')) || (hasBinary('kotlinc') && hasAndroidBuildTool(androidHome)),
       harmony: hasBinary('hvigorw') || hasBinary('ohpm') || Boolean(devecoHome && (isExecFile(path.join(devecoHome, 'default', 'openharmony', 'toolchains', 'hdc')) || isExecFile(path.join(devecoHome, 'hmscore', 'default', 'toolchains', 'hdc')))),
-      windows: hasBinary('dotnet'),
-      linux: hasBinary('cargo'),
+      windows: isWin && (hasBinary('msbuild') || hasBinary('cl')),
+      linux: hasBinary('cargo') && hasPkgConfig('gtk4'),
       web: hasBinary('node'),
     },
     overrideActive: false,
@@ -78,7 +91,165 @@ function makeCell(axis, row, col, applicable, reason, toolchainAvailable, passed
   return cell;
 }
 
-function verifyPlatformAbiRecord(repoRoot, rec, seenDigests) {
+const CABI_PROTO_RES = Object.freeze({
+  spina_kernel_abi_version: /\buint32_t\s+spina_kernel_abi_version\s*\(\s*void\s*\)\s*;/,
+  spina_kernel_open: /\bint32_t\s+spina_kernel_open\s*\(\s*const\s+uint8_t\s*\*\s*\w*\s*,\s*size_t(?:\s+\w*)?\s*,\s*SpinaKernelHandle\s*\*\s*\*\s*\w*\s*,\s*SpinaBuf\s*\*\s*\w*\s*\)\s*;/,
+  spina_kernel_dispatch: /\bint32_t\s+spina_kernel_dispatch\s*\(\s*SpinaKernelHandle\s*\*\s*\w*\s*,\s*const\s+uint8_t\s*\*\s*\w*\s*,\s*size_t(?:\s+\w*)?\s*,\s*SpinaBuf\s*\*\s*\w*\s*\)\s*;/,
+  spina_kernel_snapshot: /\bint32_t\s+spina_kernel_snapshot\s*\(\s*SpinaKernelHandle\s*\*\s*\w*\s*,\s*SpinaBuf\s*\*\s*\w*\s*\)\s*;/,
+  spina_kernel_poll_effects: /\bint32_t\s+spina_kernel_poll_effects\s*\(\s*SpinaKernelHandle\s*\*\s*\w*\s*,\s*uint32_t(?:\s+\w*)?\s*,\s*SpinaBuf\s*\*\s*\w*\s*\)\s*;/,
+  spina_kernel_close: /\bvoid\s+spina_kernel_close\s*\(\s*SpinaKernelHandle\s*\*\s*\w*\s*\)\s*;/,
+  spina_buf_free: /\bvoid\s+spina_buf_free\s*\(\s*SpinaBuf(?:\s+\w*)?\s*\)\s*;/,
+});
+
+function parseMachOPlatform(buf) {
+  if (buf.length < 32) return null;
+  const magic = buf.readUInt32LE(0);
+  const le = magic === 0xfeedfacf || magic === 0xfeedface;
+  const be = magic === 0xcffaedfe || magic === 0xcefaedfe;
+  if (!le && !be) return null;
+  const rd = (off) => (le ? buf.readUInt32LE(off) : buf.readUInt32BE(off));
+  const is64 = magic === 0xfeedfacf || magic === 0xcffaedfe;
+  const fileType = rd(12);
+  // Require MH_DYLIB (6) or MH_BUNDLE (8); reject MH_OBJECT (1) and executables.
+  if (fileType !== 6 && fileType !== 8) return null;
+  const ncmds = rd(16);
+  let off = is64 ? 32 : 28;
+  for (let i = 0; i < ncmds && off + 8 <= buf.length; i++) {
+    const cmd = rd(off);
+    const cmdSize = rd(off + 4);
+    if (cmdSize < 8 || off + cmdSize > buf.length) return null;
+    if (cmd === 0x32 && cmdSize >= 12) return rd(off + 8); // LC_BUILD_VERSION: 1=macOS, 2=iOS, 7=iOSSim
+    if (cmd === 0x24) return 1; // LC_VERSION_MIN_MACOSX
+    if (cmd === 0x25) return 2; // LC_VERSION_MIN_IPHONEOS
+    off += cmdSize;
+  }
+  return null;
+}
+
+function isElfSharedObject(buf) {
+  if (buf.length < 20 || buf.readUInt32BE(0) !== 0x7f454c46) return false;
+  const le = buf[5] === 1;
+  const eType = le ? buf.readUInt16LE(16) : buf.readUInt16BE(16);
+  return eType === 3; // ET_DYN (reject ET_REL=1 relocatable object)
+}
+
+function isPeBinary(buf) {
+  if (buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
+  const off = buf.readUInt32LE(60);
+  if (off + 24 > buf.length || buf.readUInt32BE(off) !== 0x50450000) return false;
+  const chars = buf.readUInt16LE(off + 22);
+  return (chars & 0x2000) !== 0 || (chars & 0x0002) !== 0; // IMAGE_FILE_DLL or IMAGE_FILE_EXECUTABLE_IMAGE
+}
+
+function matchesPlatformFormat(platform, buf) {
+  if (buf.length < 4) return false;
+  if (platform === 'macos') return parseMachOPlatform(buf) === 1;
+  if (platform === 'ios') { const p = parseMachOPlatform(buf); return p === 2 || p === 7; }
+  if (platform === 'linux' || platform === 'android' || platform === 'harmony') return isElfSharedObject(buf);
+  if (platform === 'windows') return isPeBinary(buf);
+  if (platform === 'web') return buf.readUInt32BE(0) === 0x0061736d;
+  return false;
+}
+
+function readUleb128(buf, pos, end) {
+  let result = 0;
+  let shift = 0;
+  while (pos < end) {
+    const byte = buf[pos++];
+    result |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return { val: result >>> 0, pos };
+    shift += 7;
+    if (shift > 35) return null;
+  }
+  return null;
+}
+
+function wasmExportsMatch(buf, expectedSyms) {
+  if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.validate === 'function' && !WebAssembly.validate(buf)) {
+    return false;
+  }
+  if (buf.length < 8 || buf.readUInt32LE(4) !== 1) return false;
+  let importedFuncs = 0;
+  let definedFuncs = 0;
+  let codeBodies = 0;
+  const exported = new Map();
+  let pos = 8;
+  while (pos < buf.length) {
+    const secId = buf[pos++];
+    const secLenR = readUleb128(buf, pos, buf.length);
+    if (!secLenR) return false;
+    pos = secLenR.pos;
+    const secEnd = pos + secLenR.val;
+    if (secEnd > buf.length) return false;
+    if (secId === 2) {
+      const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
+      let p = cntR.pos;
+      for (let i = 0; i < cntR.val; i++) {
+        const mLen = readUleb128(buf, p, secEnd); if (!mLen || mLen.pos + mLen.val > secEnd) return false;
+        p = mLen.pos + mLen.val;
+        const nLen = readUleb128(buf, p, secEnd); if (!nLen || nLen.pos + nLen.val + 1 > secEnd) return false;
+        p = nLen.pos + nLen.val;
+        const kind = buf[p++];
+        if (kind === 0) { importedFuncs++; const idx = readUleb128(buf, p, secEnd); if (!idx) return false; p = idx.pos; }
+        else if (kind === 1) { if (p + 1 > secEnd) return false; p += 1; const lim = readUleb128(buf, p, secEnd); if (!lim) return false; p = lim.pos; const a = readUleb128(buf, p, secEnd); if (!a) return false; p = a.pos; if (buf[lim.pos - 1] & 1) { const b = readUleb128(buf, p, secEnd); if (!b) return false; p = b.pos; } }
+        else if (kind === 2) { const lim = readUleb128(buf, p, secEnd); if (!lim) return false; p = lim.pos; const a = readUleb128(buf, p, secEnd); if (!a) return false; p = a.pos; if (lim.val & 1) { const b = readUleb128(buf, p, secEnd); if (!b) return false; p = b.pos; } }
+        else if (kind === 3) { if (p + 2 > secEnd) return false; p += 2; }
+        else return false;
+      }
+    } else if (secId === 3) {
+      const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
+      definedFuncs = cntR.val;
+    } else if (secId === 7) {
+      const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
+      let p = cntR.pos;
+      for (let i = 0; i < cntR.val; i++) {
+        const nameLenR = readUleb128(buf, p, secEnd); if (!nameLenR || nameLenR.pos + nameLenR.val + 1 > secEnd) return false;
+        const name = buf.subarray(nameLenR.pos, nameLenR.pos + nameLenR.val).toString('utf8');
+        p = nameLenR.pos + nameLenR.val;
+        const kind = buf[p++];
+        const idxR = readUleb128(buf, p, secEnd); if (!idxR) return false;
+        p = idxR.pos;
+        if (kind === 0) exported.set(name, idxR.val);
+      }
+    } else if (secId === 10) {
+      const cntR = readUleb128(buf, pos, secEnd); if (!cntR) return false;
+      codeBodies = cntR.val;
+    }
+    pos = secEnd;
+  }
+  const totalFuncs = importedFuncs + definedFuncs;
+  if (definedFuncs === 0 || definedFuncs !== codeBodies) return false;
+  return expectedSyms.every((sym) => {
+    const idx = exported.get(sym);
+    return idx !== undefined && idx >= importedFuncs && idx < totalFuncs;
+  });
+}
+
+function parseDefinedNmSymbols(out) {
+  const syms = new Set();
+  for (const line of out.split(/\r?\n/)) {
+    const m = line.match(/^\s*[0-9a-fA-F]+\s+([Tt])\s+([^\s]+)/);
+    if (!m) continue;
+    const name = m[2].replace(/^_/, '').split('@')[0];
+    syms.add(name);
+  }
+  return syms;
+}
+
+function exportedSymbolsMatch(binPath, expectedSyms) {
+  if (!hasBinary('nm')) return false;
+  let out = '';
+  try { out = execFileSync('nm', ['-gU', binPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch {}
+  let defined = parseDefinedNmSymbols(out);
+  if (expectedSyms.every((sym) => defined.has(sym))) return true;
+  try {
+    const dynOut = execFileSync('nm', ['-D', '--defined-only', binPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    defined = parseDefinedNmSymbols(dynOut);
+    return expectedSyms.every((sym) => defined.has(sym));
+  } catch { return false; }
+}
+
+function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests) {
   if (!isPlainObject(rec) || typeof rec.artifact_path !== 'string' || typeof rec.artifact_sha256 !== 'string' || !Array.isArray(rec.symbols)) return null;
   if (!/^[0-9a-f]{64}$/.test(rec.artifact_sha256) || seenDigests.has(rec.artifact_sha256)) return null;
   let safe;
@@ -86,6 +257,13 @@ function verifyPlatformAbiRecord(repoRoot, rec, seenDigests) {
   let st;
   try { st = fs.lstatSync(safe); } catch { return null; }
   if (!st.isFile() || sha256File(safe) !== rec.artifact_sha256) return null;
+  const buf = fs.readFileSync(safe);
+  if (!matchesPlatformFormat(platform, buf)) return null;
+  if (rec.symbols.length > 0) {
+    const isWasm = platform === 'web';
+    const okSyms = isWasm ? wasmExportsMatch(buf, rec.symbols) : exportedSymbolsMatch(safe, rec.symbols);
+    if (!okSyms) return null;
+  }
   seenDigests.add(rec.artifact_sha256);
   return rec.symbols;
 }
@@ -97,7 +275,7 @@ function loadCompiledAbiManifest(repoRoot, contractSha256, coreSha256) {
   const verified = Object.create(null);
   const seenDigests = new Set();
   for (const [p, rec] of Object.entries(res.value.platforms)) {
-    const syms = verifyPlatformAbiRecord(repoRoot, rec, seenDigests);
+    const syms = verifyPlatformAbiRecord(repoRoot, p, rec, seenDigests);
     if (syms) verified[p] = syms;
   }
   return verified;
@@ -164,7 +342,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       web: 'web/generated/spina-kernel-bridge.generated.ts',
     };
     for (const sym of CABI_BYTES_SYMBOLS) {
-      const hdrProtoRe = new RegExp(`\\b(?:void|int32_t|uint32_t)\\s+${sym}\\s*\\([^;]*\\)\\s*;`);
+      const hdrProtoRe = CABI_PROTO_RES[sym];
       const stubRe = new RegExp(`["']${sym}["']|\\b${sym}\\s*\\(`);
       for (const platform of config.platforms) {
         if (platform === 'linux') {

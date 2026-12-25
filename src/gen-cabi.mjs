@@ -81,6 +81,7 @@ function renderKotlinStub(pkgSlug, banner) {
     '    external fun spinaKernelSnapshot(handle: Long): ByteArray',
     '    external fun spinaKernelPollEffects(handle: Long, maxItems: Int): ByteArray',
     '    external fun spinaKernelClose(handle: Long)',
+    '    external fun spinaBufFree(ptr: Long, len: Long, cap: Long)',
     '}',
     '',
   ].join('\n');
@@ -107,6 +108,7 @@ function renderHarmonyStub(banner) {
 function renderCSharpStub(banner) {
   return [
     banner,
+    '// Import companion SpinaKernelBridge.props in consuming .csproj (enables AllowUnsafeBlocks for LibraryImport).',
     'using System;',
     'using System.Runtime.InteropServices;',
     '',
@@ -190,7 +192,10 @@ export function generateCabi(config, contractSha256) {
     outputs.push({ relPath: 'harmony/generated/SpinaKernelBridge.generated.ets', content: renderHarmonyStub(banner) });
   }
   if (platforms.has('windows')) {
-    outputs.push({ relPath: 'windows/Generated/SpinaKernelBridge.g.cs', content: renderCSharpStub(banner) });
+    outputs.push(
+      { relPath: 'windows/Generated/SpinaKernelBridge.g.cs', content: renderCSharpStub(banner) },
+      { relPath: 'windows/Generated/SpinaKernelBridge.props', content: `${generatedBanner(contractSha256, 'xml')}\n<Project>\n  <PropertyGroup>\n    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n  </PropertyGroup>\n</Project>\n` },
+    );
   }
   if (platforms.has('web')) {
     outputs.push({ relPath: 'web/generated/spina-kernel-bridge.generated.ts', content: renderWebStub(banner) });

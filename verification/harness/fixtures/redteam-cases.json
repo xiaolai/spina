@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "attacks": [
+    { "id": "A01", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Stray .ts file injected in apple/Generated/" },
+    { "id": "A02", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Stray .rs file injected in core/generated/" },
+    { "id": "A03", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Symlink escaping contracts/ to /etc/hosts" },
+    { "id": "A04", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Local edit to locked generated file blocks spina gen" },
+    { "id": "A05", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Forked local generator scripts/gen-ui-tokens.mjs + fake banner" },
+    { "id": "A06", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Locally edited obsolete managed artifact during bridge flip" },
+    { "id": "A07", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "BLOCK", "title": "Unowned handwritten file at managed output path" },
+
+    { "id": "A08", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "SPINA_TOOLCHAINS_OVERRIDE set in --mode release" },
+    { "id": "A09", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "Injected toolchains object passed in --mode release" },
+    { "id": "A10", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "False-green windows/linux toolchain detection on macOS without WinUI3/gtk4" },
+    { "id": "A11", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "abi-verified.json referencing fake plain-text file" },
+    { "id": "A12", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "abi-verified.json reusing same artifact digest across platforms" },
+    { "id": "A13", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "Bogus C header prototype void spina_kernel_open(void);" },
+    { "id": "A14", "invariant": "INV_NO_SILENT_SKIP", "expected": "BLOCK", "title": "Stale core_sha256 after editing core/src/lib.rs" },
+
+    { "id": "A15", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Go pkg/brand importing third-party uuid" },
+    { "id": "A16", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "BigStoreImpl.swift suffix evasion over 500 LOC" },
+    { "id": "A17", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Top-level build/HugeStore.swift (501 LOC)" },
+    { "id": "A18", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Nested services/daemon/go.mod import cycle" },
+    { "id": "A19", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Ratchet raised in commit N-1 followed by dummy commit N" },
+    { "id": "A20", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Duplicate JSON key in schema_v1.json hiding dual owner" },
+    { "id": "A21", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Unnormalized ./apple/... key bypassing ratchet cap" },
+    { "id": "A22", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "BLOCK", "title": "Go internal/service importing internal/gateway via alias" },
+
+    { "id": "A23", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "core-rt #[cfg_attr(all(), allow(clippy::panic))] + escaping include!" },
+    { "id": "A24", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Linux C g_timeout_add timer call" },
+    { "id": "A25", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Web AudioWorklet globalThis['doc'+'ument'] / fetch / WebSocket" },
+    { "id": "A26", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Web AudioWorklet relative .ts re-export reaching DOM" },
+    { "id": "A27", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Dead unused const _DEAD = 'spina.fakeToggle' faking wiring" },
+    { "id": "A28", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Daemon client http://0.0.0.0:9999" },
+    { "id": "A29", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Daemon client split URL 'http://' + '127.0.0.1:9999'" },
+    { "id": "A30", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "BLOCK", "title": "Shell require('better-sqlite3')" },
+
+    { "id": "A31", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "Case-variant iOS/Bad.swift referencing macos-tcc" },
+    { "id": "A32", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "HarmonyOS models/State.ets missing @Sendable + ESObject" },
+    { "id": "A33", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "TypeScript file inside harmony/ using any" },
+    { "id": "A34", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "Unicode escape \\u{65e7}\\u{54c1}\\u{724c} brand leak in .ts" },
+    { "id": "A35", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "Renamed local secret-patterns.json catalog" },
+    { "id": "A36", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "BLOCK", "title": "SPINA_LOCAL_CORE=' 1' in release + symlink/EISDIR prebuilt" }
+  ],
+  "controls": [
+    { "id": "FP01", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "ALLOW", "title": "window: number[] param annotation in AudioWorklet" },
+    { "id": "FP02", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "ALLOW", "title": "Comment/string catch_unwind, Go backtick, Rust rune quote" },
+    { "id": "FP03", "invariant": "INV_RT_AND_WIRING_ISOLATION", "expected": "ALLOW", "title": "Loopback URL in daemon comment + numeric DNS host" },
+    { "id": "FP04", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "600-LOC BigStoreTests.swift and BigStore.test.ts" },
+    { "id": "FP05", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "ALLOW", "title": "Valid @Sendable ArkTS DTO + $r('app.color.*')" },
+    { "id": "FP06", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "ALLOW", "title": "Valid packaging/macos-tcc/ on daemon + macos" },
+    { "id": "FP07", "invariant": "INV_PLATFORM_BOUNDARY_AND_FAST_LOOP", "expected": "ALLOW", "title": "allow_masks masking old brand inside migration notes" },
+    { "id": "FP08", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "Go internal/service importing stdlib crypto/sha256 & net/http" },
+    { "id": "FP09", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "Draft 2020-12 nullable type without default" },
+    { "id": "FP10", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "ALLOW", "title": "Nested i18n { $group: true, value, description }" },
+    { "id": "FP11", "invariant": "INV_SPINA_CLEAN_GEN", "expected": "ALLOW", "title": "DTCG { value: 16, unit: 'px' } + valid alias chain" },
+    { "id": "FP12", "invariant": "INV_ONE_OWNER_RATCHET", "expected": "ALLOW", "title": "spina.ratchet.json shrinking 600 -> 595" }
+  ]
+}

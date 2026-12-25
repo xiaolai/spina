@@ -253,12 +253,16 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
       errors.push(`Obsolete generated artifact remains on disk: ${oldRel}`);
     }
   }
-  // Reject unexpected extra files in `web/generated/` using already-validated repo inventory.
+  // Reject unexpected extra files across ALL dedicated Spina managed output directories.
+  const managedDirs = [
+    'web/generated/', 'apple/Generated/', 'android/generated/', 'harmony/generated/',
+    'windows/Generated/', 'linux/generated/', 'core/generated/', 'core/include/', 'daemon/internal/generated/',
+  ];
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (rel.startsWith('web/generated/') && !currentSet.has(rel)) {
+    if (managedDirs.some((d) => rel.startsWith(d)) && !currentSet.has(rel)) {
       drifted.push(rel);
-      errors.push(`INV_SPINA_CLEAN_GEN: unexpected extra file in web/generated/: ${rel}`);
+      errors.push(`INV_SPINA_CLEAN_GEN: unexpected extra file in managed output dir: ${rel}`);
     }
   }
 

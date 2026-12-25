@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SPINA_VERSION } from './constants.mjs';
 import { cmpCodeUnit, generatedBanner } from './hash.mjs';
-import { isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
+import { IDENT_KEYWORDS, isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
 
 const SOURCE_LOCALE = 'en';
 const BCP47_RE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?$/;
@@ -18,6 +18,7 @@ const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/u;
 
 const extractPlaceholders = (str) => [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort();
+const extractPrintfSpecs = (str) => [...str.replace(/%%/g, '').matchAll(/%(?:\d+\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp]/g)].map((m) => m[0]).sort();
 
 const PLURAL_CATEGORIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
 const LEAF_FIELDS = new Set(['value', 'plural', 'description', '$leaf']);
@@ -43,22 +44,8 @@ function isStructuredLeaf(obj, allowLegacyFlatLeaf = false, loc = '', fullKey = 
   return false;
 }
 
-function isJsArrayIndexKey(k) {
-  return /^(?:0|[1-9]\d*)$/.test(k) && Number(k) <= 4294967294;
-}
-
-function assertSortedKeys(obj, loc, pathLabel) {
-  // ES2015 always hoists array-index keys ("0", "1", ...) before string keys ("-1", "a") on JSON.parse.
-  const rawKeys = Object.keys(obj);
-  const nonIdx = rawKeys.filter((k) => !isJsArrayIndexKey(k));
-  const sortedNonIdx = [...nonIdx].sort(cmpCodeUnit);
-  if (JSON.stringify(nonIdx) !== JSON.stringify(sortedNonIdx)) {
-    throw new Error(`contracts/i18n/${loc}.json keys at "${pathLabel || '<root>'}" must be sorted alphabetically`);
-  }
-}
-
 function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null), allowLegacyFlatLeaf = null) {
-  assertSortedKeys(obj, loc, prefix);
+  // Human-authored input key ordering is allowed; canonical sorting happens on emit (Tonus #3090 ruling).
   const legacyOk = allowLegacyFlatLeaf ?? (
     prefix === '' && !Object.values(obj).some((v) => isPlainObject(v) && (v.$group === true || (!isStructuredLeaf(v, true, loc, '<probe>') && Object.keys(v).some((k) => k !== 'value' && k !== 'description'))))
   );
@@ -102,6 +89,7 @@ function normalizeEntry(entry, loc, key) {
         throw new Error(`${loc}.json key "${key}.plural" must include required CLDR "other" fallback`);
       }
       plural = Object.create(null);
+      const numericSpecs = new Set();
       for (const pk of pKeys) {
         if (!PLURAL_CATEGORIES.has(pk)) {
           throw new Error(`${loc}.json key "${key}.plural.${pk}" has invalid CLDR plural category`);
@@ -111,6 +99,19 @@ function normalizeEntry(entry, loc, key) {
           throw new Error(`${loc}.json key "${key}.plural.${pk}" must be a non-empty string`);
         }
         if (XML_CTRL_RE.test(pv)) throw new Error(`${loc}.json key "${key}.plural.${pk}" contains invalid XML 1.0 control char`);
+        const pvNoEsc = pv.replace(/%%/g, '');
+        if (!/\{(?:n|count)\}|%(?:\d+\$)?(?:lld|d)/.test(pvNoEsc)) {
+          throw new Error(`${loc}.json key "${key}.plural.${pk}" must reference a count placeholder ({n}, {count}, %d, or %lld)`);
+        }
+        const xcsProbe = pvNoEsc.replace(/\{(?:n|count)\}/g, '%lld');
+        const foundSpecs = [...xcsProbe.matchAll(/%(?:\d+\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaA]/g)].map((m) => m[0]);
+        if (foundSpecs.length !== 1) {
+          throw new Error(`${loc}.json key "${key}.plural.${pk}" must contain exactly 1 numeric format specifier (found ${foundSpecs.length}: [${foundSpecs.join(', ')}])`);
+        }
+        numericSpecs.add(foundSpecs[0]);
+        if (numericSpecs.size > 1) {
+          throw new Error(`${loc}.json key "${key}.plural" has ambiguous or inconsistent numeric format specifiers (${[...numericSpecs].join(', ')})`);
+        }
         plural[pk] = pv;
       }
     }
@@ -123,6 +124,7 @@ function normalizeResourceId(key, { lower = false } = {}) {
   let id = key.split('.').map(sanitizeSegment).join('_').replace(/_+/g, '_');
   if (lower) id = id.toLowerCase();
   if (/^\d/.test(id)) id = `s_${id}`;
+  else if (lower && IDENT_KEYWORDS.has(id)) id = `r_${id}`;
   return id;
 }
 
@@ -131,8 +133,11 @@ const xmlEscape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 function androidEscape(s) {
   let out = xmlEscape(s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/'/g, "\\'"));
   if (/^[@?]/.test(out)) out = `\\${out}`;
+  if (/^\s|\s$/.test(s)) out = `"${out}"`;
   return out;
 }
+
+const hasUnformattedPercent = (s) => /%(?!(?:\d+\$)?[-+# 0,(]*\d*(?:\.\d+)?[sSdDfFxX%])/.test(s);
 
 const poEscape = (s) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
 
@@ -189,18 +194,27 @@ export function loadI18nCatalogs(repoRoot) {
       if (JSON.stringify(basePH) !== JSON.stringify(locPH)) {
         errors.push(`${loc}.json key "${k}" placeholder mismatch: [${basePH.join(', ')}] vs [${locPH.join(', ')}]`);
       }
+      const basePF = extractPrintfSpecs(dicts[SOURCE_LOCALE][k].value);
+      const locPF = extractPrintfSpecs(dicts[loc][k].value);
+      if (JSON.stringify(basePF) !== JSON.stringify(locPF)) {
+        errors.push(`${loc}.json key "${k}" printf specifier mismatch: [${basePF.join(', ')}] vs [${locPF.join(', ')}]`);
+      }
       const bPl = dicts[SOURCE_LOCALE][k].plural;
       const lPl = dicts[loc][k].plural;
-      const bPlKeys = bPl ? Object.keys(bPl).sort(cmpCodeUnit) : null;
-      const lPlKeys = lPl ? Object.keys(lPl).sort(cmpCodeUnit) : null;
-      if (JSON.stringify(bPlKeys) !== JSON.stringify(lPlKeys)) {
-        errors.push(`${loc}.json key "${k}" plural form mismatch`);
+      if (Boolean(bPl) !== Boolean(lPl)) {
+        errors.push(`${loc}.json key "${k}" plural presence mismatch vs ${SOURCE_LOCALE}.json`);
       } else if (bPl && lPl) {
-        for (const pk of bPlKeys) {
-          const bpPH = extractPlaceholders(bPl[pk]);
-          const lpPH = extractPlaceholders(lPl[pk]);
-          if (JSON.stringify(bpPH) !== JSON.stringify(lpPH)) {
+        const bpPH = extractPlaceholders(bPl.other), lpPH = extractPlaceholders(lPl.other);
+        const bpPF = extractPrintfSpecs(bPl.other), lpPF = extractPrintfSpecs(lPl.other);
+        if (JSON.stringify(bpPH) !== JSON.stringify(lpPH)) errors.push(`${loc}.json key "${k}.plural.other" placeholder mismatch`);
+        if (JSON.stringify(bpPF) !== JSON.stringify(lpPF)) errors.push(`${loc}.json key "${k}.plural.other" printf specifier mismatch`);
+        for (const pk of Object.keys(lPl).sort(cmpCodeUnit)) {
+          const ref = Object.hasOwn(bPl, pk) ? bPl[pk] : bPl.other;
+          if (JSON.stringify(extractPlaceholders(lPl[pk])) !== JSON.stringify(extractPlaceholders(ref))) {
             errors.push(`${loc}.json key "${k}.plural.${pk}" placeholder mismatch`);
+          }
+          if (JSON.stringify(extractPrintfSpecs(lPl[pk])) !== JSON.stringify(extractPrintfSpecs(ref))) {
+            errors.push(`${loc}.json key "${k}.plural.${pk}" printf specifier mismatch`);
           }
         }
       }
@@ -223,7 +237,8 @@ function renderXcstrings(locales, keys, dicts, contractSha256) {
         hasPlural = true;
         const plural = Object.create(null);
         for (const pk of Object.keys(entry.plural)) {
-          plural[pk] = { stringUnit: { state: 'translated', value: entry.plural[pk] } };
+          const xcsVal = entry.plural[pk].replace(/\{(?:n|count)\}/g, '%lld');
+          plural[pk] = { stringUnit: { state: 'translated', value: xcsVal } };
         }
         pluralLocs[loc] = { variations: { plural } };
       }
@@ -248,7 +263,8 @@ function renderAndroidStringsXml(dict, keys, banner) {
   const rows = [];
   for (const k of keys) {
     const id = normalizeResourceId(k, { lower: true });
-    rows.push(`    <string name="${id}">${androidEscape(dict[k].value)}</string>`);
+    const fmtAttr = hasUnformattedPercent(dict[k].value) ? ' formatted="false"' : '';
+    rows.push(`    <string name="${id}"${fmtAttr}>${androidEscape(dict[k].value)}</string>`);
     if (dict[k].plural) {
       rows.push(`    <plurals name="${id}_plural">`);
       for (const pk of Object.keys(dict[k].plural)) {
@@ -261,18 +277,79 @@ function renderAndroidStringsXml(dict, keys, banner) {
 }
 
 function renderResw(dict, keys, banner) {
-  const rows = keys.map((k) => `  <data name="${xmlEscape(normalizeResourceId(k))}" xml:space="preserve">\n    <value>${xmlEscape(dict[k].value)}</value>\n  </data>`);
+  const rows = keys.map((k) => {
+    const safeKey = xmlEscape(k).replace(/--/g, '&#45;&#45;');
+    const note = dict[k].plural ? `\n    <comment>UNSUPPORTED_PLURAL: ${safeKey} plural forms omitted in .resw</comment>` : '';
+    return `  <data name="${xmlEscape(normalizeResourceId(k))}" xml:space="preserve">\n    <value>${xmlEscape(dict[k].value)}</value>${note}\n  </data>`;
+  });
   return `<?xml version="1.0" encoding="utf-8"?>\n${banner}\n<root>\n  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>\n  <resheader name="version"><value>2.0</value></resheader>\n${rows.join('\n')}\n</root>\n`;
 }
 
 function renderHarmonyStringJson(dict, keys) {
-  return JSON.stringify({ string: keys.map((k) => ({ name: normalizeResourceId(k, { lower: true }), value: dict[k].value })) }, null, 2) + '\n';
+  const items = keys.map((k) => {
+    const base = { name: normalizeResourceId(k, { lower: true }), value: dict[k].value };
+    if (dict[k].plural) base._unsupported_plural = true;
+    return base;
+  });
+  return JSON.stringify({ string: items }, null, 2) + '\n';
+}
+
+function gettextPluralRule(loc) {
+  const lower = loc.toLowerCase();
+  const base = lower.split('-')[0];
+  if (/^(?:zh|ja|ko|th|vi|id|ms)$/.test(base)) return { n: 1, expr: '0', cats: ['other'] };
+  if (base === 'fr' || lower === 'pt-br') return { n: 2, expr: '(n > 1)', cats: ['one', 'other'] };
+  if (base === 'is') return { n: 2, expr: '(n%10==1 && n%100!=11 ? 0 : 1)', cats: ['one', 'other'] };
+  if (/^(?:ru|uk|be|hr|sr|bs)$/.test(base)) return { n: 3, expr: '(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2)', cats: ['one', 'few', 'many'] };
+  if (base === 'pl') return { n: 3, expr: '(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2)', cats: ['one', 'few', 'many'] };
+  if (base === 'cs' || base === 'sk') return { n: 3, expr: '(n==1 ? 0 : (n>=2 && n<=4) ? 1 : 2)', cats: ['one', 'few', 'other'] };
+  if (base === 'ar') return { n: 6, expr: '(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5)', cats: ['zero', 'one', 'two', 'few', 'many', 'other'] };
+  if (/^(?:en|de|nl|es|it|pt|sv|da|nb|nn|no|fi|el|hu|tr|ca|et)$/.test(base)) return { n: 2, expr: '(n != 1)', cats: ['one', 'other'] };
+  return null;
 }
 
 function renderGettextPo(loc, baseDict, dict, keys, banner) {
-  const lines = [banner, 'msgid ""', 'msgstr ""', `"Language: ${loc}\\n"`, '"Content-Type: text/plain; charset=UTF-8\\n"', '"MIME-Version: 1.0\\n"', ''];
+  const hasPlural = keys.some((k) => Boolean(baseDict[k].plural && dict[k].plural));
+  const rule = gettextPluralRule(loc);
+  if (hasPlural && !rule) {
+    throw new Error(`gettext .po (${loc}) has no registered CLDR Plural-Forms rule; refuse silent English fallback`);
+  }
+  const effRule = rule ?? { n: 2, expr: '(n != 1)', cats: ['one', 'other'] };
+  const pf = `nplurals=${effRule.n}; plural=${effRule.expr};`;
+  const lines = [
+    banner, 'msgid ""', 'msgstr ""',
+    `"Project-Id-Version: spina-app 1.0\\n"`,
+    `"PO-Revision-Date: 1970-01-01 00:00+0000\\n"`,
+    `"Last-Translator: spina\\n"`,
+    `"Language-Team: spina\\n"`,
+    `"Language: ${loc}\\n"`,
+    '"MIME-Version: 1.0\\n"',
+    '"Content-Type: text/plain; charset=UTF-8\\n"',
+    '"Content-Transfer-Encoding: 8bit\\n"',
+    ...(rule ? [`"Plural-Forms: ${pf}\\n"`] : []),
+    '',
+  ];
   for (const k of keys) {
-    lines.push(`#. key: ${k}`, `msgctxt "${poEscape(k)}"`, `msgid "${poEscape(baseDict[k].value)}"`, `msgstr "${poEscape(dict[k].value)}"`, '');
+    const bp = baseDict[k].plural;
+    const lp = dict[k].plural;
+    lines.push(`#. key: ${k}`, `msgctxt "${poEscape(k)}"`);
+    if (bp && lp) {
+      for (const cat of Object.keys(lp)) {
+        const isOneMirror = effRule.n === 1 && cat === 'one' && lp.one === lp.other;
+        if (!isOneMirror && !effRule.cats.includes(cat) && !(effRule.n === 3 && cat === 'other')) {
+          throw new Error(`gettext .po (${loc}) key "${k}" plural category "${cat}" is unsupported by Plural-Forms (${pf})`);
+        }
+      }
+      lines.push(`msgid "${poEscape(bp.one ?? bp.other)}"`, `msgid_plural "${poEscape(bp.other)}"`);
+      for (let i = 0; i < effRule.n; i++) {
+        const cat = effRule.cats[i];
+        const val = lp[cat] ?? lp.other;
+        lines.push(`msgstr[${i}] "${poEscape(val)}"`);
+      }
+      lines.push('');
+    } else {
+      lines.push(`msgid "${poEscape(baseDict[k].value)}"`, `msgstr "${poEscape(dict[k].value)}"`, '');
+    }
   }
   return lines.join('\n');
 }

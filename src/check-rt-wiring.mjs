@@ -22,11 +22,20 @@ const REQUIRED_RT_LINTS = [
   'clippy::integer_division',
 ];
 
-const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage|HTMLElement)\b|\.\s*window\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\(\s*window\s*[,)]|,\s*window\s*[,)]|\bwindow\s*[,)]/;
-const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(/;
-const RAW_LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[\:\:1\])(?::\d+)?/gi;
-const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3)|use\s+(?:rusqlite|sqlx|reqwest))|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|java\.sql)\.)/im;
+const DOM_FORBIDDEN_RE = /\b(?:document|navigator|localStorage|sessionStorage|HTMLElement|fetch|WebSocket|XMLHttpRequest|indexedDB|requestAnimationFrame)\b|\bglobalThis\s*\[|\.\s*window\b|\bwindow\s*(?:\.|\[)|=\s*window\b|\btypeof\s+window\b|\(\s*window\s*[,)]|,\s*window\s*[,)]|\bwindow\s*[,)]/;
+const GLIB_TIMER_RE = /\b(?:glib::)?timeout_add(?:_[a-z0-9_]+)?\s*\(|\bg_timeout_add(?:_[a-z0-9_]+)?\s*\(/;
+const RAW_LOOPBACK_URL_RE = /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|127\.1|0\.0\.0\.0|\[\:\:\]|\[\:\:1\]|2130706433)(?::(?:\d+|\$\{[^}]+\}|\\\([^)]+\)|\$[A-Za-z_]\w*)?)?(?![A-Za-z0-9.-])/gi;
+const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB|better-sqlite3|GRDB|SwiftData)|use\s+(?:rusqlite|sqlx|reqwest))|\brequire\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\bimport\s*\(\s*['"](?:better-sqlite3|sqlite3)['"]|\b(?:rusqlite|sqlx|reqwest)::|\b(?:android\.database\.sqlite|androidx\.room|java\.sql)\.)/im;
 const SHELL_PREFIXES = ['apple/', 'macos/', 'ios/', 'android/', 'harmony/', 'windows/', 'linux/', 'web/', 'clients/'];
+function foldStrConcat(s) {
+  let cur = s;
+  for (let i = 0; i < 16; i++) {
+    const next = cur.replace(/"((?:\\.|[^"\\])*)"\s*\+\s*"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'\s*\+\s*'((?:\\.|[^'\\])*)'/g, (_, a, b, c, d) => (a !== undefined ? `"${a}${b}"` : `'${c}${d}'`));
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
 
 const isShellFile = (rel) => SHELL_PREFIXES.some((p) => rel.startsWith(p)) && !/\/generated\//i.test(rel);
 const isCodeFile = (rel) => /\.(?:rs|go|swift|kt|java|ets|cs|ts|tsx|js|mjs|cpp|cc|h|hpp)$/.test(rel);
@@ -95,18 +104,24 @@ function checkCoreRt(repoRoot, config, errors) {
     if (/\bcatch_unwind\b/.test(src)) {
       errors.push(`INV_RT_AND_WIRING_ISOLATION: catch_unwind is strictly banned on core-rt (${rel})`);
     }
+    for (const im of src.matchAll(/\binclude!\s*[\(\[\{]\s*(?:r#*"([^"]+)"#*|["']([^"']+)["'])\s*[\)\]\}]/g)) {
+      const incPath = im[1] ?? im[2];
+      try { assertNoSymlinkEscape(rtDir, path.resolve(path.dirname(f), incPath)); } catch {
+        errors.push(`INV_RT_AND_WIRING_ISOLATION: core-rt include!("${incPath}") escapes crate boundary (${rel})`);
+      }
+    }
   }
 
   if (config.platforms.includes('linux')) {
     for (const abs of inventoryRepo(path.join(repoRoot, 'linux')).files) {
-      if (!abs.endsWith('.rs')) continue;
+      if (!/\.(?:rs|c|cpp|cc|h|hpp)$/.test(abs)) continue;
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       const raw = safeRead(abs, errors, rel);
       if (raw === null) continue;
-      const src = stripComments(raw, { lang: 'rust' });
+      const src = stripComments(raw, { lang: langForPath(rel) });
       const aliases = [...src.matchAll(/\btimeout_add(?:_[a-z0-9_]+)?\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]);
       if (GLIB_TIMER_RE.test(src) || /\b(?:pub\s+)?use\s+glib::[^\n;]*\btimeout_add/.test(src) || aliases.some((a) => new RegExp(`\\b${a}\\s*\\(`).test(src))) {
-        errors.push(`INV_RT_AND_WIRING_ISOLATION: Linux DSP/audio must not use glib::timeout_add* (${rel}); use pipewire-rs RT callback`);
+        errors.push(`INV_RT_AND_WIRING_ISOLATION: Linux DSP/audio must not use glib::timeout_add* / g_timeout_add (${rel}); use pipewire-rs RT callback`);
       }
     }
   }
@@ -159,7 +174,8 @@ function checkCoreRt(repoRoot, config, errors) {
       if (raw === null) continue;
       const text = stripComments(raw, { lang: 'js' });
       if (/(?<!function\s)(?<!\{\s*)(?<!\.)\bregisterProcessor\s*\([^)]*\)\s*(?!\{)/.test(text)) hasRegister = true;
-      const m = text.match(DOM_FORBIDDEN_RE);
+      const folded = foldStrConcat(text);
+      const m = folded.match(DOM_FORBIDDEN_RE);
       if (m) errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" violates zero-DOM rule (matched "${m[0]}")`);
       if (/\b(?:import|export)\s*(?:[^'";]*?\s*from\s*|\(\s*)?['"]wasm-bindgen/.test(text)) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: Web AudioWorklet "${rel}" must use zero-DOM wasm32-unknown-unknown, not wasm-bindgen`);
@@ -193,6 +209,10 @@ function checkWiringReachability(repoRoot, allFiles, errors) {
   const commands = Array.isArray(loaded.value.commands) ? loaded.value.commands : [];
   if (commands.length === 0) return;
 
+  const stripDeadConsts = (txt) => txt.replace(/^\s*(?:const|let|var)\s+(_[A-Za-z0-9_]*)(?:\s*:\s*[^=;\n]+)?\s*=\s*["'][^"']*["']\s*;?\s*$/gm, (line, id) => {
+    const refs = txt.match(new RegExp(`\\b${id}\\b`, 'g')) ?? [];
+    return refs.length <= 1 ? '' : line;
+  });
   const coreText = [];
   const shellText = [];
   for (const abs of allFiles) {
@@ -200,7 +220,7 @@ function checkWiringReachability(repoRoot, allFiles, errors) {
     if (!isCodeFile(rel)) continue;
     const raw = safeRead(abs, errors, rel);
     if (raw === null) continue;
-    const stripped = stripComments(raw, { lang: langForPath(rel) });
+    const stripped = stripDeadConsts(stripComments(raw, { lang: langForPath(rel) }));
     if (rel.startsWith('core/') || rel.startsWith('core-rt/') || rel.startsWith('daemon/')) coreText.push(stripped);
     else if (isShellFile(rel)) shellText.push(stripped);
   }
@@ -232,7 +252,7 @@ export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null }
     const impure = stripped.match(SHELL_IMPURE_IMPORT_RE);
     if (impure) errors.push(`INV_RT_AND_WIRING_ISOLATION (shell-purity): ${rel} directly imports core I/O (${impure[0].trim()})`);
     if (config.archetype === 'daemon') {
-      const hits = stripped.match(RAW_LOOPBACK_URL_RE);
+      const hits = foldStrConcat(stripped).match(RAW_LOOPBACK_URL_RE);
       if (hits) {
         rawUrlCount += hits.length;
         errors.push(`INV_RT_AND_WIRING_ISOLATION (raw-url=${rawUrlCount}): ${rel} hardcodes loopback URL (${hits[0]})`);

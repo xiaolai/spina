@@ -149,7 +149,7 @@ export function parsePxNumber(val, name) {
   if (!Number.isFinite(num) || num < 0) {
     throw new Error(`Invalid non-negative px dimension for ${name}: ${JSON.stringify(val)}`);
   }
-  return num;
+  return num === 0 ? 0 : num;
 }
 
 export function parseDurationMs(val, name) {
@@ -227,7 +227,7 @@ const cssOpts = { parsePx: parsePxNumber, parseMs: parseDurationMs, parseHex: pa
 
 function renderSwift(parsed, typeName, banner) {
   return [
-    banner, 'import CoreGraphics', 'import SwiftUI', '', `public enum ${typeName}Tokens {`,
+    banner, 'import CoreGraphics', '', `public enum ${typeName}Tokens {`,
     '    public enum Space {', ...parsed.space.map(([k, v]) => `        public static let ${safeIdent(k)}: CGFloat = ${parsePxNumber(v, `space.${k}`)}`), '    }',
     '    public enum Radius {', ...parsed.radius.map(([k, v]) => `        public static let ${safeIdent(k)}: CGFloat = ${parsePxNumber(v, `radius.${k}`)}`), '    }',
     '    public enum Shadow {', ...parsed.shadow.map(([k, v]) => `        public static let ${safeIdent(k)}: CGFloat = ${parsePxNumber(v, `shadow.${k}`)}`), '    }',
