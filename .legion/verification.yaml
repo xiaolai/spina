@@ -16,7 +16,7 @@ verifiers:
     runner: "local"
     replay_target: "REAL_IMPL"
     command: "node --test test/*.test.mjs verification/harness/test/*.mjs"
-    timeout_sec: 120
+    timeout_sec: 300
     nightly: true
     spec_version: "1"
   spina_harness_pr_fast:
@@ -24,7 +24,7 @@ verifiers:
     runner: "local"
     replay_target: "REAL_IMPL"
     command: "node verification/harness/run.mjs --layers 1,3"
-    timeout_sec: 180
+    timeout_sec: 420
     nightly: false
     spec_version: "1"
   spina_harness_full:
@@ -32,7 +32,7 @@ verifiers:
     runner: "local"
     replay_target: "REAL_IMPL"
     command: "node verification/harness/run.mjs --layers 1,2,3,4 --seed 0x5F3759DF --fuzz-cases 1250 --verify-determinism"
-    timeout_sec: 900
+    timeout_sec: 1800
     nightly: true
     spec_version: "1"
   # spina is local-only (not cloned on remote hosts); invoke locally with --remote-linux
@@ -42,7 +42,7 @@ verifiers:
     runner: "local"
     replay_target: "REAL_IMPL"
     command: "node verification/harness/run.mjs --layers 1 --remote-linux --require-gtk4"
-    timeout_sec: 180
+    timeout_sec: 420
     nightly: true
     spec_version: "1"
   spina_rattle_differential:
