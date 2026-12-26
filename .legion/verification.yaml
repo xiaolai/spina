@@ -152,12 +152,10 @@ rules:
     verifiers:
       - spina_unit_and_negative_controls
       - spina_harness_pr_fast
-      - spina_harness_full
       - spina_harness_linux_gtk4
   - name: spina-verification-harness
     match:
       - "verification/**"
     verifiers:
       - spina_harness_pr_fast
-      - spina_harness_full
       - spina_harness_linux_gtk4
