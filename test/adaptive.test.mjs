@@ -332,6 +332,8 @@ test('WASM32 Section 1/3 cabi-bytes signature check (always-on valid WASM module
     const badWasm = path.join(appDir, 'generated/artifacts/bad.wasm');
     fs.writeFileSync(goodWasm, buildMinimalWasm(0x7f));
     fs.writeFileSync(badWasm, buildMinimalWasm(0x7e));
+    assert.equal(WebAssembly.validate(fs.readFileSync(goodWasm)), true);
+    assert.equal(WebAssembly.validate(fs.readFileSync(badWasm)), true);
     assert.equal(wasmExportsMatch(fs.readFileSync(goodWasm), [...CABI_BYTES_SYMBOLS]), true);
     assert.equal(wasmExportsMatch(fs.readFileSync(badWasm), [...CABI_BYTES_SYMBOLS]), false);
 

@@ -266,11 +266,13 @@ test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. s
     // Valid host target with libstd-*.rlib
     fs.mkdirSync(path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib', 'libstd-mock.rlib'), '');
-    // Partial / metadata-only target (non-std rlib + libstd-*.rmeta without .rlib) MUST be rejected
+    // Partial / metadata-only / dangling-symlink / directory-named libstd targets MUST be rejected
     fs.mkdirSync(path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib'), { recursive: true });
     fs.writeFileSync(path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib', 'libother-mock.rlib'), '');
     fs.writeFileSync(path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib', 'libstd-mock.rmeta'), '');
-    // Symlinked target directory with libstd-*.rlib MUST be discovered by detectLocalRustTargets
+    fs.symlinkSync(path.join(root, 'nonexistent-libstd.rlib'), path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib', 'libstd-dangling.rlib'));
+    fs.mkdirSync(path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib', 'libstd-dir.rlib'));
+    // Symlinked target directory with regular-file libstd-*.rlib MUST be discovered by detectLocalRustTargets
     fs.mkdirSync(path.join(extTargetDir, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(extTargetDir, 'lib', 'libstd-wasm.rlib'), '');
     fs.symlinkSync(extTargetDir, path.join(fakeSysroot, 'lib', 'rustlib', 'wasm32-unknown-unknown'));
@@ -283,10 +285,12 @@ test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. s
     // Verify detectLocalRustTargets directly under completely isolated PATH (no rustup anywhere on PATH).
     const probeOut = execFileSync(
       path.join(fakeBin, 'node'),
-      ['--input-type=module', '-e', `import { detectLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'cell-matrix.mjs'))}; console.log(JSON.stringify(detectLocalRustTargets()));`],
+      ['--input-type=module', '-e', `import { probeLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'cell-matrix.mjs'))}; console.log(JSON.stringify(probeLocalRustTargets()));`],
       { encoding: 'utf8', env: cleanGitEnv({ PATH: minPath }) },
     ).trim();
-    assert.deepEqual(JSON.parse(probeOut), [hostTriple, 'wasm32-unknown-unknown'].sort());
+    const probeJson = JSON.parse(probeOut);
+    assert.equal(probeJson.ok, true);
+    assert.deepEqual(probeJson.targets, [hostTriple, 'wasm32-unknown-unknown'].sort());
 
     // Remove symlinked fake wasm32 target and verify abi build builds host & marks ios/web UNPROVISIONED.
     fs.rmSync(path.join(fakeSysroot, 'lib', 'rustlib', 'wasm32-unknown-unknown'));
@@ -300,6 +304,14 @@ test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. s
       assert.deepEqual(out.built, ['linux']);
     }
     assert.ok(out.unprovisioned.some((u) => u.platform === 'web' && /not installed/i.test(u.reason)));
+
+    // Broken rustc target discovery MUST fail closed (never convert discovery errors into UNPROVISIONED).
+    fs.writeFileSync(fakeRustc, '#!/bin/sh\necho "simulated rustc failure" >&2\nexit 1\n', { mode: 0o755 });
+    const failRes = runCli(['abi', 'build', '--dir', dir, '--json'], { env: { PATH: minPath } });
+    assert.equal(failRes.status, 1, failRes.stdout + failRes.stderr);
+    const failOut = JSON.parse(failRes.stdout);
+    assert.equal(failOut.ok, false);
+    assert.ok(failOut.errors.some((e) => /target discovery failed/i.test(e)));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

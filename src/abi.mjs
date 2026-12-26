@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, resolvePaths } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
-import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
+import { probeLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
 import { assertNoSymlinkEscape, hashContractsDir, hashCoreSources, inventoryRepo, sha256File } from './hash.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
@@ -153,7 +153,8 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
   const prevLoaded = readJsonSafe(manifestPath, 'generated/abi-verified.json', { allowMissing: true });
   const prevManifest = prevLoaded.ok && !prevLoaded.missing && isPlainObject(prevLoaded.value) ? prevLoaded.value : null;
 
-  const installedTargets = new Set(detectLocalRustTargets());
+  const rustProbe = probeLocalRustTargets();
+  const installedTargets = new Set(rustProbe.targets);
   const hasBin = (c) => { try { execFileSync('which', [c], { stdio: 'ignore' }); return true; } catch { return false; } };
   const hasRustc = hasBin('rustc');
   const hasCargo = hasBin('cargo');
@@ -172,6 +173,7 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
     const spec = targetSpecForPlatform(plat);
     if (!spec || !spec.triple) { unprovisioned.push({ platform: plat, reason: `no local cdylib toolchain for ${plat} on ${process.platform}` }); continue; }
     if (!hasRustc || (useCargo && !hasCargo)) { unprovisioned.push({ platform: plat, reason: useCargo ? 'cargo/rustc not installed' : 'rustc not installed' }); continue; }
+    if (!rustProbe.ok) { errors.push(`abi target discovery failed for ${plat} (${spec.triple}): ${rustProbe.error}`); continue; }
     if (!installedTargets.has(spec.triple)) { unprovisioned.push({ platform: plat, reason: `rust target ${spec.triple} not installed` }); continue; }
     const envRes = sdkEnv(spec.sdk);
     if (!envRes.ok) { unprovisioned.push({ platform: plat, reason: envRes.error }); continue; }

@@ -54,44 +54,55 @@ function hasAndroidBuildTool(androidHome) {
   } catch { return false; }
 }
 
-export function detectLocalRustTargets() {
-  if (hasBinary('rustup')) {
+export function probeLocalRustTargets() {
+  const hasRustup = hasBinary('rustup');
+  const hasRustc = hasBinary('rustc');
+  if (hasRustup) {
     try {
-      const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 });
+      const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
       const list = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      if (list.length > 0) return list;
-    } catch {}
+      if (list.length > 0) return { ok: true, targets: list, error: null };
+    } catch (err) {
+      if (!hasRustc) return { ok: false, targets: [], error: `rustup target list failed: ${err.message}` };
+    }
   }
-  if (!hasBinary('rustc')) return [];
+  if (!hasRustc) return { ok: true, targets: [], error: null };
   const isDirFollow = (p) => {
     try { return fs.statSync(p).isDirectory(); } catch { return false; }
   };
+  const isFileFollow = (p) => {
+    try { return fs.statSync(p).isFile(); } catch { return false; }
+  };
   const hasStd = (libDir) => {
     try {
-      return fs.readdirSync(libDir).some((f) => /^libstd-[^/]+\.rlib$/.test(f));
+      return fs.readdirSync(libDir).some((f) => /^libstd-[^/]+\.rlib$/.test(f) && isFileFollow(path.join(libDir, f)));
     } catch {
       return false;
     }
   };
   try {
-    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
+    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 }).trim();
     const rustlib = path.join(sysroot, 'lib', 'rustlib');
     if (isDirFollow(rustlib)) {
       const found = fs.readdirSync(rustlib)
         .filter((name) => isDirFollow(path.join(rustlib, name)) && hasStd(path.join(rustlib, name, 'lib')))
         .sort();
-      if (found.length > 0) return found;
+      return { ok: true, targets: found, error: null };
     }
-    const ver = execFileSync('rustc', ['-vV'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 });
+    const ver = execFileSync('rustc', ['-vV'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
     const hostMatch = ver.match(/^host:\s*(\S+)/m);
     if (hostMatch) {
-      const libDir = execFileSync('rustc', ['--print', 'target-libdir', '--target', hostMatch[1]], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
-      if (hasStd(libDir)) return [hostMatch[1]];
+      const libDir = execFileSync('rustc', ['--print', 'target-libdir', '--target', hostMatch[1]], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 }).trim();
+      if (hasStd(libDir)) return { ok: true, targets: [hostMatch[1]], error: null };
     }
-    return [];
-  } catch {
-    return [];
+    return { ok: true, targets: [], error: null };
+  } catch (err) {
+    return { ok: false, targets: [], error: `rustc target discovery failed: ${err.message}` };
   }
+}
+
+export function detectLocalRustTargets() {
+  return probeLocalRustTargets().targets;
 }
 
 export function detectToolchains() {
