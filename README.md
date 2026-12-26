@@ -1,6 +1,6 @@
 # Spina
 
-A zero-runtime-dependency CLI for multi-platform pure-native apps. It generates design tokens, i18n catalogs, typed defaults, C-ABI bridge stubs, and adaptive foldable layout specs from one set of JSON contracts — and fails closed in CI when anything drifts.
+A CLI for multi-platform pure-native apps (zero runtime dependencies in shipped apps; bundles pure-JS TypeScript 5.9.3 parser, Apache-2.0, for static AST consumption checks). It generates design tokens, i18n catalogs, typed defaults, C-ABI bridge stubs, and adaptive foldable layout specs from one set of JSON contracts — and fails closed in CI when anything drifts.
 
 Requires Node.js `>= 20`.
 

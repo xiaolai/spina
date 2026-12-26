@@ -1,9 +1,10 @@
 /**
- * Spina v0.3.1 Contract Guard — variance honesty (`INV_VARIANCE_HONESTY`),
+ * Spina v0.4.0 Contract Guard — variance honesty (`INV_VARIANCE_HONESTY`),
  * diff-aware UI contract gate (`spina gate diff`), static consumption proof
  * (`INV_CONTRACT_CONSUMPTION`), and domain-scoped hash classification.
  * Pure model functions mirror `verification/targets/spina_contract_guard/` 1:1.
- * Zero external dependencies (Node >=20 built-ins only).
+ * Zero runtime dependencies in shipped apps; bundles pure-JS TypeScript 5.9.3
+ * parser (Apache-2.0) for static AST consumption checks.
  */
 
 import crypto from 'node:crypto';
@@ -25,6 +26,7 @@ import {
   inventoryRepo,
 } from './hash.mjs';
 import { langForPath, maskStrings, stripComments } from './lexer.mjs';
+import { extractJsAstFacts, isDeclarationFile, isJsAstPath } from './js-ast.mjs';
 import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import {
   findDuplicateJsonKey,
@@ -157,9 +159,8 @@ const POLICY_MAP = Object.freeze({ unprovisioned: 0, warn: 1, enforce: 2 });
 const GENERATED_DIR_RE = /(?:^|\/)[Gg]enerated\//;
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|androidTest|cypress|e2e|integrationTest|uiTest|ohosTest)\//i;
 const TEST_FILE_RE = /(?:\.(?:test|spec|cy|e2e)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
-const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
-const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|kts|java|gradle|ets|ts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
-const JS_MODULE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|mts|cts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
+const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|kts|java|gradle|ets|ts|mts|cts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
 const APPLE_CODE_EXT_RE = /\.(?:swift|m|mm|h|hpp)$/;
 const XML_EXT_RE = /\.(?:xml|xaml|html|csproj|props|resw)$/;
 const TRAILER_VALUE_RE = /^non-ui-refactor\s*\(([^)\r\n]+)\)$/;
@@ -542,214 +543,10 @@ function maskCssStrings(src, { keepImportUrls = true } = {}) {
   return out;
 }
 
-/**
- * Remove erased TypeScript/ArkTS `import type` / `export type` clauses (and `type`-only named
- * specifiers) at code level so type-only references never satisfy runtime consumption.
- */
-function stripTypeOnlyImports(src) {
-  const rangesToBlank = [];
-  const n = src.length;
-  let i = 0;
-  let atStmtStart = true;
-  const readStr = (pos) => {
-    const q = src[pos];
-    let j = pos + 1;
-    while (j < n) {
-      if (src[j] === '\\' && j + 1 < n) { j += 2; continue; }
-      if (q !== '`' && src[j] === '\n') return j;
-      if (src[j++] === q) return j;
-    }
-    return n;
-  };
-  const skipWs = (pos) => { while (pos < n && /\s/.test(src[pos])) pos++; return pos; };
-  const skipInlineWs = (pos) => { while (pos < n && (src[pos] === ' ' || src[pos] === '\t')) pos++; return pos; };
-  const readModuleFrom = (pos) => {
-    let p = skipWs(pos);
-    if (!src.startsWith('from', p) || /[A-Za-z0-9_$]/.test(src[p + 4] ?? '')) return null;
-    p = skipWs(p + 4);
-    if (src[p] !== '"' && src[p] !== "'") return null;
-    let end = readStr(p);
-    end = skipInlineWs(end);
-    if (src[end] === ';') end++;
-    return end;
-  };
-  const skipAngleGroup = (pos) => {
-    if (src[pos] !== '<') return pos;
-    let j = pos + 1;
-    let d = 1;
-    while (j < n && d > 0) {
-      const c = src[j];
-      if (c === '"' || c === "'" || c === '`') { j = readStr(j); continue; }
-      if (c === '<') d++;
-      else if (c === '>') d--;
-      j++;
-    }
-    return d === 0 ? j : pos;
-  };
-  const matchTypeAliasHeader = (pos) => {
-    const m = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(pos));
-    if (!m) return null;
-    let p = skipWs(pos + m[0].length);
-    if (src[p] === '<') {
-      const afterAngle = skipAngleGroup(p);
-      if (afterAngle === p) return null;
-      p = skipWs(afterAngle);
-    }
-    if (src[p] === '=' && src[p + 1] !== '=') return p + 1;
-    return null;
-  };
-  const scanTypeAliasEnd = (pos) => {
-    let j = pos;
-    let braceD = 0;
-    let brackD = 0;
-    let parenD = 0;
-    let angleD = 0;
-    let lastSig = '';
-    while (j < n) {
-      const c = src[j];
-      if (c === '"' || c === "'" || c === '`') { j = readStr(j); lastSig = '"'; continue; }
-      if (c === '{') { braceD++; j++; lastSig = c; continue; }
-      if (c === '}') { if (braceD > 0) braceD--; j++; lastSig = c; continue; }
-      if (c === '[') { brackD++; j++; lastSig = c; continue; }
-      if (c === ']') { if (brackD > 0) brackD--; j++; lastSig = c; continue; }
-      if (c === '(') { parenD++; j++; lastSig = c; continue; }
-      if (c === ')') { if (parenD > 0) parenD--; j++; lastSig = c; continue; }
-      if (c === '<') { angleD++; j++; lastSig = c; continue; }
-      if (c === '>' && angleD > 0 && lastSig !== '=') { angleD--; j++; lastSig = c; continue; }
-      if (braceD === 0 && brackD === 0 && parenD === 0 && angleD === 0) {
-        if (c === ';') return j + 1;
-        if (c === '\n') {
-          const prevSlice = src.slice(Math.max(0, j - 16), j).trimEnd();
-          const contPrev = /[=|&,:?]$/.test(prevSlice) || /(?<![A-Za-z0-9_$.])(?:extends|typeof|keyof|readonly|is|in|infer)$/.test(prevSlice);
-          const nextIdx = skipWs(j + 1);
-          const contNext = /^[|&?:]/.test(src.slice(nextIdx, nextIdx + 1));
-          if (!contPrev && !contNext) return j;
-        }
-      }
-      if (!/\s/.test(c)) lastSig = c;
-      j++;
-    }
-    return j;
-  };
-  while (i < n) {
-    const ch = src[i];
-    if (ch === '"' || ch === "'" || ch === '`') { i = readStr(i); atStmtStart = false; continue; }
-    if (ch === ';' || ch === '\n' || ch === '{' || ch === '}') { atStmtStart = true; i++; continue; }
-    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
-    const isKw = (kw) => src.startsWith(kw, i)
-      && (i === 0 || !/[A-Za-z0-9_$]/.test(src[i - 1]))
-      && !/[A-Za-z0-9_$]/.test(src[i + kw.length] ?? '');
-    // Case 0: standalone `type Name<T = ...> = ...` (non-exported TS/ArkTS type alias)
-    if (atStmtStart && isKw('type')) {
-      const rhs = matchTypeAliasHeader(i);
-      if (rhs !== null) {
-        const end = scanTypeAliasEnd(rhs);
-        rangesToBlank.push([i, end]);
-        i = end;
-        atStmtStart = true;
-        continue;
-      }
-    }
-    if (isKw('import') || isKw('export')) {
-      const kwEnd = i + 6;
-      const afterKw = skipWs(kwEnd);
-      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` / `export type Name<T = ...> = ...`
-      if (src.startsWith('type', afterKw) && /[\s{*'"`]/.test(src[afterKw + 4] ?? '')) {
-        if (src.startsWith('export', i)) {
-          const rhs = matchTypeAliasHeader(afterKw);
-          if (rhs !== null) {
-            const end = scanTypeAliasEnd(rhs);
-            rangesToBlank.push([i, end]);
-            i = end;
-            atStmtStart = true;
-            continue;
-          }
-        }
-        let j = afterKw + 4;
-        let braceDepth = 0;
-        let brackDepth = 0;
-        let parenDepth = 0;
-        let sawFrom = false;
-        while (j < n) {
-          if (src[j] === '"' || src[j] === "'" || src[j] === '`') {
-            j = readStr(j);
-            if (sawFrom && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) {
-              j = skipInlineWs(j);
-              if (src[j] === ';') j++;
-              break;
-            }
-            continue;
-          }
-          if (src[j] === '{') { braceDepth++; j++; continue; }
-          if (src[j] === '}') { if (braceDepth > 0) braceDepth--; j++; continue; }
-          if (src[j] === '[') { brackDepth++; j++; continue; }
-          if (src[j] === ']') { if (brackDepth > 0) brackDepth--; j++; continue; }
-          if (src[j] === '(') { parenDepth++; j++; continue; }
-          if (src[j] === ')') { if (parenDepth > 0) parenDepth--; j++; continue; }
-          if (braceDepth === 0 && brackDepth === 0 && parenDepth === 0 && /^from\s+["']/.test(src.slice(j, j + 16)) && (j === 0 || !/[A-Za-z0-9_$]/.test(src[j - 1]))) {
-            sawFrom = true;
-            j += 4;
-            continue;
-          }
-          if (src[j] === ';' && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) { j++; break; }
-          if (src[j] === '\n' && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) {
-            const look = skipWs(j + 1);
-            if (!/^from\s+["']/.test(src.slice(look, look + 16)) && src[look] !== '{' && !sawFrom) break;
-          }
-          j++;
-        }
-        rangesToBlank.push([i, j]);
-        i = j;
-        atStmtStart = true;
-        continue;
-      }
-      // Case 2: `import { ... } from '...'` / `export { ... } from '...'` with inline `type Foo` specifiers
-      if (src[afterKw] === '{') {
-        const closeBrace = src.indexOf('}', afterKw + 1);
-        if (closeBrace !== -1) {
-          const end = readModuleFrom(closeBrace + 1);
-          if (end !== null) {
-            const inner = src.slice(afterKw + 1, closeBrace);
-            const parts = inner.split(',').map((s) => s.trim()).filter(Boolean);
-            const valueParts = parts.filter((s) => !/^type\s+/.test(s));
-            if (parts.length > 0 && valueParts.length === 0) {
-              rangesToBlank.push([i, end]);
-            } else if (valueParts.length < parts.length) {
-              let cursor = afterKw + 1;
-              for (const seg of inner.split(',')) {
-                const segStart = cursor;
-                const segEnd = cursor + seg.length;
-                if (/^\s*type\s+/.test(seg)) rangesToBlank.push([segStart, segEnd]);
-                cursor = segEnd + 1;
-              }
-            }
-            i = end;
-            atStmtStart = true;
-            continue;
-          }
-        }
-      }
-    }
-    atStmtStart = false;
-    i++;
-  }
-  if (rangesToBlank.length === 0) return src;
-  let out = '';
-  let last = 0;
-  for (const [s, e] of rangesToBlank) {
-    if (s < last) continue;
-    out += src.slice(last, s);
-    out += src.slice(s, e).replace(/[^\n]/g, ' ');
-    last = e;
-  }
-  return out + src.slice(last);
-}
-
 function stripForConsumption(rel, raw) {
   if (CODE_LANG_EXT_RE.test(rel)) {
     const lang = langForConsumption(rel);
-    let stripped = stripComments(raw, { lang });
-    if (/\.(?:ts|tsx|ets)$/.test(rel)) stripped = stripTypeOnlyImports(stripped);
+    const stripped = stripComments(raw, { lang });
     return { stripped, codeOnly: maskStrings(stripped, { lang }), lang };
   }
   if (rel.endsWith('.json5')) {
@@ -1017,38 +814,35 @@ function extractArtifactKeys(repoRoot, rel, readErrors) {
   return null;
 }
 
-function isJsImportOrRequire(hit, targetRe, { isTs = false, runtimeExports = null } = {}) {
-  if (!targetRe.test(hit.value)) return false;
-  const stmt = (hit.stmtBefore ?? hit.before).trimStart();
-  if (isTs && /(?:^|[^A-Za-z0-9_$])typeof\s+import\s*\(\s*$/.test(hit.before)) return false;
-  const isDynImport = /(?:^|[^A-Za-z0-9_$])import\s*\(\s*$/.test(hit.before);
-  const isRequire = /(?:^|[^A-Za-z0-9_$])require\s*\(\s*$/.test(hit.before);
-  if (isDynImport || isRequire) {
-    if (!/^\s*[,)]/.test(hit.after)) return false;
-    // Reject TS type queries like `import('./mod').SpinaAdaptiveLayout` (dynamic import returns a Promise, not require()).
-    if (isTs && isDynImport && /^\s*\)\s*\.\s*(?!then\b|catch\b|finally\b)[A-Za-z_$]/.test(hit.after)) return false;
-    return true;
-  }
-  if (/^import\s+$/.test(stmt)) return true;
-  if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
-    if (/^(?:import|export)\s+type\b/.test(stmt)) return false;
-    if (!/^(?:import|export)\b/.test(stmt)) return false;
-    // For typed generated TS/ETS modules, ignore named-only imports that contain zero runtime value exports
-    // (e.g. `import { SpinaAdaptiveLayout } from '...'; export type Layout = SpinaAdaptiveLayout;`).
-    if (isTs && runtimeExports) {
-      const namedM = /^(?:import|export)\s*\{([^}]*)\}\s*from\s+$/.exec(stmt);
-      if (namedM) {
-        const names = namedM[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean);
-        return names.some((nm) => runtimeExports.has(nm));
-      }
+const SPINA_DEFAULTS_RT = new Set(['SPINA_DEFAULTS']);
+const SPINA_HARMONY_BRIDGE_RT = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS', 'SpinaKernelBridge']);
+const SPINA_WEB_BRIDGE_RT = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS']);
+const SPINA_ADAPTIVE_RT = new Set(['SPINA_ADAPTIVE_BREAKPOINTS_PX', 'SPINA_COMPACT_HEIGHT_MAX_PX', 'tierSpecFor', 'classifyAdaptive', 'SpinaAdaptive']);
+
+function countAstModuleImports(ast, targetRe, { runtimeExports = null } = {}) {
+  if (!ast) return 0;
+  let count = 0;
+  for (const imp of ast.runtimeImports) {
+    if (!targetRe.test(imp.specifier)) continue;
+    if (imp.importedNames === null) { count++; continue; }
+    if (imp.importedNames.length === 0) {
+      if (!ast.isTs || runtimeExports === null) count++;
+      continue;
     }
-    return true;
+    if (!runtimeExports || imp.importedNames.some((nm) => runtimeExports.has(nm))) count++;
   }
-  return false;
+  return count;
+}
+
+function countAstIdentifiers(ast, names) {
+  if (!ast) return 0;
+  let total = 0;
+  for (const nm of names) total += ast.runtimeIdentifiers.get(nm) ?? 0;
+  return total;
 }
 
 function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
-  const { rel, stripped, codeOnly, lang, lits } = fileRec;
+  const { rel, stripped, codeOnly, lang, lits, ast = null } = fileRec;
   const base = path.posix.basename(relArtifact);
   const typeName = escapeRe(safeTypeName(config.app_name));
   const appPrefix = escapeRe(safeAppPrefix(config.app_name));
@@ -1056,15 +850,13 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   const isCss = rel.endsWith('.css');
   const isHtml = rel.endsWith('.html');
   const isXml = XML_EXT_RE.test(rel);
-  const isJs = JS_MODULE_EXT_RE.test(rel);
-  const isTs = /\.(?:ts|tsx|ets)$/.test(rel);
-  const jsOpts = { isTs };
 
   if (base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt') {
     return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`)) : 0;
   }
   if (base === 'SpinaTokens.generated.ets') {
-    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|Font|Motion)Tokens\\b`)) : 0;
+    const rawType = safeTypeName(config.app_name);
+    return ast ? countAstIdentifiers(ast, ['Color', 'Space', 'Radius', 'Shadow', 'Font', 'Motion'].map((s) => `${rawType}${s}Tokens`)) : 0;
   }
   if (base === 'SpinaTokens.generated.xaml') {
     if (isXml) {
@@ -1081,7 +873,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
         + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
         + countRegex(codeOnly, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
     }
-    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-tokens\.generated\.css$/, jsOpts)).length;
+    if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-tokens\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
     return 0;
   }
@@ -1093,7 +885,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
         + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)`))
         + countRegex(codeOnly, /\.spina-size-(?:cover|compact|medium-fold|expanded|wide)\b/);
     }
-    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated\.css$/, jsOpts)).length;
+    if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-adaptive\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
     return 0;
   }
@@ -1123,15 +915,10 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return total;
   }
   if (base === 'color.json' || base === 'string.json') {
-    if (!artKeys?.keys?.length || (!rel.endsWith('.ets') && !isJs)) return 0;
+    if (!artKeys?.keys?.length || !ast) return 0;
     const prefix = base === 'color.json' ? 'app.color.' : 'app.string.';
     const keySet = new Set(artKeys.keys);
-    return lits.filter((h) => (
-      /(?:^|[^A-Za-z0-9_$])\$r\s*\(\s*$/.test(h.before)
-      && /^\s*[,)]/.test(h.after)
-      && h.value.startsWith(prefix)
-      && keySet.has(h.value.slice(prefix.length))
-    )).length;
+    return ast.dollarRCalls.filter((v) => v.startsWith(prefix) && keySet.has(v.slice(prefix.length))).length;
   }
   if (base === 'Resources.resw') {
     if (!artKeys?.keys?.length) return 0;
@@ -1158,23 +945,24 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
       : 0;
   }
   if (base === 'i18n.generated.json') {
-    return isJs ? lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)i18n\.generated\.json$/, jsOpts)).length : 0;
+    return ast ? countAstModuleImports(ast, /(?:^|\/)i18n\.generated\.json$/) : 0;
   }
-  if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.generated.ets' || base === 'SpinaDefaults.g.cs') {
+  if (base === 'SpinaDefaults.generated.ets') {
+    return ast ? countAstIdentifiers(ast, ['SpinaDefaults']) : 0;
+  }
+  if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaDefaults\b/) : 0;
   }
   if (base === 'spina_defaults.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_defaults\b/) : 0;
   if (base === 'spina-defaults.generated.ts') {
-    if (!isJs) return 0;
-    const rt = new Set(['SPINA_DEFAULTS']);
-    return countRegex(codeOnly, /\bSPINA_DEFAULTS\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
+    if (!ast) return 0;
+    return countAstIdentifiers(ast, SPINA_DEFAULTS_RT)
+      + countAstModuleImports(ast, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/, { runtimeExports: SPINA_DEFAULTS_RT });
   }
   if (base === 'SpinaKernelBridge.generated.ets') {
-    if (!rel.endsWith('.ets') && !isJs) return 0;
-    const rt = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS', 'SpinaKernelBridge']);
-    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelBridge)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { ...jsOpts, runtimeExports: rt })).length;
+    if (!ast) return 0;
+    return countAstIdentifiers(ast, SPINA_HARMONY_BRIDGE_RT)
+      + countAstModuleImports(ast, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { runtimeExports: SPINA_HARMONY_BRIDGE_RT });
   }
   if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaKernelBridge\b/) : 0;
@@ -1183,22 +971,23 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return isXml ? countRegex(stripped, /<Import\b[^>]*\bProject\s*=\s*["'][^"']*SpinaKernelBridge\.props["']/i) : 0;
   }
   if (base === 'spina-kernel-bridge.generated.ts') {
-    if (!isJs) return 0;
-    const rt = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS']);
-    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
+    if (!ast) return 0;
+    return countAstIdentifiers(ast, SPINA_WEB_BRIDGE_RT)
+      + countAstModuleImports(ast, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, { runtimeExports: SPINA_WEB_BRIDGE_RT });
   }
-  if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') {
+  if (base === 'SpinaAdaptive.generated.ets') {
+    return ast ? countAstIdentifiers(ast, ['SpinaAdaptive', 'classifyAdaptive']) : 0;
+  }
+  if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
   }
   if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
   if (base === 'spina-adaptive.generated.ts') {
-    if (!isJs) return 0;
-    const rt = new Set(['SPINA_ADAPTIVE_BREAKPOINTS_PX', 'SPINA_COMPACT_HEIGHT_MAX_PX', 'tierSpecFor', 'classifyAdaptive', 'SpinaAdaptive']);
-    return countRegex(codeOnly, /\b(?:classifyAdaptive|tierSpecFor|SPINA_ADAPTIVE_BREAKPOINTS_PX|SPINA_COMPACT_HEIGHT_MAX_PX|SpinaAdaptive)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
+    if (!ast) return 0;
+    return countAstIdentifiers(ast, SPINA_ADAPTIVE_RT)
+      + countAstModuleImports(ast, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/, { runtimeExports: SPINA_ADAPTIVE_RT });
   }
-  return lang === 'toml' || lang === 'data' || lang === 'po' ? 0 : countRegex(codeOnly || stripped, new RegExp(escapeRe(base)));
+  return ast || lang === 'toml' || lang === 'data' || lang === 'po' ? 0 : countRegex(codeOnly || stripped, new RegExp(escapeRe(base)));
 }
 
 function artifactPlatforms(rel, p) {
@@ -1288,10 +1077,15 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       if (genSet.has(rel) || isManagedOutputPath(rel, config)) continue;
       const subRel = rel.slice(prefix.length);
       if (GENERATED_DIR_RE.test(subRel) || TEST_DIR_RE.test(subRel) || TEST_FILE_RE.test(rel)) continue;
+      if (isDeclarationFile(rel)) continue;
       if (!SCANNABLE_EXT_RE.test(rel)) continue;
       if (otherAppleSeg && subRel.split('/').slice(0, -1).some((s) => s.toLowerCase() === otherAppleSeg)) continue;
       const raw = readSourceRaw(abs, rel);
       if (raw === null) continue;
+      if (isJsAstPath(rel)) {
+        records.push({ rel, stripped: '', codeOnly: '', lang: 'js-ast', lits: [], ast: extractJsAstFacts(rel, raw) });
+        continue;
+      }
       let { stripped, codeOnly, lang } = stripForConsumption(rel, raw);
       if ((platform === 'macos' || platform === 'ios') && APPLE_CODE_EXT_RE.test(rel)) {
         stripped = filterApplePlatformDirectives(stripped, platform);
@@ -1300,7 +1094,7 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       const lits = (lang !== 'toml' && lang !== 'data' && lang !== 'po' && lang !== 'xml' && lang !== 'css')
         ? scanCodeStringLiterals(stripped, lang)
         : [];
-      records.push({ rel, stripped, codeOnly, lang, lits });
+      records.push({ rel, stripped, codeOnly, lang, lits, ast: null });
     }
     filesByPlatform.set(cacheKey, records);
     return records;

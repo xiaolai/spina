@@ -1138,3 +1138,169 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('v0.4.0 AST regression matrix: R4 P0/P1, DEC-435, import/require, ambient/props, ArkTS .ets, .mts/.cts', () => {
+  const root = mkTmp();
+  const webCheck = (name, files) => {
+    const dir = initGitApp(root, name, ['--archetype', 'daemon', '--platforms', 'web']);
+    fs.appendFileSync(path.join(dir, 'spina.toml'), '\n[renderers.web]\nconsumption_check = "enforce"\n');
+    const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'))).config;
+    for (const [rel, body] of Object.entries(files)) wf(dir, rel, body);
+    const res = checkConsumption(dir, cfg, { mode: 'release' });
+    const failed = new Set(res.checks.filter((c) => c.verdict !== 'PASS').map((c) => path.posix.basename(c.artifact)));
+    return { res, failed };
+  };
+  const harmonyCheck = (name, files) => {
+    const dir = initGitApp(root, name, ['--archetype', 'inproc', '--platforms', 'harmony']);
+    fs.appendFileSync(path.join(dir, 'spina.toml'), '\n[renderers.harmony]\nconsumption_check = "enforce"\n');
+    const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'))).config;
+    for (const [rel, body] of Object.entries(files)) wf(dir, rel, body);
+    const res = checkConsumption(dir, cfg, { mode: 'release' });
+    const failed = new Set(res.checks.filter((c) => c.verdict !== 'PASS').map((c) => path.posix.basename(c.artifact)));
+    return { res, failed };
+  };
+  try {
+    // 1. R4 P0: defaulted generic type alias -> FAIL
+    const r1 = webCheck('ast-r4-p0', {
+      'web/src/app.ts': 'type Defaults<T = typeof SPINA_DEFAULTS> = T;\nexport type { Defaults };\n',
+    });
+    assert.ok(r1.failed.has('spina-defaults.generated.ts'));
+
+    // 2. R4 P1s: quoted named import PASS; empty {} in .ts value module FAIL; empty {} CSS/JSON PASS; TSX generic arrow PASS; interface extends / type alias FAIL
+    const r2Fail = webCheck('ast-r4-p1-fail', {
+      'web/src/empty.ts': "import {} from '../generated/spina-defaults.generated';\n",
+      'web/src/iface.ts': 'interface Foo extends SpinaAdaptiveLayout {}\nexport type L = SpinaAdaptiveLayout;\nexport type { Foo };\n',
+    });
+    assert.ok(r2Fail.failed.has('spina-defaults.generated.ts'));
+    assert.ok(r2Fail.failed.has('spina-adaptive.generated.ts'));
+
+    const r2Pass = webCheck('ast-r4-p1-pass', {
+      'web/src/quoted.ts': "import { \"SPINA_DEFAULTS\" as d } from '../generated/spina-defaults.generated';\nexport const x = d;\n",
+      'web/src/css.ts': "import {} from '../generated/spina-tokens.generated.css';\n",
+      'web/src/json.mjs': "import {} from '../generated/i18n.generated.json';\n",
+      'web/src/view.tsx': 'export const View = () => <Table<() => void> data={classifyAdaptive(1024, 768)} />;\n',
+    });
+    assert.ok(!r2Pass.failed.has('spina-defaults.generated.ts'), JSON.stringify(r2Pass.res.errors));
+    assert.ok(!r2Pass.failed.has('spina-tokens.generated.css'), JSON.stringify(r2Pass.res.errors));
+    assert.ok(!r2Pass.failed.has('i18n.generated.json'), JSON.stringify(r2Pass.res.errors));
+    assert.ok(!r2Pass.failed.has('spina-adaptive.generated.ts'), JSON.stringify(r2Pass.res.errors));
+
+    // 3. DEC-435 P0-1: .d.ts / .d.cts / .d.mts ignored completely
+    const r3 = webCheck('ast-decl', {
+      'web/src/a.d.ts': "import '../generated/spina-defaults.generated';\nexport const x: typeof SPINA_DEFAULTS;\n",
+      'web/src/b.d.cts': "import '../generated/i18n.generated.json';\nexport const y: typeof SPINA_DEFAULTS;\n",
+      'web/src/c.d.mts': "import '../generated/spina-tokens.generated.css';\nexport const z: typeof classifyAdaptive;\n",
+    });
+    assert.ok(r3.failed.has('spina-defaults.generated.ts'));
+    assert.ok(r3.failed.has('i18n.generated.json'));
+    assert.ok(r3.failed.has('spina-tokens.generated.css'));
+    assert.ok(r3.failed.has('spina-adaptive.generated.ts'));
+
+    // 4. DEC-435 P0-2: regex/division -> FAIL
+    const r4 = webCheck('ast-regex-div', {
+      'web/src/app.ts': "export const a = 10 / /typeof import('../generated/i18n.generated.json')/;\nexport const b = /a/ / 2;\n",
+    });
+    assert.ok(r4.failed.has('i18n.generated.json'));
+
+    // 5. DEC-435 P0-3: nested template literal text FAIL vs interpolation PASS
+    const r5Fail = webCheck('ast-tpl-fail', {
+      'web/src/app.ts': 'export const s = `outer ${`inner`} SPINA_DEFAULTS`;\n',
+    });
+    assert.ok(r5Fail.failed.has('spina-defaults.generated.ts'));
+    const r5Pass = webCheck('ast-tpl-pass', {
+      'web/src/app.ts': 'export const s = `outer ${`${SPINA_DEFAULTS}`}`;\n',
+    });
+    assert.ok(!r5Pass.failed.has('spina-defaults.generated.ts'));
+
+    // 6. DEC-435 P1-6: Unicode enum & constructor parameter properties -> PASS
+    const r6 = webCheck('ast-unicode', {
+      'web/src/app.ts': 'enum Café { A }\nexport class C { constructor(public naïve = SPINA_DEFAULTS) {} }\nexport { Café };\n',
+    });
+    assert.ok(!r6.failed.has('spina-defaults.generated.ts'));
+
+    // 7. Import/require precision
+    const r7Fail = webCheck('ast-imp-fail', {
+      'web/src/app.ts': [
+        "type M = typeof import('../generated/i18n.generated.json');",
+        "type L = import('../generated/spina-adaptive.generated').SpinaAdaptiveLayout;",
+        "export const q = obj.require('../generated/i18n.generated.json');",
+        'export type { M, L };',
+      ].join('\n'),
+    });
+    assert.ok(r7Fail.failed.has('i18n.generated.json'));
+    assert.ok(r7Fail.failed.has('spina-adaptive.generated.ts'));
+
+    const r7Pass = webCheck('ast-imp-pass', {
+      'web/src/rt.mjs': "export const t = typeof import('../generated/i18n.generated.json', { with: { type: 'json' } });\n",
+      'web/src/dyn.ts': "export const p = import('../generated/spina-adaptive.generated').then((m) => m);\n",
+      'web/src/req.cjs': "export const messages = require('../generated/i18n.generated.json').messages;\n",
+    });
+    assert.ok(!r7Pass.failed.has('i18n.generated.json'));
+    assert.ok(!r7Pass.failed.has('spina-adaptive.generated.ts'));
+
+    // 8. Ambient declare & object property key FAIL; shorthand property PASS
+    const r8Fail = webCheck('ast-ambient-fail', {
+      'web/src/app.ts': 'declare const SPINA_DEFAULTS: unknown;\nexport const o = { SPINA_DEFAULTS: 1 };\n',
+    });
+    assert.ok(r8Fail.failed.has('spina-defaults.generated.ts'));
+    const r8Pass = webCheck('ast-shorthand-pass', {
+      'web/src/app.ts': 'export const o = { SPINA_DEFAULTS };\n',
+    });
+    assert.ok(!r8Pass.failed.has('spina-defaults.generated.ts'));
+
+    // 9. ArkTS .ets: struct variants, trailing closure $r, fake template/comment, multiline import type FAIL vs runtime PASS
+    const r9Fail = harmonyCheck('ast-ets-fail', {
+      'harmony/entry/src/main/ets/pages/Fake.ets': [
+        'import type {',
+        '  SPINA_KERNEL_SYMBOLS,',
+        "} from '../../../../generated/SpinaKernelBridge.generated';",
+        'export type S = typeof SPINA_KERNEL_SYMBOLS;',
+        'const tpl = `',
+        'struct Fake {',
+        "  build() { Text($r('app.string.app_title')); Text($r('app.color.spina_primary')); }",
+        '}',
+        '`;',
+        "// $r('app.string.app_title') $r('app.color.spina_primary')",
+      ].join('\n'),
+    });
+    assert.ok(r9Fail.failed.has('SpinaKernelBridge.generated.ets'));
+    assert.ok(r9Fail.failed.has('string.json'));
+    assert.ok(r9Fail.failed.has('color.json'));
+
+    const r9Pass = harmonyCheck('ast-ets-pass', {
+      'harmony/entry/src/main/ets/pages/Home.ets': [
+        '@Entry @Component',
+        'struct Home {',
+        '  build() {',
+        '    Column({ space: 8 }) {',
+        "      Text($r('app.string.app_title'))",
+        "      Row() { Text('x').backgroundColor($r('app.color.spina_primary')) }",
+        '    }',
+        '  }',
+        '}',
+        'export struct Named { build() {} }',
+        'export default struct Def implements IPage { build() { const k = SpinaKernelBridge; } }',
+      ].join('\n'),
+    });
+    assert.ok(!r9Pass.failed.has('string.json'), JSON.stringify(r9Pass.res.errors));
+    assert.ok(!r9Pass.failed.has('color.json'), JSON.stringify(r9Pass.res.errors));
+    assert.ok(!r9Pass.failed.has('SpinaKernelBridge.generated.ets'), JSON.stringify(r9Pass.res.errors));
+
+    // 10. .mts & .cts: type-only FAIL vs runtime PASS
+    const r10Fail = webCheck('ast-mts-cts-fail', {
+      'web/src/a.mts': "import type { SPINA_DEFAULTS } from '../generated/spina-defaults.generated';\nexport type D = typeof SPINA_DEFAULTS;\n",
+      'web/src/b.cts': "import type i18n from '../generated/i18n.generated.json';\nexport type I = typeof i18n;\n",
+    });
+    assert.ok(r10Fail.failed.has('spina-defaults.generated.ts'));
+    assert.ok(r10Fail.failed.has('i18n.generated.json'));
+
+    const r10Pass = webCheck('ast-mts-cts-pass', {
+      'web/src/a.mts': "import { SPINA_DEFAULTS } from '../generated/spina-defaults.generated';\nexport const d = SPINA_DEFAULTS;\n",
+      'web/src/b.cts': "const i18n = require('../generated/i18n.generated.json');\nexport const m = i18n;\n",
+    });
+    assert.ok(!r10Pass.failed.has('spina-defaults.generated.ts'));
+    assert.ok(!r10Pass.failed.has('i18n.generated.json'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

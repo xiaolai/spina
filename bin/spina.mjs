@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Spina v0.3.2 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
- * Declarative noun-verb command table. Zero external dependencies. Zero `--skip-*` flags.
+ * Spina v0.4.0 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
+ * Declarative noun-verb command table. Zero runtime dependencies in shipped apps;
+ * bundles pure-JS TypeScript 5.9.3 parser (Apache-2.0) for static AST consumption checks. Zero `--skip-*` flags.
  */
 
 import fs from 'node:fs';
