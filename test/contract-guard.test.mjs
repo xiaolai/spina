@@ -633,6 +633,63 @@ test('[renderers.<platform>] test_cmd executes in spina gate run, verifies SHA-b
     const cleanChk = runCheck(dir, { mode: 'dev' });
     assert.equal(cleanChk.invariants.INV_VARIANCE_HONESTY.verdict, 'NOT_APPLICABLE');
     assert.equal(cleanChk.invariants.INV_CONTRACT_CONSUMPTION.verdict, 'NOT_APPLICABLE');
+
+    // Regression [P1]: corrupt/missing/symlink --renderer-receipts must FAIL verdict & skip executing test_cmd
+    const markerFile = path.join(root, 'should-not-run.marker');
+    const markerCmd = `node -e "require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'ran')"`;
+    fs.writeFileSync(path.join(dir, 'spina.toml'), fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8').replace(JSON.stringify(badCmd), JSON.stringify(markerCmd)));
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-m', 'chore: marker renderer test_cmd']);
+
+    const corruptPath = path.join(root, 'corrupt.json');
+    fs.writeFileSync(corruptPath, '{not json');
+    const missingPath = path.join(root, 'does-not-exist.json');
+    const symPath = path.join(root, 'sym-receipt.json');
+    fs.symlinkSync(extReceipt, symPath);
+
+    for (const badPath of [corruptPath, missingPath, symPath]) {
+      const r = runGate(dir, { mode: 'release', rendererReceiptsPath: badPath });
+      assert.equal(r.ok, false, `bad receipt ${badPath} must return ok=false`);
+      assert.equal(r.verdict, 'FAIL', `bad receipt ${badPath} must set verdict=FAIL`);
+      assert.equal(r.receipt.verdict, 'FAIL');
+      assert.equal(r.receipt.renderer_tests.length, 0);
+      assert.equal(fs.existsSync(markerFile), false, `test_cmd must NOT execute when --renderer-receipts fails (${badPath})`);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Regression [P1/P2]: Rust consumption requires spina_defaults/spina_adaptive and ignores *_test.rs', () => {
+  const root = mkTmp();
+  try {
+    const dir = initGitApp(root, 'rust-cons-app', ['--archetype', 'daemon', '--platforms', 'linux']);
+    const baseToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
+    wf(dir, 'spina.toml', `${baseToml}\n[renderers.linux]\nconsumption_check = "enforce"\n`);
+    const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'))).config;
+
+    // Bare DEFAULT_FOO + classify() must NOT satisfy consumption
+    wf(dir, 'linux/src/main.rs', 'const DEFAULT_FOO: i32 = 1; fn classify(x: i32) -> i32 { x } fn main() { let _ = (DEFAULT_FOO, classify(1)); }\n');
+    wf(dir, 'linux/src/style.css', 'window { /* spina-tokens.generated.css */ background: url("generated/spina-tokens.generated.css"); }\n');
+    wf(dir, 'linux/src/app.c', 'void f() { gettext("hi"); }\n');
+    wf(dir, 'linux/src/adp.css', 'window.spina-size-compact { color: red; }\n');
+    const bareFail = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(bareFail.ok, false);
+    assert.ok(bareFail.errors.some((e) => e.includes('spina_defaults.rs')));
+    assert.ok(bareFail.errors.some((e) => e.includes('spina_adaptive.rs')));
+
+    // *_test.rs outside tests/ must be ignored as a test fixture
+    wf(dir, 'linux/src/wiring_test.rs', 'fn t() { let _ = (spina_defaults::DEFAULT_TIMEOUT_MS, spina_adaptive::classify(0.0, 0.0)); }\n');
+    const testIgnored = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(testIgnored.ok, false);
+    assert.ok(testIgnored.errors.some((e) => e.includes('spina_defaults.rs')));
+    assert.ok(testIgnored.errors.some((e) => e.includes('spina_adaptive.rs')));
+
+    // Real non-test runtime references to spina_defaults:: and spina_adaptive:: PASS
+    wf(dir, 'linux/src/main.rs', 'fn main() { let _ = spina_defaults::DEFAULT_TIMEOUT_MS; let _ = spina_adaptive::classify(800.0, 600.0); }\n');
+    const okRes = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(okRes.ok, true, JSON.stringify(okRes.errors));
+    assert.equal(okRes.verdict, 'PASS');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -137,72 +137,78 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
 
   if (configuredRenderers.length > 0) {
     let importedEntries = [];
-    if (rendererReceiptsPath) {
-      const imp = loadRendererReceipts(rendererReceiptsPath);
-      if (!imp.ok) errors.push(imp.error);
-      else importedEntries = imp.entries;
-    }
-
     const rendererTests = [];
     let rendererFail = false;
     let rendererUnprov = false;
     let executedAny = false;
-    for (const pl of configuredRenderers) {
-      const cmd = config.renderers[pl].test_cmd;
-      const cmdSha = sha256String(cmd);
-      const matched = findMatchingRendererReceipt(importedEntries, {
-        platform: pl,
-        repoSha: gs.repoSha,
-        contractSha,
-        commandSha: cmdSha,
-      });
-      if (matched) {
-        rendererTests.push(matched);
-        continue;
-      }
-      if (mode === 'release' || runRenderers) {
-        executedAny = true;
-        let exitCode = 0;
-        let runErr = null;
-        try {
-          execFileSync('/bin/sh', ['-c', cmd], {
-            cwd: repoRoot,
-            env: cleanGitEnv(),
-            timeout: 300000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-          });
-        } catch (err) {
-          exitCode = Number.isInteger(err?.status) ? err.status : 1;
-          runErr = (err?.stderr || err?.message || `exit ${exitCode}`).toString().trim();
-        }
-        const entryBody = {
-          platform: pl,
-          command_sha256: cmdSha,
-          repo_sha: gs.repoSha,
-          contract_sha256: contractSha,
-          exit_code: exitCode,
-          ok: exitCode === 0,
-          ran_at: new Date().toISOString(),
-        };
-        rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
-        if (exitCode !== 0) {
-          rendererFail = true;
-          errors.push(`renderer test_cmd failed for ${pl} (exit ${exitCode})${runErr ? `: ${runErr.slice(0, 200)}` : ''}`);
-        }
+    if (rendererReceiptsPath) {
+      const imp = loadRendererReceipts(rendererReceiptsPath);
+      if (!imp.ok) {
+        rendererFail = true;
+        errors.push(imp.error);
       } else {
-        rendererUnprov = true;
-        warnings.push(`renderer test UNPROVISIONED for ${pl} (pass --run-renderers or --renderer-receipts)`);
-        const entryBody = {
+        importedEntries = imp.entries;
+      }
+    }
+
+    if (!rendererFail) {
+      for (const pl of configuredRenderers) {
+        const cmd = config.renderers[pl].test_cmd;
+        const cmdSha = sha256String(cmd);
+        const matched = findMatchingRendererReceipt(importedEntries, {
           platform: pl,
-          command_sha256: cmdSha,
-          repo_sha: gs.repoSha,
-          contract_sha256: contractSha,
-          exit_code: null,
-          ok: null,
-          status: 'UNPROVISIONED',
-          ran_at: null,
-        };
-        rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
+          repoSha: gs.repoSha,
+          contractSha,
+          commandSha: cmdSha,
+        });
+        if (matched) {
+          rendererTests.push(matched);
+          continue;
+        }
+        if (mode === 'release' || runRenderers) {
+          executedAny = true;
+          let exitCode = 0;
+          let runErr = null;
+          try {
+            execFileSync('/bin/sh', ['-c', cmd], {
+              cwd: repoRoot,
+              env: cleanGitEnv(),
+              timeout: 300000,
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+          } catch (err) {
+            exitCode = Number.isInteger(err?.status) ? err.status : 1;
+            runErr = (err?.stderr || err?.message || `exit ${exitCode}`).toString().trim();
+          }
+          const entryBody = {
+            platform: pl,
+            command_sha256: cmdSha,
+            repo_sha: gs.repoSha,
+            contract_sha256: contractSha,
+            exit_code: exitCode,
+            ok: exitCode === 0,
+            ran_at: new Date().toISOString(),
+          };
+          rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
+          if (exitCode !== 0) {
+            rendererFail = true;
+            errors.push(`renderer test_cmd failed for ${pl} (exit ${exitCode})${runErr ? `: ${runErr.slice(0, 200)}` : ''}`);
+          }
+        } else {
+          rendererUnprov = true;
+          warnings.push(`renderer test UNPROVISIONED for ${pl} (pass --run-renderers or --renderer-receipts)`);
+          const entryBody = {
+            platform: pl,
+            command_sha256: cmdSha,
+            repo_sha: gs.repoSha,
+            contract_sha256: contractSha,
+            exit_code: null,
+            ok: null,
+            status: 'UNPROVISIONED',
+            ran_at: null,
+          };
+          rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
+        }
       }
     }
 

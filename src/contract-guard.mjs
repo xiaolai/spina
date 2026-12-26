@@ -156,7 +156,7 @@ const GLOB_META_RE = /[*?[\]{}]/;
 const POLICY_MAP = Object.freeze({ unprovisioned: 0, warn: 1, enforce: 2 });
 const GENERATED_DIR_RE = /(?:^|\/)[Gg]enerated\//;
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
-const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.go)$/;
+const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
 const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
 const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|ets|ts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
 const XML_EXT_RE = /\.(?:xml|xaml|html|csproj|props|resw)$/;
@@ -468,13 +468,13 @@ function consumptionPatternFor(rel, config) {
   if (base.endsWith('.po')) return /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(/;
   if (base === 'i18n.generated.json') return /i18n\.generated\.json/;
   if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.generated.ets' || base === 'SpinaDefaults.g.cs') return /\bSpinaDefaults\b/;
-  if (base === 'spina_defaults.rs') return /\b(?:spina_defaults|DEFAULT_[A-Z0-9_]+)\b/;
+  if (base === 'spina_defaults.rs') return /\bspina_defaults\b/;
   if (base === 'spina-defaults.generated.ts') return /\b(?:SPINA_DEFAULTS|spina-defaults\.generated)\b/;
   if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.generated.ets' || base === 'SpinaKernelBridge.g.cs') return /\bSpinaKernelBridge\b/;
   if (base === 'SpinaKernelBridge.props') return /SpinaKernelBridge\.props/;
   if (base === 'spina-kernel-bridge.generated.ts') return /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelClient|spina-kernel-bridge\.generated)\b/;
   if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') return /\bSpinaAdaptive\b|\bclassifyAdaptive\b/;
-  if (base === 'spina_adaptive.rs') return /\b(?:spina_adaptive|classify)\b/;
+  if (base === 'spina_adaptive.rs') return /\bspina_adaptive\b/;
   if (base === 'spina-adaptive.generated.ts') return /\b(?:classifyAdaptive|SpinaAdaptive|spina-adaptive\.generated)\b/;
   return new RegExp(escapeRe(base));
 }
