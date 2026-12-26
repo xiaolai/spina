@@ -21,6 +21,10 @@ const VARIANCE_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 const CONTRACT_KEY_RE = /^[a-zA-Z0-9_.-]+$/;
 const GLOB_META_RE = /[*?[\]{}]/;
 
+const TOML_TOP_LEVEL_KEYS = new Set([
+  'schema_version', 'spina_version', 'app_name', 'archetype', 'platforms',
+  'core', 'contracts', 'guards', 'adaptive', 'viewports', 'ui_surfaces', 'renderers', 'paths',
+]);
 const ALL_PLATFORMS = new Set(['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web']);
 const DEFAULT_PLATFORMS = ['macos', 'ios', 'android', 'web'];
 const CELL_COUNT_KEYS = ['total', 'pass', 'fail', 'not_applicable', 'unprovisioned'];
@@ -736,12 +740,12 @@ function inspectReviewSnapshot(doc, dupKey) {
       detail: `Invalid check.mode "${check.mode}" (expected "dev" or "release").`,
     });
   }
-  if (!isPlainObject(check.cell_matrix) || !isPlainObject(check.cell_matrix.counts) || !Number.isInteger(check.cell_matrix.counts.fail) || check.cell_matrix.counts.fail < 0) {
+  if (!isPlainObject(check.cell_matrix) || !isPlainObject(check.cell_matrix.counts) || !CELL_COUNT_KEYS.every((ck) => Number.isInteger(check.cell_matrix.counts[ck]) && check.cell_matrix.counts[ck] >= 0)) {
     findings.push({
       id: 'SPINA-SNAPSHOT-INCOMPLETE',
       anchor: extAnchor('integrity/cell_matrix'),
       severity: 'blocking',
-      detail: 'Snapshot is missing valid check.cell_matrix.counts.fail integer.',
+      detail: 'Snapshot is missing valid non-negative integer check.cell_matrix.counts fields.',
     });
   }
 
@@ -932,16 +936,48 @@ function inspectReviewSnapshot(doc, dupKey) {
     }
   }
 
-  if (Number.isInteger(cellMatrix.counts?.fail) && cellMatrix.counts.fail > 0 && invariants.INV_NO_SILENT_SKIP?.ok === true) {
+  const matrixFailCells = cells.filter((c) => isPlainObject(c) && c.status === 'FAIL');
+  for (const fc of matrixFailCells) {
+    const row = sanitizeAnchorSeg(fc.row, 'row');
+    const col = sanitizeAnchorSeg(fc.col, 'col');
+    findings.push({
+      id: 'SPINA-CELL-FAIL',
+      anchor: extAnchor(`cell/${row}/${col}`),
+      severity: 'blocking',
+      detail: `FAIL cell ${fc.axis || 'matrix'}:${fc.row}/${fc.col}.`,
+    });
+  }
+  const countsFail = Number.isInteger(cellMatrix.counts?.fail) ? cellMatrix.counts.fail : 0;
+  const countsUnprov = Number.isInteger(cellMatrix.counts?.unprovisioned) ? cellMatrix.counts.unprovisioned : 0;
+  if (countsFail > 0 && matrixFailCells.length === 0 && invariants.INV_NO_SILENT_SKIP?.ok === true) {
     findings.push({
       id: 'SPINA-CELL-FAIL',
       anchor: extAnchor('cell/fail'),
       severity: 'blocking',
-      detail: `cell_matrix reports ${cellMatrix.counts.fail} failing cell(s) despite INV_NO_SILENT_SKIP ok=true.`,
+      detail: `cell_matrix reports ${countsFail} failing cell(s) despite INV_NO_SILENT_SKIP ok=true.`,
     });
   }
-  if (check.ok === false && !findings.some((f) => f.severity === 'blocking')) {
-    const fallbackErr = Array.isArray(check.errors) && check.errors.length > 0 ? check.errors.join('; ') : 'Snapshot check.ok is false.';
+  if (countsUnprov !== unprovCells.length) {
+    findings.push({
+      id: 'SPINA-MATRIX-INCONSISTENT',
+      anchor: extAnchor('integrity/cell_matrix'),
+      severity: 'blocking',
+      detail: `cell_matrix.counts.unprovisioned (${countsUnprov}) does not match unprovisioned cell entries (${unprovCells.length}).`,
+    });
+  }
+  if (mode === 'release' && countsUnprov > 0 && unprovCells.length === 0) {
+    findings.push({
+      id: 'SPINA-CELL-UNPROVISIONED',
+      anchor: extAnchor('cell/unprovisioned'),
+      severity: 'blocking',
+      detail: `Release snapshot reports ${countsUnprov} UNPROVISIONED cell(s).`,
+    });
+  }
+  const matrixVerdictFail = invariants.INV_NO_SILENT_SKIP?.verdict === 'FAIL';
+  if ((check.ok === false || matrixVerdictFail) && !findings.some((f) => f.severity === 'blocking')) {
+    const fallbackErr = Array.isArray(check.errors) && check.errors.length > 0
+      ? check.errors.join('; ')
+      : (matrixVerdictFail ? 'INV_NO_SILENT_SKIP.verdict is FAIL.' : 'Snapshot check.ok is false.');
     findings.push({
       id: 'SPINA-CHECK-FAIL',
       anchor: extAnchor('integrity/check'),
@@ -950,7 +986,7 @@ function inspectReviewSnapshot(doc, dupKey) {
     });
   }
 
-  const hasBlocking = findings.some((f) => f.severity === 'blocking') || check.ok !== true;
+  const hasBlocking = findings.some((f) => f.severity === 'blocking') || check.ok !== true || matrixVerdictFail;
   const rawVerdict = invariants.INV_NO_SILENT_SKIP?.verdict
     ?? (hasBlocking ? 'FAIL' : (unprovCells.length > 0 ? 'PASS_WITH_UNPROVISIONED' : 'PASS'));
   const verdict = hasBlocking ? 'FAIL' : rawVerdict;
@@ -1025,10 +1061,14 @@ function inspectGateReceipt(doc, dupKey) {
   const items = [];
   const cellFailCount = doc.cell_counts.fail;
   const unprovCount = doc.cell_counts.unprovisioned;
-  const expectedFail = cellFailCount > 0 || doc.invariant_fail || (doc.mode === 'release' && (unprovCount > 0 || doc.unprovisioned_cells.length > 0 || doc.dirty));
+  const rendererTests = Array.isArray(doc.renderer_tests) ? doc.renderer_tests : [];
+  const rendererFail = rendererTests.some((rt) => rt.ok !== true && rt.status !== 'UNPROVISIONED');
+  const rendererUnprov = rendererTests.some((rt) => rt.status === 'UNPROVISIONED');
+  const hasAnyUnprov = unprovCount > 0 || doc.unprovisioned_cells.length > 0 || rendererUnprov;
+  const expectedFail = cellFailCount > 0 || doc.invariant_fail || rendererFail || (doc.mode === 'release' && (hasAnyUnprov || doc.dirty));
   const expectedVerdict = expectedFail
     ? 'FAIL'
-    : ((unprovCount > 0 || doc.unprovisioned_cells.length > 0) ? 'PASS_WITH_UNPROVISIONED' : 'PASS');
+    : (hasAnyUnprov ? 'PASS_WITH_UNPROVISIONED' : 'PASS');
 
   if (unprovCount !== doc.unprovisioned_cells.length) {
     findings.push({
@@ -1165,6 +1205,11 @@ function inspectSpinaToml(parsed, fileName) {
     return { status: 'FAIL', findings, summary: `Invalid ${fileName}: ${parsed.error}`, meta: { app_name: 'unknown', spina_version: 'unknown', lock_version: 'n/a', contract_sha256: 'none', mode: 'dev', verdict: 'FAIL', invariants_failed: 1, drift_files: 0, unprovisioned_cells: 0, ratchet_over_cap: 0 }, items };
   }
   const cfg = parsed.value;
+  for (const tk of Object.keys(cfg)) {
+    if (!TOML_TOP_LEVEL_KEYS.has(tk)) {
+      findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/${sanitizeAnchorSeg(tk)}`), severity: 'blocking', detail: `Unknown top-level key "${tk}" in spina.toml.` });
+    }
+  }
   const appName = typeof cfg.app_name === 'string' && /^[a-z][a-z0-9_-]*$/.test(cfg.app_name) ? cfg.app_name : null;
   const archetype = Object.hasOwn(cfg, 'archetype') ? cfg.archetype : 'inproc';
   const platforms = Object.hasOwn(cfg, 'platforms') ? cfg.platforms : [...DEFAULT_PLATFORMS];
@@ -1299,7 +1344,7 @@ function inspectSpinaRatchet(doc, dupKey, fileName) {
     for (const [key, cap] of Object.entries(map)) {
       entryCount++;
       const norm = sec === 'store_aggregates' ? key : path.posix.normalize(key.replace(/\\/g, '/'));
-      const badRel = sec !== 'store_aggregates' && (norm.startsWith('../') || norm.startsWith('/') || norm === '..' || !safeRelPath(norm));
+      const badRel = sec !== 'store_aggregates' && (norm.startsWith('../') || norm.startsWith('/') || norm === '..' || norm.includes('\0'));
       const a = (sec !== 'store_aggregates' && !badRel && codeAnchor(norm, 1)) || extAnchor(`ratchet/${sec}/${sanitizeAnchorSeg(key)}`);
       if (badRel) {
         findings.push({ id: 'SPINA-RATCHET-SCHEMA', anchor: a, severity: 'blocking', detail: `${sec}.${key} must be a safe repo-relative path.` });

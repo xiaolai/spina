@@ -129,7 +129,7 @@ test('manifest declares maximum Seatbelt lockdown and zero relative imports in b
   assert.equal(manifestRpc.result.id, 'spina.contracts');
 });
 
-test('real Claviger snapshot yields FAIL receipt with code:/ext: anchors, version skew advisory, and review-view.v1 IR', { skip: !CLAVIGER_ROOT || !fs.existsSync(path.join(CLAVIGER_ROOT, 'spina.toml')) }, () => {
+test('opt-in live Claviger snapshot yields valid audit receipt and review-view.v1 IR', { skip: process.env.SPINA_LIVE_CLAVIGER_TEST !== '1' || !CLAVIGER_ROOT || !fs.existsSync(path.join(CLAVIGER_ROOT, 'spina.toml')) }, () => {
   const dir = makeTempDir();
   try {
     const built = buildReviewSnapshot(CLAVIGER_ROOT, { mode: 'dev' });
@@ -395,6 +395,31 @@ test('incomplete or explicitly failed snapshots and contradictory gate receipts 
     assert.equal(contraInsp.status, 'FAIL');
     assert.ok(contraInsp.findings.some((f) => f.id === 'SPINA-CELL-FAIL' && f.severity === 'blocking'));
 
+    // Digest-valid release snapshot with all ok=true but INV_NO_SILENT_SKIP.verdict='FAIL' -> MUST FAIL
+    const failVerdict = cleanSnapshotBody();
+    failVerdict.check.mode = 'release';
+    failVerdict.check.invariants.INV_NO_SILENT_SKIP.verdict = 'FAIL';
+    const fvPath = path.join(dir, 'fail-verdict.spina-review.json');
+    fs.writeFileSync(fvPath, JSON.stringify(signSnapshot(failVerdict), null, 2));
+    assert.equal(rpcCall('inspect', { sourcePath: fvPath }).result.status, 'FAIL');
+
+    // Digest-valid release snapshot with counts.unprovisioned=1 and empty cells[] -> MUST FAIL
+    const incMatrix = cleanSnapshotBody();
+    incMatrix.check.mode = 'release';
+    incMatrix.check.cell_matrix.counts.unprovisioned = 1;
+    incMatrix.check.cell_matrix.cells = [];
+    const imPath = path.join(dir, 'inc-matrix.spina-review.json');
+    fs.writeFileSync(imPath, JSON.stringify(signSnapshot(incMatrix), null, 2));
+    assert.equal(rpcCall('inspect', { sourcePath: imPath }).result.status, 'FAIL');
+
+    // Digest-valid snapshot with FAIL cell while counts.fail=0 -> MUST FAIL
+    const hiddenFailCell = cleanSnapshotBody();
+    hiddenFailCell.check.cell_matrix.counts.fail = 0;
+    hiddenFailCell.check.cell_matrix.cells = [{ axis: 'toolchain', row: 'web', col: 'tsc', status: 'FAIL' }];
+    const hfPath = path.join(dir, 'hidden-fail-cell.spina-review.json');
+    fs.writeFileSync(hfPath, JSON.stringify(signSnapshot(hiddenFailCell), null, 2));
+    assert.equal(rpcCall('inspect', { sourcePath: hfPath }).result.status, 'FAIL');
+
     // Correctly digested receipt with numeric repo_sha -> validation finding (NOT RPC crash)
     const badShaBody = { ...contraBody, repo_sha: 12345, cell_counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 } };
     const badShaPath = path.join(dir, 'bad-sha-receipt.json');
@@ -402,6 +427,26 @@ test('incomplete or explicitly failed snapshots and contradictory gate receipts 
     const badShaRpc = rpcCall('inspect', { sourcePath: badShaPath });
     assert.ok(badShaRpc.result && !badShaRpc.error);
     assert.equal(badShaRpc.result.status, 'FAIL');
+
+    // Valid dev receipt with PASS_WITH_UNPROVISIONED caused solely by renderer_tests -> MUST PASS with advisory
+    const rtUnprovBody = {
+      schema_version: 1,
+      repo_sha: 'c'.repeat(40),
+      dirty: false,
+      spina_version: '0.3.1',
+      contract_sha256: 'd'.repeat(64),
+      mode: 'dev',
+      verdict: 'PASS_WITH_UNPROVISIONED',
+      invariant_fail: false,
+      cell_counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 },
+      unprovisioned_cells: [],
+      renderer_tests: [{ platform: 'web', status: 'UNPROVISIONED', ok: null, exit_code: null }],
+    };
+    const rtuPath = path.join(dir, 'rt-unprov-receipt.json');
+    fs.writeFileSync(rtuPath, JSON.stringify({ ...rtUnprovBody, digest_sha256: canonicalJsonDigest(rtUnprovBody) }, null, 2));
+    const rtuInsp = rpcCall('inspect', { sourcePath: rtuPath }).result;
+    assert.equal(rtuInsp.status, 'PASS');
+    assert.ok(rtuInsp.findings.some((f) => f.id === 'SPINA-RENDERER-UNPROVISIONED' && f.severity === 'advisory'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -428,6 +473,11 @@ test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json matc
     fs.writeFileSync(badDaemon, 'app_name = "demo"\narchetype = "daemon"\nplatforms = ["macos"]\n\n[core]\naudio_rt = false\n');
     assert.equal(rpcCall('inspect', { sourcePath: badDaemon }).result.status, 'FAIL');
 
+    // Unknown top-level [packaging] table -> FAIL
+    const badPkg = path.join(dir, 'bad-pkg.toml');
+    fs.writeFileSync(badPkg, 'app_name = "demo"\narchetype = "inproc"\nplatforms = ["macos"]\n\n[packaging]\nmacos_tcc = true\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badPkg }).result.status, 'FAIL');
+
     // spina.lock validates ALL entries past 120 and rejects missing generated map
     const lockGenerated = {};
     for (let i = 0; i < 120; i++) lockGenerated[`web/generated/f${i}.ts`] = 'f'.repeat(64);
@@ -442,7 +492,7 @@ test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json matc
       schema_version: 1,
       store_files: { 'apple/Store.swift': 0, 'apple/BigStore.swift': 620 },
       store_aggregates: {},
-      go_files: {},
+      go_files: { '-legacy/daemon/server.go': 12 },
     }));
     const zeroInsp = rpcCall('inspect', { sourcePath: zeroRatchet }).result;
     assert.equal(zeroInsp.status, 'PASS');

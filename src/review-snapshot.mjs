@@ -6,6 +6,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { SPINA_VERSION } from './constants.mjs';
@@ -14,13 +15,30 @@ import { runCheck } from './check.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runStatus } from './ops.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
 import { gitState } from './gate.mjs';
-import { assertNoSymlinkEscape } from './hash.mjs';
+import { assertNoSymlinkEscape, sha256String } from './hash.mjs';
 import { canonicalJsonDigest } from './lifecycle.mjs';
 import { readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 export const REVIEW_SNAPSHOT_SCHEMA = 'spina.review-snapshot.v1';
 export const REVIEW_SNAPSHOT_SCHEMA_VERSION = 1;
-export const DEFAULT_SNAPSHOT_REL_PATH = path.join('.spina', 'review-snapshot.spina-review.json');
+
+function defaultOpenSnapshotPath(repoRoot) {
+  const key = sha256String(path.resolve(repoRoot)).slice(0, 12);
+  return path.join(os.tmpdir(), 'spina-review', key, 'review-snapshot.spina-review.json');
+}
+
+function findExecutableOnPath(cmd) {
+  const envPath = process.env.PATH || '';
+  for (const dir of envPath.split(path.delimiter)) {
+    if (!dir) continue;
+    const cand = path.join(dir, cmd);
+    try {
+      fs.accessSync(cand, fs.constants.X_OK);
+      if (fs.statSync(cand).isFile()) return cand;
+    } catch {}
+  }
+  return null;
+}
 
 export const CHECK_EXPLAIN = Object.freeze({
   INV_SPINA_CLEAN_GEN: 'Run "spina gen" (or "spina diff" to inspect banner vs semantic drift and resolve local edits).',
@@ -102,45 +120,58 @@ export function buildReviewSnapshot(repoRoot, { mode = 'dev' } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
     return { ok: false, errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`], snapshot: null };
   }
-  const cfgRes = loadSpinaConfig(repoRoot);
-  if (!cfgRes.ok) {
-    return { ok: false, errors: cfgRes.errors, snapshot: null };
-  }
-  const config = cfgRes.config;
-  const gs = gitState(repoRoot);
-  const status = runStatus(repoRoot);
-  const check = attachExplanations(runCheck(repoRoot, { mode }));
-  const diff = runDiff(repoRoot);
-  const adaptive = runAdaptiveStatus(repoRoot);
-  const ratchet = ratchetStatus(repoRoot);
-  const doctor = runDoctor(repoRoot);
-  const variances = readVariancesReadOnly(repoRoot);
+  let config, snapshot;
+  try {
+    const cfgRes = loadSpinaConfig(repoRoot);
+    if (!cfgRes.ok) {
+      return { ok: false, errors: cfgRes.errors, snapshot: null };
+    }
+    config = cfgRes.config;
+    const gs = gitState(repoRoot);
+    const status = runStatus(repoRoot);
+    const check = attachExplanations(runCheck(repoRoot, { mode }));
+    const diff = runDiff(repoRoot);
+    const adaptive = runAdaptiveStatus(repoRoot);
+    const ratchet = ratchetStatus(repoRoot);
+    const doctor = runDoctor(repoRoot);
+    const variances = readVariancesReadOnly(repoRoot);
 
-  const rawBody = {
-    schema: REVIEW_SNAPSHOT_SCHEMA,
-    schema_version: REVIEW_SNAPSHOT_SCHEMA_VERSION,
-    generated_at: new Date().toISOString(),
-    spina_version: SPINA_VERSION,
-    repo_sha: gs.repoSha,
-    dirty: Boolean(gs.dirty),
-    app_name: config.app_name,
-    archetype: config.archetype,
-    platforms: config.platforms,
-    status,
-    check,
-    diff,
-    adaptive,
-    ratchet,
-    doctor,
-    variances,
-  };
-  // Normalize via JSON round-trip before hashing so omitted `undefined` keys never skew verification.
-  const body = JSON.parse(JSON.stringify(rawBody));
-  const snapshot = {
-    ...body,
-    digest_sha256: canonicalJsonDigest(body),
-  };
+    const rawBody = {
+      schema: REVIEW_SNAPSHOT_SCHEMA,
+      schema_version: REVIEW_SNAPSHOT_SCHEMA_VERSION,
+      generated_at: new Date().toISOString(),
+      spina_version: SPINA_VERSION,
+      repo_sha: gs.repoSha,
+      dirty: Boolean(gs.dirty),
+      app_name: config.app_name,
+      archetype: config.archetype,
+      platforms: config.platforms,
+      status,
+      check,
+      diff,
+      adaptive,
+      ratchet,
+      doctor,
+      variances,
+    };
+    // Normalize via JSON round-trip before hashing so omitted `undefined` keys never skew verification.
+    const body = JSON.parse(JSON.stringify(rawBody));
+    snapshot = {
+      ...body,
+      digest_sha256: canonicalJsonDigest(body),
+    };
+  } catch (err) {
+    return { ok: false, errors: [`Snapshot collection failed: ${err.message}`], snapshot: null };
+  }
   return { ok: true, snapshot, errors: [] };
+}
+
+function computeSnapshotVerdict(snapshot) {
+  const anyInvariantFailed = Object.values(snapshot.check?.invariants ?? {}).some((v) => v?.ok !== true);
+  const matrixVerdict = snapshot.check?.invariants?.INV_NO_SILENT_SKIP?.verdict;
+  return (snapshot.check?.ok !== true || anyInvariantFailed || matrixVerdict === 'FAIL')
+    ? 'FAIL'
+    : (matrixVerdict ?? 'PASS');
 }
 
 /**
@@ -162,14 +193,39 @@ export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open
   const snapshot = built.snapshot;
   const errors = [];
   const isDefaultOut = !outPath && open;
-  const targetOut = outPath ? path.resolve(outPath) : (open ? path.resolve(repoRoot, DEFAULT_SNAPSHOT_REL_PATH) : null);
+  if (isDefaultOut && !findExecutableOnPath('faber')) {
+    errors.push('Cannot open snapshot: "faber" CLI not found on PATH.');
+    return {
+      ok: false,
+      mode,
+      schema: snapshot.schema,
+      digest_sha256: snapshot.digest_sha256,
+      app_name: snapshot.app_name,
+      verdict: computeSnapshotVerdict(snapshot),
+      snapshot,
+      out_path: null,
+      opened: false,
+      faber_output: null,
+      errors,
+    };
+  }
+  const targetOut = outPath ? path.resolve(outPath) : (open ? defaultOpenSnapshotPath(repoRoot) : null);
   let writtenPath = null;
 
   if (targetOut) {
     try {
+      if (isDefaultOut) {
+        const tmpRoot = path.join(os.tmpdir(), 'spina-review');
+        fs.mkdirSync(tmpRoot, { recursive: true, mode: 0o700 });
+        const keyDir = path.dirname(targetOut);
+        if (fs.existsSync(keyDir) && fs.lstatSync(keyDir).isSymbolicLink()) {
+          throw new Error(`Refusing to follow symlink temp directory: ${keyDir}`);
+        }
+        fs.mkdirSync(keyDir, { recursive: true, mode: 0o700 });
+      }
       writtenPath = writeSnapshotAtomic(targetOut, JSON.stringify(snapshot, null, 2) + '\n', {
         repoRoot,
-        requireInsideRepo: isDefaultOut,
+        requireInsideRepo: false,
       });
     } catch (err) {
       errors.push(`Failed writing snapshot: ${err.message}`);
@@ -215,11 +271,7 @@ export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open
     }
   }
 
-  const anyInvariantFailed = Object.values(snapshot.check?.invariants ?? {}).some((v) => v?.ok !== true);
-  const matrixVerdict = snapshot.check?.invariants?.INV_NO_SILENT_SKIP?.verdict;
-  const verdict = (snapshot.check?.ok !== true || anyInvariantFailed || matrixVerdict === 'FAIL')
-    ? 'FAIL'
-    : (matrixVerdict ?? 'PASS');
+  const verdict = computeSnapshotVerdict(snapshot);
 
   return {
     ok: errors.length === 0,

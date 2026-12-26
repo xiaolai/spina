@@ -19,7 +19,7 @@ import { cmpCodeUnit } from './utils.mjs';
 
 export { cmpCodeUnit };
 
-const TOP_LEVEL_IGNORE = new Set(['.git', '.spina', 'node_modules', 'build', 'dist', '.build']);
+const TOP_LEVEL_IGNORE = new Set(['.git', 'node_modules', 'build', 'dist', '.build']);
 
 function cleanGitEnv() {
   const env = { ...process.env };

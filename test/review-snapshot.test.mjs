@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runGen } from '../src/gen.mjs';
 import { canonicalJsonDigest } from '../src/lifecycle.mjs';
 import { buildReviewSnapshot, runReviewSnapshot } from '../src/review-snapshot.mjs';
 import { initProject } from '../src/scaffold.mjs';
@@ -92,15 +93,13 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
 
     // CLI --out failure with --json returns failure envelope (never hides errors behind raw snapshot)
-    const cliFail = execFileSync(
-      process.execPath,
-      ['-e', `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(BIN)}, 'review-snapshot', '--dir', ${JSON.stringify(repo)}, '--out', ${JSON.stringify(tomlPath)}, '--json'], { encoding: 'utf8' }); console.log(JSON.stringify({ status: r.status, body: JSON.parse(r.stdout) }));`],
-      { encoding: 'utf8' },
-    );
-    const parsedFail = JSON.parse(cliFail);
-    assert.equal(parsedFail.status, 1);
-    assert.equal(parsedFail.body.ok, false);
-    assert.ok(Array.isArray(parsedFail.body.errors) && parsedFail.body.errors.length > 0);
+    const cliFail = spawnSync(process.execPath, [BIN, 'review-snapshot', '--dir', repo, '--out', tomlPath, '--json'], {
+      encoding: 'utf8',
+    });
+    assert.equal(cliFail.status, 1);
+    const parsedFailBody = JSON.parse(cliFail.stdout);
+    assert.equal(parsedFailBody.ok, false);
+    assert.ok(Array.isArray(parsedFailBody.errors) && parsedFailBody.errors.length > 0);
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
 
     // --json without --out streams the exact snapshot envelope
@@ -119,12 +118,12 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
     assert.equal(symRes.ok, false);
     assert.match(symRes.errors.join(' '), /symlink/i);
 
-    // Symlinked default .spina directory inside repo is refused before writing outside repo
+    // Symlinked .spina directory inside repo refuses explicit --out inside repo
     const outsideDir = makeTempDir('spina-outside-');
     try {
       const symSpina = path.join(repo, '.spina');
       fs.symlinkSync(outsideDir, symSpina);
-      const escapeRes = runReviewSnapshot(repo, { mode: 'dev', open: true });
+      const escapeRes = runReviewSnapshot(repo, { mode: 'dev', outPath: path.join(symSpina, 'review-snapshot.spina-review.json'), open: false });
       assert.equal(escapeRes.ok, false);
       assert.match(escapeRes.errors.join(' '), /symlink/i);
       assert.equal(fs.existsSync(path.join(outsideDir, 'review-snapshot.spina-review.json')), false);
@@ -133,18 +132,31 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
 
-    // Missing faber on PATH reports honest error while still writing default .spina snapshot
+    // Missing faber on PATH reports honest error and leaves repo completely clean (zero .spina created)
     const oldPath = process.env.PATH;
     process.env.PATH = dir;
     try {
       const openRes = runReviewSnapshot(repo, { mode: 'dev', open: true });
       assert.equal(openRes.ok, false);
       assert.equal(openRes.opened, false);
-      assert.ok(fs.existsSync(path.join(repo, '.spina', 'review-snapshot.spina-review.json')));
+      assert.equal(openRes.out_path, null);
+      assert.equal(fs.existsSync(path.join(repo, '.spina')), false);
       assert.match(openRes.errors.join(' '), /faber/i);
     } finally {
       process.env.PATH = oldPath;
     }
+
+    // Malformed generated artifact (directory where file expected) returns JSON failure envelope instead of throwing
+    const badGenDir = path.join(dir, 'broken-app');
+    initProject(badGenDir, { name: 'broken-app', archetype: 'inproc', platforms: ['web'] });
+    const hdrPath = path.join(badGenDir, 'core', 'include', 'spina_kernel.h');
+    fs.rmSync(hdrPath, { force: true });
+    fs.mkdirSync(hdrPath, { recursive: true });
+    const badCli = spawnSync(process.execPath, [BIN, 'review-snapshot', '--dir', badGenDir, '--json'], { encoding: 'utf8' });
+    assert.equal(badCli.status, 1);
+    const badCliJson = JSON.parse(badCli.stdout);
+    assert.equal(badCliJson.ok, false);
+    assert.ok(Array.isArray(badCliJson.errors) && badCliJson.errors.length > 0);
 
     // --help advertises review-snapshot
     const help = execFileSync(process.execPath, [BIN, '--help'], { encoding: 'utf8' });
@@ -164,8 +176,12 @@ test('spina review-snapshot reports FAIL verdict when INV_VARIANCE_HONESTY fails
       schema_version: 1,
       variances: [{ id: 'bad-var', platform: 'web', files: ['web/nonexistent.html'], contract_key: 'space.md', reason: 'test', permanent: false, review_by: '2020-01-01' }],
     }));
+    const genRes = runGen(repo);
+    assert.equal(genRes.ok, true);
     const res = runReviewSnapshot(repo, { mode: 'dev' });
     assert.equal(res.ok, true);
+    assert.equal(res.snapshot.check.invariants.INV_SPINA_CLEAN_GEN.ok, true);
+    assert.equal(res.snapshot.check.invariants.INV_VARIANCE_HONESTY.ok, false);
     assert.equal(res.snapshot.check.ok, false);
     assert.equal(res.verdict, 'FAIL');
   } finally {

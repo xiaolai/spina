@@ -25,7 +25,8 @@ faber plugin install integrations/faber-blade --trust --json
 ## Generate & Open a Live Snapshot
 
 ```sh
-# Emit and open in Faber Universal Review (writes .spina/review-snapshot.spina-review.json by default)
+# Emit to a temp snapshot under $TMPDIR/spina-review/<repo-hash>/ and open in Faber Universal Review
+# (never dirties a clean Git repo; pass --out <file> to write inside a specific directory)
 spina review-snapshot --open
 
 # Or target a specific repo, mode, and output path
