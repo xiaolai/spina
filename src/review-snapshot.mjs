@@ -5,6 +5,7 @@
  * for Faber's thin out-of-process `spina.contracts` Seatbelt blade.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,9 +23,11 @@ import { readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 export const REVIEW_SNAPSHOT_SCHEMA = 'spina.review-snapshot.v1';
 export const REVIEW_SNAPSHOT_SCHEMA_VERSION = 1;
 
-function defaultOpenSnapshotPath(repoRoot) {
+function defaultOpenSnapshotPath(repoRoot, digestSha256) {
   const key = sha256String(path.resolve(repoRoot)).slice(0, 12);
-  return path.join(os.tmpdir(), 'spina-review', key, 'review-snapshot.spina-review.json');
+  const shortDigest = String(digestSha256 || '').slice(0, 12) || 'snap';
+  const nonce = crypto.randomBytes(4).toString('hex');
+  return path.join(os.tmpdir(), 'spina-review', key, `review-snapshot-${shortDigest}-${process.pid}-${nonce}.spina-review.json`);
 }
 
 function findExecutableOnPath(cmd) {
@@ -209,7 +212,7 @@ export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open
       errors,
     };
   }
-  const targetOut = outPath ? path.resolve(outPath) : (open ? defaultOpenSnapshotPath(repoRoot) : null);
+  const targetOut = outPath ? path.resolve(outPath) : (open ? defaultOpenSnapshotPath(repoRoot, snapshot.digest_sha256) : null);
   let writtenPath = null;
 
   if (targetOut) {

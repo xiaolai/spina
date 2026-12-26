@@ -182,6 +182,8 @@ test('spina review-snapshot reports FAIL verdict when INV_VARIANCE_HONESTY fails
     assert.equal(res.ok, true);
     assert.equal(res.snapshot.check.invariants.INV_SPINA_CLEAN_GEN.ok, true);
     assert.equal(res.snapshot.check.invariants.INV_VARIANCE_HONESTY.ok, false);
+    assert.equal(res.snapshot.check.invariants.INV_NO_SILENT_SKIP.ok, true);
+    assert.equal(res.snapshot.check.cell_matrix.ok, true);
     assert.equal(res.snapshot.check.ok, false);
     assert.equal(res.verdict, 'FAIL');
   } finally {

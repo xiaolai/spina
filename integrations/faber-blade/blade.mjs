@@ -25,6 +25,20 @@ const TOML_TOP_LEVEL_KEYS = new Set([
   'schema_version', 'spina_version', 'app_name', 'archetype', 'platforms',
   'core', 'contracts', 'guards', 'adaptive', 'viewports', 'ui_surfaces', 'renderers', 'paths',
 ]);
+const TOML_SECTION_KEYS = {
+  core: new Set(['bridge', 'audio_rt', 'transport', 'macos_unified_tcc', 'timeline_diff']),
+  contracts: new Set(['tokens', 'i18n', 'schema']),
+  guards: new Set(['ratchet_file', 'leak_patterns_ref']),
+  adaptive: new Set(['enabled', 'contract', 'compact_height_max']),
+  paths: new Set(['apple', 'android', 'harmony', 'windows', 'linux', 'web', 'core', 'core_rt', 'daemon']),
+};
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
+const ALLOWED_BRIDGES = new Set(['cabi-bytes', 'uniffi']);
+const ALLOWED_TRANSPORTS = new Set(['loopback-http', 'uds']);
+const ALLOWED_TIMELINE_DIFFS = new Set(['none', 'vector-diff']);
+const ALLOWED_TOKENS = new Set(['dtcg', 'none']);
+const ALLOWED_I18N = new Set(['json', 'none']);
+const ALLOWED_SCHEMAS = new Set(['json-lossless', 'protobuf']);
 const ALL_PLATFORMS = new Set(['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web']);
 const DEFAULT_PLATFORMS = ['macos', 'ios', 'android', 'web'];
 const CELL_COUNT_KEYS = ['total', 'pass', 'fail', 'not_applicable', 'unprovisioned'];
@@ -536,9 +550,9 @@ function classifyArtifact(fileInfo) {
 
     const ratchetSections = ['store_files', 'store_aggregates', 'go_files'].filter((k) => Object.hasOwn(doc, k));
     const isRatchetDoc = (
-      ratchetSections.length > 0
-      && keys.every((k) => RATCHET_ALLOWED_KEYS.has(k))
-      && (baseName === 'spina.ratchet.json' || doc.schema_version === 1)
+      keys.every((k) => RATCHET_ALLOWED_KEYS.has(k))
+      && ((ratchetSections.length > 0 && (baseName === 'spina.ratchet.json' || doc.schema_version === 1))
+        || (baseName === 'spina.ratchet.json' && doc.schema_version === 1))
     );
     if (isRatchetDoc || (baseName === 'spina.ratchet.json' && ratchetSections.length > 0)) {
       return { kind: 'spina-ratchet', mediaType: 'application/json', confidence: 94, parsed };
@@ -973,11 +987,17 @@ function inspectReviewSnapshot(doc, dupKey) {
       detail: `Release snapshot reports ${countsUnprov} UNPROVISIONED cell(s).`,
     });
   }
-  const matrixVerdictFail = invariants.INV_NO_SILENT_SKIP?.verdict === 'FAIL';
+  const matrixVerdictFail = (
+    invariants.INV_NO_SILENT_SKIP?.verdict === 'FAIL'
+    || cellMatrix.ok === false
+    || cellMatrix.verdict === 'FAIL'
+  );
   if ((check.ok === false || matrixVerdictFail) && !findings.some((f) => f.severity === 'blocking')) {
     const fallbackErr = Array.isArray(check.errors) && check.errors.length > 0
       ? check.errors.join('; ')
-      : (matrixVerdictFail ? 'INV_NO_SILENT_SKIP.verdict is FAIL.' : 'Snapshot check.ok is false.');
+      : ((cellMatrix.ok === false || cellMatrix.verdict === 'FAIL')
+        ? 'cell_matrix reported failure.'
+        : (invariants.INV_NO_SILENT_SKIP?.verdict === 'FAIL' ? 'INV_NO_SILENT_SKIP.verdict is FAIL.' : 'Snapshot check.ok is false.'));
     findings.push({
       id: 'SPINA-CHECK-FAIL',
       anchor: extAnchor('integrity/check'),
@@ -1062,8 +1082,13 @@ function inspectGateReceipt(doc, dupKey) {
   const cellFailCount = doc.cell_counts.fail;
   const unprovCount = doc.cell_counts.unprovisioned;
   const rendererTests = Array.isArray(doc.renderer_tests) ? doc.renderer_tests : [];
-  const rendererFail = rendererTests.some((rt) => rt.ok !== true && rt.status !== 'UNPROVISIONED');
-  const rendererUnprov = rendererTests.some((rt) => rt.status === 'UNPROVISIONED');
+  const rendererStatus = (rt) => {
+    if (rt.ok === true && rt.exit_code === 0) return 'PASS';
+    if (rt.status === 'UNPROVISIONED' && rt.ok === null && rt.exit_code === null) return 'UNPROVISIONED';
+    return 'FAIL';
+  };
+  const rendererFail = rendererTests.some((rt) => rendererStatus(rt) === 'FAIL');
+  const rendererUnprov = rendererTests.some((rt) => rendererStatus(rt) === 'UNPROVISIONED');
   const hasAnyUnprov = unprovCount > 0 || doc.unprovisioned_cells.length > 0 || rendererUnprov;
   const expectedFail = cellFailCount > 0 || doc.invariant_fail || rendererFail || (doc.mode === 'release' && (hasAnyUnprov || doc.dirty));
   const expectedVerdict = expectedFail
@@ -1139,14 +1164,14 @@ function inspectGateReceipt(doc, dupKey) {
   for (const rt of doc.renderer_tests || []) {
     const plat = sanitizeAnchorSeg(rt.platform, 'platform');
     const rAnchor = extAnchor(`renderer/${plat}`);
-    const status = rt.ok === true ? 'PASS' : (rt.status === 'UNPROVISIONED' ? 'UNPROVISIONED' : 'FAIL');
+    const status = rendererStatus(rt);
     items.push({ kind: 'renderer', id: `renderer:${plat}`, title: `renderer:${plat}`, status, anchor: rAnchor });
     if (status === 'FAIL') {
       findings.push({
         id: 'SPINA-RENDERER-FAIL',
         anchor: rAnchor,
         severity: 'blocking',
-        detail: `Renderer test failed for ${rt.platform} (exit ${rt.exit_code}).`,
+        detail: `Renderer test failed or contradicted itself for ${rt.platform} (ok=${rt.ok}, exit=${rt.exit_code}).`,
       });
     } else if (status === 'UNPROVISIONED') {
       findings.push({
@@ -1210,10 +1235,53 @@ function inspectSpinaToml(parsed, fileName) {
       findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/${sanitizeAnchorSeg(tk)}`), severity: 'blocking', detail: `Unknown top-level key "${tk}" in spina.toml.` });
     }
   }
+  if (Object.hasOwn(cfg, 'schema_version') && cfg.schema_version !== 1) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/schema_version'), severity: 'blocking', detail: `Unsupported schema_version ${JSON.stringify(cfg.schema_version)} (expected 1).` });
+  }
+  if (Object.hasOwn(cfg, 'spina_version') && (typeof cfg.spina_version !== 'string' || !SEMVER_RE.test(cfg.spina_version))) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/spina_version'), severity: 'blocking', detail: `Invalid spina_version pin ${JSON.stringify(cfg.spina_version)}.` });
+  }
+  for (const [sec, allowed] of Object.entries(TOML_SECTION_KEYS)) {
+    if (!Object.hasOwn(cfg, sec)) continue;
+    if (!isPlainObject(cfg[sec])) {
+      findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/${sec}`), severity: 'blocking', detail: `[${sec}] must be a table.` });
+      continue;
+    }
+    for (const sk of Object.keys(cfg[sec])) {
+      if (!allowed.has(sk)) {
+        findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/${sec}/${sanitizeAnchorSeg(sk)}`), severity: 'blocking', detail: `Unknown key "${sec}.${sk}" in spina.toml.` });
+      }
+    }
+  }
   const appName = typeof cfg.app_name === 'string' && /^[a-z][a-z0-9_-]*$/.test(cfg.app_name) ? cfg.app_name : null;
   const archetype = Object.hasOwn(cfg, 'archetype') ? cfg.archetype : 'inproc';
   const platforms = Object.hasOwn(cfg, 'platforms') ? cfg.platforms : [...DEFAULT_PLATFORMS];
   const core = isPlainObject(cfg.core) ? cfg.core : {};
+  const contracts = isPlainObject(cfg.contracts) ? cfg.contracts : {};
+  if (Object.hasOwn(core, 'bridge') && !ALLOWED_BRIDGES.has(core.bridge)) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/core/bridge'), severity: 'blocking', detail: `Invalid core.bridge "${core.bridge}".` });
+  }
+  if (Object.hasOwn(core, 'transport') && !ALLOWED_TRANSPORTS.has(core.transport)) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/core/transport'), severity: 'blocking', detail: `Invalid core.transport "${core.transport}".` });
+  }
+  if (Object.hasOwn(core, 'timeline_diff') && !ALLOWED_TIMELINE_DIFFS.has(core.timeline_diff)) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/core/timeline_diff'), severity: 'blocking', detail: `Invalid core.timeline_diff "${core.timeline_diff}".` });
+  }
+  if (Object.hasOwn(core, 'audio_rt') && typeof core.audio_rt !== 'boolean') {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/core/audio_rt'), severity: 'blocking', detail: 'core.audio_rt must be a boolean.' });
+  }
+  if (Object.hasOwn(core, 'macos_unified_tcc') && typeof core.macos_unified_tcc !== 'boolean') {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/core/macos_unified_tcc'), severity: 'blocking', detail: 'core.macos_unified_tcc must be a boolean.' });
+  }
+  if (Object.hasOwn(contracts, 'tokens') && !ALLOWED_TOKENS.has(contracts.tokens)) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/contracts/tokens'), severity: 'blocking', detail: `Invalid contracts.tokens "${contracts.tokens}".` });
+  }
+  if (Object.hasOwn(contracts, 'i18n') && !ALLOWED_I18N.has(contracts.i18n)) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/contracts/i18n'), severity: 'blocking', detail: `Invalid contracts.i18n "${contracts.i18n}".` });
+  }
+  if (Object.hasOwn(contracts, 'schema') && !ALLOWED_SCHEMAS.has(contracts.schema)) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/contracts/schema'), severity: 'blocking', detail: `Invalid contracts.schema "${contracts.schema}".` });
+  }
   if (!appName) findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/app_name'), severity: 'blocking', detail: 'Missing or invalid app_name in spina.toml (expected lowercase slug).' });
   if (archetype !== 'inproc' && archetype !== 'daemon') {
     findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/archetype'), severity: 'blocking', detail: 'archetype must be "inproc" or "daemon".' });
@@ -1288,12 +1356,20 @@ function inspectSpinaLock(doc, dupKey, fileName) {
       }
     }
   }
-  if (isPlainObject(doc.domains)) {
-    for (const [dk, dv] of Object.entries(doc.domains)) {
-      if (typeof dv !== 'string' || !HEX64_RE.test(dv)) {
-        findings.push({ id: 'SPINA-LOCK-DOMAIN', anchor: extAnchor(`lock/domain/${sanitizeAnchorSeg(dk)}`), severity: 'blocking', detail: `Invalid domain hash "${dk}".` });
+  for (const mapName of ['domains', 'contracts', 'docs']) {
+    if (!Object.hasOwn(doc, mapName)) continue;
+    if (!isPlainObject(doc[mapName])) {
+      findings.push({ id: 'SPINA-LOCK-SCHEMA', anchor: extAnchor(`lock/${mapName}`), severity: 'blocking', detail: `Field "${mapName}" in spina.lock must be an object.` });
+      continue;
+    }
+    for (const [k, v] of Object.entries(doc[mapName])) {
+      if (typeof v !== 'string' || !HEX64_RE.test(v)) {
+        findings.push({ id: 'SPINA-LOCK-HASH', anchor: extAnchor(`lock/${mapName}/${sanitizeAnchorSeg(k)}`), severity: 'blocking', detail: `Invalid SHA-256 digest in ${mapName}.${k}.` });
       }
     }
+  }
+  if (Object.hasOwn(doc, 'docs_sha256') && doc.docs_sha256 !== null && (typeof doc.docs_sha256 !== 'string' || !HEX64_RE.test(doc.docs_sha256))) {
+    findings.push({ id: 'SPINA-LOCK-HASH', anchor: extAnchor('lock/docs_sha256'), severity: 'blocking', detail: 'Invalid docs_sha256 digest in spina.lock.' });
   }
   findings.push(staticAdvisory(fileName));
   const hasBlocking = findings.some((f) => f.severity === 'blocking');
@@ -1456,8 +1532,8 @@ function inspectSpinaVariances(doc, dupKey, fileName) {
       findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" has invalid contract_key.` });
       entryStatus = 'INVALID';
     }
-    if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
-      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" requires a non-empty reason.` });
+    if (typeof entry.reason !== 'string' || entry.reason.trim().length < 12) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" reason must be at least 12 trimmed characters.` });
       entryStatus = 'INVALID';
     }
     if (typeof entry.permanent !== 'boolean') {

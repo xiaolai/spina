@@ -81,7 +81,12 @@ function cleanSnapshotBody() {
         ok: true,
         verdict: 'PASS',
         counts: { total: 4, pass: 4, fail: 0, not_applicable: 0, unprovisioned: 0 },
-        cells: [],
+        cells: [
+          { axis: 'toolchain', row: 'macos', col: 'swiftc', status: 'PASS' },
+          { axis: 'toolchain', row: 'web', col: 'tsc', status: 'PASS' },
+          { axis: 'gen', row: 'macos', col: 'clean', status: 'PASS' },
+          { axis: 'gen', row: 'web', col: 'clean', status: 'PASS' },
+        ],
         warnings: [],
         errors: [],
       },
@@ -420,6 +425,32 @@ test('incomplete or explicitly failed snapshots and contradictory gate receipts 
     fs.writeFileSync(hfPath, JSON.stringify(signSnapshot(hiddenFailCell), null, 2));
     assert.equal(rpcCall('inspect', { sourcePath: hfPath }).result.status, 'FAIL');
 
+    // Digest-valid snapshot with cell_matrix.ok=false & verdict='FAIL' despite all ok=true -> MUST FAIL
+    const matrixFail = cleanSnapshotBody();
+    matrixFail.check.cell_matrix.ok = false;
+    matrixFail.check.cell_matrix.verdict = 'FAIL';
+    const mfPath = path.join(dir, 'matrix-fail.spina-review.json');
+    fs.writeFileSync(mfPath, JSON.stringify(signSnapshot(matrixFail), null, 2));
+    assert.equal(rpcCall('inspect', { sourcePath: mfPath }).result.status, 'FAIL');
+
+    // Digest-valid release receipt with contradictory renderer ok=true & exit_code=1 -> MUST FAIL
+    const badRtBody = {
+      schema_version: 1,
+      repo_sha: 'c'.repeat(40),
+      dirty: false,
+      spina_version: '0.3.1',
+      contract_sha256: 'd'.repeat(64),
+      mode: 'release',
+      verdict: 'PASS',
+      invariant_fail: false,
+      cell_counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 },
+      unprovisioned_cells: [],
+      renderer_tests: [{ platform: 'web', ok: true, exit_code: 1 }],
+    };
+    const badRtPath = path.join(dir, 'bad-rt-receipt.json');
+    fs.writeFileSync(badRtPath, JSON.stringify({ ...badRtBody, digest_sha256: canonicalJsonDigest(badRtBody) }, null, 2));
+    assert.equal(rpcCall('inspect', { sourcePath: badRtPath }).result.status, 'FAIL');
+
     // Correctly digested receipt with numeric repo_sha -> validation finding (NOT RPC crash)
     const badShaBody = { ...contraBody, repo_sha: 12345, cell_counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 } };
     const badShaPath = path.join(dir, 'bad-sha-receipt.json');
@@ -477,6 +508,39 @@ test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json matc
     const badPkg = path.join(dir, 'bad-pkg.toml');
     fs.writeFileSync(badPkg, 'app_name = "demo"\narchetype = "inproc"\nplatforms = ["macos"]\n\n[packaging]\nmacos_tcc = true\n');
     assert.equal(rpcCall('inspect', { sourcePath: badPkg }).result.status, 'FAIL');
+
+    // schema_version=2 and invalid core.bridge enum -> FAIL
+    const badVerDir = path.join(dir, 'bad-ver');
+    fs.mkdirSync(badVerDir);
+    const badVer = path.join(badVerDir, 'spina.toml');
+    fs.writeFileSync(badVer, 'schema_version = 2\napp_name = "demo"\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badVer }).result.status, 'FAIL');
+    const badBridgeDir = path.join(dir, 'bad-bridge');
+    fs.mkdirSync(badBridgeDir);
+    const badBridge = path.join(badBridgeDir, 'spina.toml');
+    fs.writeFileSync(badBridge, 'app_name = "demo"\n\n[core]\nbridge = "native"\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badBridge }).result.status, 'FAIL');
+
+    // Empty valid ratchet {"schema_version": 1} named spina.ratchet.json matches & passes
+    const emptyRatchet = path.join(dir, 'spina.ratchet.json');
+    fs.writeFileSync(emptyRatchet, JSON.stringify({ schema_version: 1 }));
+    assert.equal(rpcCall('match', { path: emptyRatchet }).result.matches, true);
+    assert.equal(rpcCall('inspect', { sourcePath: emptyRatchet }).result.status, 'PASS');
+    fs.unlinkSync(emptyRatchet);
+
+    // Lock rejects malformed domains / contracts / docs_sha256
+    const badLockMeta = path.join(dir, 'bad-meta.lock');
+    fs.writeFileSync(badLockMeta, JSON.stringify({ spina_version: '0.3.1', contract_sha256: 'e'.repeat(64), generated: {}, domains: [], docs_sha256: 'bad' }));
+    assert.equal(rpcCall('match', { path: badLockMeta }).result.matches, true);
+    assert.equal(rpcCall('inspect', { sourcePath: badLockMeta }).result.status, 'FAIL');
+
+    // Variance rejects reason shorter than 12 trimmed chars
+    const shortReason = path.join(dir, 'short-reason-variances.json');
+    fs.writeFileSync(shortReason, JSON.stringify({
+      schema_version: 1,
+      variances: [{ id: 'short-reason', platform: 'web', files: ['web/styles.css'], contract_key: 'space.md', reason: 'too short', permanent: true }],
+    }));
+    assert.equal(rpcCall('inspect', { sourcePath: shortReason }).result.status, 'FAIL');
 
     // spina.lock validates ALL entries past 120 and rejects missing generated map
     const lockGenerated = {};
