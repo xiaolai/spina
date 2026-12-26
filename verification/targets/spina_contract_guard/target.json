@@ -1,0 +1,104 @@
+{
+  "target": "spina_contract_guard",
+  "crate": "spina_contract_guard",
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "total_functions": 4,
+  "ensures_clauses": 56,
+  "zero_proof_escapes": true,
+  "oracle_passed": true,
+  "oracle_sha256": "99677ccff1444b561165457539e3370aedac5a0681c124d65cdb9ec211edd3a7",
+  "oracle_completed_at": "2026-12-26T11:10:55.464491Z",
+  "vectors_frozen_at": "2026-12-26T11:11:06.636990Z",
+  "oracle_scenarios_total": 188,
+  "oracle_scenarios_passed": 188,
+  "binary_sha256": "230ea1b63cfb0366730b006d1d31406810890520b3e06d62245cfbb2fe16272b",
+  "vectors_sha256": "aa1eea20e66254a2c681e894218acb7d1179007b912af4ecba3d383d8d209c0b",
+  "vector_count": 187,
+  "inputs": {
+    "BUILD.bazel": "157efbdd59752e9e4febfaf3aafb3df63200cebd038cc0da686a08bb1f864eab",
+    "src/main.rt": "ee3a4a11a1cba9013086f19531d65a2e46621414c850b19d7f92570153a0d073",
+    "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
+  },
+  "negative_controls": [
+    {
+      "id": "nc01_variance_masks_missing_file",
+      "invariant": "INV_VARIANCE_HONESTY",
+      "fn": "variance_entry_verdict",
+      "old": "    } else if file_exists != 1 {\n        3",
+      "new": "    } else if 1 < file_exists {\n        3",
+      "title": "Variance validator lets missing file pass",
+      "caught_by_antt": true,
+      "diagnostic": "error: `variance_entry_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_variance_allows_wildcard_path",
+      "invariant": "INV_VARIANCE_HONESTY",
+      "fn": "variance_entry_verdict",
+      "old": "    } else if path_scoped != 1 {\n        2",
+      "new": "    } else if 1 < path_scoped {\n        2",
+      "title": "Variance validator lets wildcard/unscoped path pass",
+      "caught_by_antt": true,
+      "diagnostic": "error: `variance_entry_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_variance_allows_expired",
+      "invariant": "INV_VARIANCE_HONESTY",
+      "fn": "variance_entry_verdict",
+      "old": "        } else if not_expired != 1 {\n            5",
+      "new": "        } else if not_expired != 1 {\n            0",
+      "title": "Variance validator allows expired temporary variance",
+      "caught_by_antt": true,
+      "diagnostic": "error: `variance_entry_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_gate_semantic_without_lock",
+      "invariant": "CONTRACT_GATE_DIFF",
+      "fn": "contract_gate_diff_verdict",
+      "old": "    } else if (semantic_contract_changed == 1) & (lock_updated == 1) {\n        1",
+      "new": "    } else if semantic_contract_changed == 1 {\n        1",
+      "title": "Diff gate accepts semantic contract edit without spina.lock update",
+      "caught_by_antt": true,
+      "diagnostic": "error: `contract_gate_diff_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_gate_silent_auto_pass",
+      "invariant": "CONTRACT_GATE_DIFF",
+      "fn": "contract_gate_diff_verdict",
+      "old": "    } else {\n        4\n    }\n}\n\n// 3.",
+      "new": "    } else {\n        3\n    }\n}\n\n// 3.",
+      "title": "Diff gate auto-passes uncontracted UI diff as trailer",
+      "caught_by_antt": true,
+      "diagnostic": "error: `contract_gate_diff_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_consumption_release_allows_unprov",
+      "invariant": "INV_CONTRACT_CONSUMPTION",
+      "fn": "consumption_verdict",
+      "old": "        if mode == 1 { 1 } else { 2 }",
+      "new": "        2",
+      "title": "Consumption guard allows UNPROVISIONED in release mode",
+      "caught_by_antt": true,
+      "diagnostic": "error: `consumption_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_consumption_release_allows_zero_warn",
+      "invariant": "INV_CONTRACT_CONSUMPTION",
+      "fn": "consumption_verdict",
+      "old": "    } else if (policy == 1) & (mode == 0) {\n        3",
+      "new": "    } else if policy == 1 {\n        3",
+      "title": "Consumption guard warns instead of failing on zero refs in release mode",
+      "caught_by_antt": true,
+      "diagnostic": "error: `consumption_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_domain_md_churns_contract",
+      "invariant": "DOMAIN_HASH_ISOLATION",
+      "fn": "domain_hash_affected",
+      "old": "    } else if file_cat == 0 {\n        if target_domain == 7 { 1 } else { 0 }",
+      "new": "    } else if file_cat == 0 {\n        if (target_domain == 0) | (target_domain == 7) { 1 } else { 0 }",
+      "title": "Prose *.md edit invalidates aggregate contract_sha256",
+      "caught_by_antt": true,
+      "diagnostic": "error: `domain_hash_affected` has goals that its tactic doesn't prove"
+    }
+  ]
+}

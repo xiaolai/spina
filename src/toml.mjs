@@ -87,10 +87,14 @@ function parseValue(raw, lineNo) {
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DOTTED_TABLE_PARENTS = new Set(['renderers']);
+const SECTION_SEG_RE = /^[a-zA-Z0-9_-]+$/;
 
 export function parseToml(text) {
   const root = Object.create(null);
-  let section = null;
+  const implicitParents = new Set();
+  let target = root;
+  let sectionLabel = '';
   const lines = text.split(/\r?\n/);
 
   for (let idx = 0; idx < lines.length; idx++) {
@@ -100,14 +104,43 @@ export function parseToml(text) {
 
     if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
       const name = cleaned.slice(1, -1).trim();
-      if (!/^[a-zA-Z0-9_-]+$/.test(name) || FORBIDDEN_KEYS.has(name)) {
+      if (name.includes('.')) {
+        const parts = name.split('.');
+        if (parts.length !== 2) {
+          throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
+        }
+        const [parent, child] = parts;
+        if (
+          !SECTION_SEG_RE.test(parent) || !SECTION_SEG_RE.test(child)
+          || FORBIDDEN_KEYS.has(parent) || FORBIDDEN_KEYS.has(child)
+          || !DOTTED_TABLE_PARENTS.has(parent)
+        ) {
+          throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
+        }
+        if (Object.hasOwn(root, parent) && !implicitParents.has(parent)) {
+          throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+        }
+        if (!implicitParents.has(parent)) {
+          root[parent] = Object.create(null);
+          implicitParents.add(parent);
+        }
+        if (Object.hasOwn(root[parent], child)) {
+          throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+        }
+        root[parent][child] = Object.create(null);
+        target = root[parent][child];
+        sectionLabel = `${parent}.${child}`;
+        continue;
+      }
+      if (!SECTION_SEG_RE.test(name) || FORBIDDEN_KEYS.has(name)) {
         throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
       }
       if (Object.hasOwn(root, name)) {
         throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
       }
       root[name] = Object.create(null);
-      section = name;
+      target = root[name];
+      sectionLabel = name;
       continue;
     }
 
@@ -117,16 +150,15 @@ export function parseToml(text) {
     }
     const key = cleaned.slice(0, eqIdx).trim();
     const rawVal = cleaned.slice(eqIdx + 1).trim();
-    if (!/^[a-zA-Z0-9_-]+$/.test(key) || FORBIDDEN_KEYS.has(key)) {
+    if (!SECTION_SEG_RE.test(key) || FORBIDDEN_KEYS.has(key)) {
       throw new Error(`Invalid TOML key on line ${lineNo}: ${key}`);
     }
     if (rawVal === '') {
       throw new Error(`Missing value for key "${key}" on line ${lineNo}`);
     }
 
-    const target = section === null ? root : root[section];
     if (Object.hasOwn(target, key)) {
-      throw new Error(`Duplicate TOML key "${section ? `${section}.${key}` : key}" on line ${lineNo}`);
+      throw new Error(`Duplicate TOML key "${sectionLabel ? `${sectionLabel}.${key}` : key}" on line ${lineNo}`);
     }
     target[key] = parseValue(rawVal, lineNo);
   }

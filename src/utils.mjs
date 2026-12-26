@@ -233,9 +233,10 @@ export function writeFileAtomicExcl(absPath, content) {
   }
 }
 
-export function renderCssVars(parsed, prefix, { parsePx, parseMs, parseHex, darkWindowSelector = null }) {
+export function renderCssVars(parsed, prefix, { parsePx, parseMs, parseHex, darkWindowSelector = null, colorScheme = null }) {
   const rootBlock = [
     ':root {',
+    ...(colorScheme ? [`  color-scheme: ${colorScheme};`] : []),
     ...parsed.space.map(([k, v]) => `  --${prefix}-space-${camelToKebab(k)}: ${parsePx(v, `space.${k}`)}px;`),
     ...parsed.radius.map(([k, v]) => `  --${prefix}-radius-${camelToKebab(k)}: ${parsePx(v, `radius.${k}`)}px;`),
     ...parsed.shadow.map(([k, v]) => `  --${prefix}-shadow-${camelToKebab(k)}: ${parsePx(v, `shadow.${k}`)}px;`),
@@ -256,12 +257,15 @@ export function renderCssVars(parsed, prefix, { parsePx, parseMs, parseHex, dark
   return [
     ...rootBlock,
     '',
+    ...(colorScheme ? [':root[data-theme="light"] {', '  color-scheme: light;', '}', ''] : []),
     ':root[data-theme="dark"] {',
+    ...(colorScheme ? ['  color-scheme: dark;'] : []),
     ...parsed.darkColors.map(([k, v]) => `  --${prefix}-color-${camelToKebab(k)}: ${parseHex(v, `color.dark.${k}`)};`),
     '}',
     '',
     '@media (prefers-color-scheme: dark) {',
     '  :root:not([data-theme="light"]) {',
+    ...(colorScheme ? ['    color-scheme: dark;'] : []),
     ...parsed.darkColors.map(([k, v]) => `    --${prefix}-color-${camelToKebab(k)}: ${parseHex(v, `color.dark.${k}`)};`),
     '  }',
     '}',

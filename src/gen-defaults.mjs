@@ -177,9 +177,9 @@ function fmtVal(lang, type, val) {
   return escapeTargetString(val, lang);
 }
 
-export function generateDefaults(config, schemaDoc, contractSha256) {
+export function generateDefaults(config, schemaDoc, schemaSha256) {
   const entries = validateSchemaDoc(schemaDoc);
-  const banner = generatedBanner(contractSha256, 'slash');
+  const banner = generatedBanner(schemaSha256, 'slash', 'schema');
   const platforms = new Set(config.platforms);
   const p = resolvePaths(config);
   const outputs = [];

@@ -8,10 +8,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { SPINA_VERSION } from './constants.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { ALL_PLATFORMS, SPINA_VERSION } from './constants.mjs';
+import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
-import { hashContractsDir } from './hash.mjs';
+import { hashContractsDir, sha256String } from './hash.mjs';
 import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import { isPlainObject, writeFileAtomicExcl } from './utils.mjs';
 
@@ -23,9 +24,9 @@ export function gitState(repoRoot) {
     const inside = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (inside !== 'true') return { inGit: false, repoSha: null, dirty: true };
+    if (inside !== 'true') return { inGit: false, repoSha: null, dirty: true, projectRoot: null };
   } catch {
-    return { inGit: false, repoSha: null, dirty: true };
+    return { inGit: false, repoSha: null, dirty: true, projectRoot: null };
   }
   let repoSha = null;
   try {
@@ -40,20 +41,31 @@ export function gitState(repoRoot) {
     }).trim();
     dirty = status.length > 0;
   } catch {}
-  return { inGit: true, repoSha, dirty };
+  let projectRoot = null;
+  try {
+    const gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).replace(/\r?\n$/, '');
+    projectRoot = gitPrefix.replace(/\/+$/, '') || '.';
+  } catch {}
+  return { inGit: true, repoSha, dirty, projectRoot };
 }
 
-const RECEIPT_KEYS = new Set([
+const REQUIRED_RECEIPT_KEYS = [
   'schema_version', 'repo_sha', 'dirty', 'spina_version', 'contract_sha256',
   'mode', 'verdict', 'invariant_fail', 'cell_counts', 'unprovisioned_cells', 'digest_sha256',
-]);
+];
+const OPTIONAL_RECEIPT_KEYS = new Set(['renderer_tests']);
+const ALLOWED_RECEIPT_KEYS = new Set([...REQUIRED_RECEIPT_KEYS, ...OPTIONAL_RECEIPT_KEYS]);
 
 function isExistingSpinaReceipt(abs) {
   try {
     const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
     if (!isPlainObject(doc)) return false;
     const keys = Object.keys(doc);
-    if (keys.length !== RECEIPT_KEYS.size || !keys.every((k) => RECEIPT_KEYS.has(k))) return false;
+    if (!keys.every((k) => ALLOWED_RECEIPT_KEYS.has(k))) return false;
+    if (!REQUIRED_RECEIPT_KEYS.every((k) => Object.hasOwn(doc, k))) return false;
+    if (Object.hasOwn(doc, 'renderer_tests') && (!Array.isArray(doc.renderer_tests) || !doc.renderer_tests.every(isPlainObject))) return false;
     if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'release')) return false;
     if (typeof doc.dirty !== 'boolean' || typeof doc.invariant_fail !== 'boolean') return false;
     if (typeof doc.spina_version !== 'string' || !GATE_RECEIPT_VERDICT_NAMES.includes(doc.verdict)) return false;
@@ -62,6 +74,48 @@ function isExistingSpinaReceipt(abs) {
     const { digest_sha256, ...body } = doc;
     return canonicalJsonDigest(body) === digest_sha256;
   } catch { return false; }
+}
+
+function loadRendererReceipts(filePath) {
+  const abs = path.resolve(filePath);
+  let st;
+  try { st = fs.lstatSync(abs); } catch (err) { return { ok: false, error: `Cannot read --renderer-receipts "${filePath}": ${err.message}`, entries: [] }; }
+  if (st.isSymbolicLink() || !st.isFile()) return { ok: false, error: `--renderer-receipts "${filePath}" must be a regular file (symlinks rejected)`, entries: [] };
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(abs, 'utf8')); } catch (err) { return { ok: false, error: `Invalid JSON in --renderer-receipts "${filePath}": ${err.message}`, entries: [] }; }
+  if (Array.isArray(doc)) return { ok: true, error: null, entries: doc };
+  if (isPlainObject(doc) && Array.isArray(doc.renderer_tests)) {
+    const looksLikeEnvelope = REQUIRED_RECEIPT_KEYS.some((k) => Object.hasOwn(doc, k));
+    if (looksLikeEnvelope) {
+      if (!isExistingSpinaReceipt(abs)) {
+        return { ok: false, error: `--renderer-receipts "${filePath}" is not a valid integrity-checked Spina receipt`, entries: [] };
+      }
+      if (doc.dirty !== false) {
+        return { ok: false, error: `--renderer-receipts "${filePath}" was produced on a dirty working tree (fail closed)`, entries: [] };
+      }
+      if (doc.verdict === 'FAIL') {
+        return { ok: false, error: `--renderer-receipts "${filePath}" enclosing receipt verdict is FAIL (fail closed)`, entries: [] };
+      }
+    }
+    return { ok: true, error: null, entries: doc.renderer_tests };
+  }
+  return { ok: false, error: `--renderer-receipts "${filePath}" must be a JSON array or receipt object with renderer_tests[]`, entries: [] };
+}
+
+function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, commandSha, projectRoot }) {
+  if (!repoSha || !contractSha || !projectRoot) return null;
+  for (const e of entries) {
+    if (!isPlainObject(e)) continue;
+    if (e.platform !== platform || e.repo_sha !== repoSha || e.contract_sha256 !== contractSha || e.command_sha256 !== commandSha) continue;
+    if (typeof e.project_root !== 'string' || e.project_root !== projectRoot) continue;
+    if (e.dirty !== false) continue;
+    if (e.ok !== true || e.exit_code !== 0) continue;
+    if (typeof e.digest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.digest_sha256)) continue;
+    const { digest_sha256, ...body } = e;
+    if (canonicalJsonDigest(body) !== digest_sha256) continue;
+    return e;
+  }
+  return null;
 }
 
 /** Safely write a receipt JSON without clobbering symlinks, directories, or non-receipt files. */
@@ -78,13 +132,15 @@ export function writeReceiptSafe(receiptPath, receiptObj) {
   return abs;
 }
 
-export function runGate(repoRoot, { mode = 'dev', receiptPath = null } = {}) {
+export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRenderers = false, rendererReceiptsPath = null } = {}) {
   const check = runCheck(repoRoot, { mode });
+  const cfgRes = loadSpinaConfig(repoRoot);
+  const config = cfgRes.ok ? cfgRes.config : null;
   const gs = gitState(repoRoot);
   let contractSha = null;
-  try { contractSha = hashContractsDir(repoRoot).contractSha256; } catch {}
+  try { contractSha = hashContractsDir(repoRoot, config).contractSha256; } catch {}
 
-  const receipt = buildGateReceipt({
+  let receipt = buildGateReceipt({
     repoSha: gs.repoSha,
     dirty: gs.dirty,
     contractSha256: contractSha,
@@ -92,11 +148,136 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null } = {}) {
     checkResult: check,
   });
 
-  let writtenReceipt = null;
+  const warnings = [...(check.cell_matrix?.warnings ?? [])];
   const errors = [...(check.errors ?? [])];
   if (mode === 'release' && gs.dirty) {
     errors.push('spina gate run --mode release: working tree is dirty or outside git (fail closed)');
   }
+
+  const configuredRenderers = config
+    ? ALL_PLATFORMS.filter((pl) => typeof config.renderers?.[pl]?.test_cmd === 'string' && config.renderers[pl].test_cmd.length > 0)
+    : [];
+
+  if (configuredRenderers.length > 0) {
+    let importedEntries = [];
+    const rendererTests = [];
+    let rendererFail = false;
+    let rendererUnprov = false;
+    let anyPostDirty = false;
+    if (rendererReceiptsPath) {
+      const imp = loadRendererReceipts(rendererReceiptsPath);
+      if (!imp.ok) {
+        rendererFail = true;
+        errors.push(imp.error);
+      } else {
+        importedEntries = imp.entries;
+      }
+    }
+
+    const shellPath = process.platform === 'win32'
+      ? (process.env.ComSpec || process.env.COMSPEC || 'cmd.exe')
+      : '/bin/sh';
+
+    if (!rendererFail) {
+      for (const pl of configuredRenderers) {
+        const cmd = config.renderers[pl].test_cmd;
+        const cmdSha = sha256String(cmd);
+        const matched = (!gs.dirty && gs.projectRoot) ? findMatchingRendererReceipt(importedEntries, {
+          platform: pl,
+          repoSha: gs.repoSha,
+          contractSha,
+          commandSha: cmdSha,
+          projectRoot: gs.projectRoot,
+        }) : null;
+        if (matched) {
+          rendererTests.push(matched);
+          continue;
+        }
+        if (mode === 'release' || runRenderers) {
+          let exitCode = 0;
+          let runErr = null;
+          const execRes = spawnSync(cmd, {
+            shell: shellPath,
+            cwd: repoRoot,
+            env: cleanGitEnv(),
+            timeout: 300000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            encoding: 'utf8',
+          });
+          if (execRes.error) {
+            exitCode = 1;
+            runErr = execRes.error.message;
+          } else if (execRes.status !== 0) {
+            exitCode = Number.isInteger(execRes.status) ? execRes.status : 1;
+            runErr = (execRes.stderr || execRes.stdout || `exit ${exitCode}`).toString().trim();
+          }
+          const postGs = gitState(repoRoot);
+          const headChanged = postGs.inGit !== gs.inGit || postGs.repoSha !== gs.repoSha || postGs.projectRoot !== gs.projectRoot;
+          const becameDirty = !gs.dirty && postGs.dirty;
+          const entryDirty = Boolean(gs.dirty || postGs.dirty);
+          if (postGs.dirty) anyPostDirty = true;
+          const entryOk = exitCode === 0 && !headChanged && !(gs.inGit && gs.projectRoot === null) && !(mode === 'release' && becameDirty);
+          const entryBody = {
+            platform: pl,
+            project_root: gs.projectRoot,
+            command_sha256: cmdSha,
+            repo_sha: gs.repoSha,
+            contract_sha256: contractSha,
+            dirty: entryDirty,
+            exit_code: exitCode,
+            ok: entryOk,
+            ran_at: new Date().toISOString(),
+          };
+          rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
+          if (gs.inGit && gs.projectRoot === null) {
+            rendererFail = true;
+            errors.push(`git rev-parse --show-prefix unavailable for ${pl}; refusing reusable renderer receipt (fail closed)`);
+          }
+          if (exitCode !== 0) {
+            rendererFail = true;
+            errors.push(`renderer test_cmd failed for ${pl} (exit ${exitCode})${runErr ? `: ${runErr.slice(0, 200)}` : ''}`);
+          }
+          if (headChanged) {
+            rendererFail = true;
+            errors.push(`renderer test_cmd for ${pl} changed HEAD (${gs.repoSha?.slice(0, 12) ?? 'none'} -> ${postGs.repoSha?.slice(0, 12) ?? 'none'}) (fail closed)`);
+            break;
+          }
+          if (mode === 'release' && becameDirty) {
+            rendererFail = true;
+            errors.push('spina gate run --mode release: renderer test_cmd dirtied working tree (fail closed)');
+          }
+        } else {
+          rendererUnprov = true;
+          warnings.push(`renderer test UNPROVISIONED for ${pl} (pass --run-renderers or --renderer-receipts)`);
+          const entryBody = {
+            platform: pl,
+            project_root: gs.projectRoot,
+            command_sha256: cmdSha,
+            repo_sha: gs.repoSha,
+            contract_sha256: contractSha,
+            dirty: Boolean(gs.dirty),
+            exit_code: null,
+            ok: null,
+            status: 'UNPROVISIONED',
+            ran_at: null,
+          };
+          rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
+        }
+      }
+    }
+
+    const { digest_sha256: _oldDigest, ...baseBody } = receipt;
+    const finalDirty = Boolean(baseBody.dirty || anyPostDirty);
+    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || (mode === 'release' && (finalDirty || rendererUnprov)))
+      ? 'FAIL'
+      : (baseBody.verdict === 'PASS_WITH_UNPROVISIONED' || rendererUnprov)
+        ? 'PASS_WITH_UNPROVISIONED'
+        : 'PASS';
+    const nextBody = { ...baseBody, dirty: finalDirty, verdict: nextVerdict, renderer_tests: rendererTests };
+    receipt = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
+  }
+
+  let writtenReceipt = null;
   if (receiptPath) {
     try { writtenReceipt = writeReceiptSafe(receiptPath, receipt); }
     catch (err) { errors.push(`Failed writing receipt: ${err.message}`); }
@@ -108,7 +289,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null } = {}) {
     verdict: receipt.verdict,
     receipt,
     receipt_path: writtenReceipt,
-    warnings: check.cell_matrix?.warnings ?? [],
+    warnings,
     errors,
   };
 }

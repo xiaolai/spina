@@ -20,7 +20,7 @@ import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { formatSpinaToml, assertNoSymlinkEscape, sha256File } from './hash.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { DEFAULT_VIEWPORTS, REMOVE_PLATFORM_CODES, canRemovePlatform } from './lifecycle.mjs';
-import { writeFileAtomicExcl } from './utils.mjs';
+import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 const CABI_CORE_LIB_RS = `//! Control-plane reducer crate (cabi-bytes v1).
 //! catch_unwind is mandatory at extern "C" boundaries only (never in core-rt).
@@ -510,12 +510,41 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   const nextPlatforms = config.platforms.filter((pl) => !removeSet.has(pl));
   const isTccDep = config.archetype === 'daemon' && config.core.macos_unified_tcc && removeSet.has('macos') ? 1 : 0;
 
+  // Reject removal if contracts/variances.json references any platform being removed (keeps variances valid).
+  const varAbs = path.join(repoRoot, 'contracts', 'variances.json');
+  try {
+    assertNoSymlinkEscape(repoRoot, varAbs);
+  } catch (err) {
+    return { ok: false, errors: [`contracts/variances.json: ${err.message}`] };
+  }
+  const varLoaded = readJsonSafe(varAbs, 'contracts/variances.json', { requireObject: true, rejectDuplicateKeys: true, allowMissing: true });
+  if (!varLoaded.ok) {
+    return { ok: false, errors: [`Cannot safely remove platforms: ${varLoaded.error}`] };
+  }
+  if (!varLoaded.missing && Array.isArray(varLoaded.value.variances)) {
+    const offending = varLoaded.value.variances
+      .filter((v) => isPlainObject(v) && typeof v.platform === 'string' && removeSet.has(v.platform))
+      .map((v) => `${typeof v.id === 'string' ? `"${v.id}"` : '(unnamed)'} (${v.platform})`);
+    if (offending.length > 0) {
+      return {
+        ok: false,
+        errors: [`Cannot remove platform(s) referenced by contracts/variances.json: ${offending.join(', ')}. Update or remove those variance entries first.`],
+      };
+    }
+  }
+
   // Detect local edits on generated files that will become obsolete upon removal.
   let hasLocalEdits = 0;
   const localEditFiles = [];
   const nextViewports = { ...(config.viewports ?? {}) };
-  for (const pl of removeSet) delete nextViewports[pl];
-  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports };
+  const nextUiSurfaces = { ...(config.ui_surfaces ?? {}) };
+  const nextRenderers = { ...(config.renderers ?? {}) };
+  for (const pl of removeSet) {
+    delete nextViewports[pl];
+    delete nextUiSurfaces[pl];
+    delete nextRenderers[pl];
+  }
+  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports, ui_surfaces: nextUiSurfaces, renderers: nextRenderers };
   Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
   Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
   Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });

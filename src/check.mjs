@@ -1,5 +1,5 @@
 /**
- * Orchestrates all 5 fail-closed CI invariants for `spina check --mode dev|release --json`.
+ * Orchestrates all fail-closed CI invariants for `spina check --mode dev|release --json`.
  * Zero `--skip-*` flags allowed.
  */
 
@@ -11,6 +11,7 @@ import { checkOneOwnerRatchet } from './check-ratchet.mjs';
 import { checkRtAndWiringIsolation } from './check-rt-wiring.mjs';
 import { checkPlatformBoundary } from './check-boundary.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
+import { checkConsumption, checkVariances } from './contract-guard.mjs';
 
 export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
@@ -37,13 +38,15 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   }
 
   const config = cfgResult.config;
-  // Single repository inventory shared across all 5 guards.
+  // Single repository inventory shared across all guards.
   const inventory = inventoryRepo(repoRoot);
   const cleanGen = checkCleanGen(repoRoot, config, null, inventory);
   const oneOwner = checkOneOwnerRatchet(repoRoot, config, { mode, inventory });
   const rtWiring = checkRtAndWiringIsolation(repoRoot, config, { inventory });
   const boundary = checkPlatformBoundary(repoRoot, config, { mode, inventory });
   const adaptive = checkAdaptive(repoRoot, config, { inventory });
+  const variances = checkVariances(repoRoot, config);
+  const consumption = checkConsumption(repoRoot, config, { mode, inventory });
 
   const invariantResults = {
     INV_SPINA_CLEAN_GEN: { invariant: 'INV_SPINA_CLEAN_GEN', ok: cleanGen.ok, errors: cleanGen.errors, drifted: cleanGen.drifted },
@@ -51,6 +54,8 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
     INV_RT_AND_WIRING_ISOLATION: rtWiring,
     INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: boundary,
     INV_ADAPTIVE_NO_DEVICE_HARDCODE: adaptive,
+    INV_VARIANCE_HONESTY: variances,
+    INV_CONTRACT_CONSUMPTION: consumption,
   };
 
   const matrix = evaluateCellMatrix(repoRoot, config, { mode, invariantResults, toolchains });

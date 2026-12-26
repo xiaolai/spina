@@ -301,7 +301,7 @@ function renderWinUIXaml(parsed, typeName, banner) {
   ].join('\n');
 }
 
-export function generateTokens(config, tokensDoc, contractSha256) {
+export function generateTokens(config, tokensDoc, tokensSha256) {
   if (config.contracts.tokens === 'none') return [];
   const parsed = validateTokensDoc(tokensDoc);
   const typeName = safeTypeName(config.app_name);
@@ -312,13 +312,13 @@ export function generateTokens(config, tokensDoc, contractSha256) {
   const outputs = [];
 
   if (platforms.has('macos') || platforms.has('ios')) {
-    outputs.push({ relPath: `${p.apple}/Generated/SpinaTokens.generated.swift`, content: renderSwift(parsed, typeName, generatedBanner(contractSha256, 'slash')) });
+    outputs.push({ relPath: `${p.apple}/Generated/SpinaTokens.generated.swift`, content: renderSwift(parsed, typeName, generatedBanner(tokensSha256, 'slash', 'tokens')) });
   }
   if (platforms.has('android')) {
-    outputs.push({ relPath: `${p.android}/generated/SpinaTokens.generated.kt`, content: renderKotlin(parsed, typeName, pkgSlug, generatedBanner(contractSha256, 'slash')) });
+    outputs.push({ relPath: `${p.android}/generated/SpinaTokens.generated.kt`, content: renderKotlin(parsed, typeName, pkgSlug, generatedBanner(tokensSha256, 'slash', 'tokens')) });
   }
   if (platforms.has('harmony')) {
-    const h = renderHarmony(parsed, typeName, generatedBanner(contractSha256, 'slash'));
+    const h = renderHarmony(parsed, typeName, generatedBanner(tokensSha256, 'slash', 'tokens'));
     outputs.push(
       { relPath: `${p.harmony}/generated/SpinaTokens.generated.ets`, content: h.ets },
       { relPath: `${p.harmony}/entry/src/main/resources/base/element/color.json`, content: h.baseColorJson },
@@ -326,7 +326,7 @@ export function generateTokens(config, tokensDoc, contractSha256) {
     );
   }
   if (platforms.has('windows')) {
-    outputs.push({ relPath: `${p.windows}/Generated/SpinaTokens.generated.xaml`, content: renderWinUIXaml(parsed, typeName, generatedBanner(contractSha256, 'xml')) });
+    outputs.push({ relPath: `${p.windows}/Generated/SpinaTokens.generated.xaml`, content: renderWinUIXaml(parsed, typeName, generatedBanner(tokensSha256, 'xml', 'tokens')) });
   }
   if (platforms.has('linux')) {
     const gtkPrefix = appPrefix.replace(/-/g, '_');
@@ -343,11 +343,11 @@ export function generateTokens(config, tokensDoc, contractSha256) {
       seenGtk.add(name);
       return `@define-color ${name} ${parseHexColor(v, `color.dark.${k}`)};`;
     });
-    const gtk = [generatedBanner(contractSha256, 'css'), ...lightLines, ...darkLines, ...renderCssVars(parsed, appPrefix, { ...cssOpts, darkWindowSelector: `window.${appPrefix}-dark` })].join('\n');
+    const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ...renderCssVars(parsed, appPrefix, { ...cssOpts, darkWindowSelector: `window.${appPrefix}-dark` })].join('\n');
     outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
   }
   if (platforms.has('web')) {
-    const web = [generatedBanner(contractSha256, 'css'), ...renderCssVars(parsed, appPrefix, cssOpts)].join('\n');
+    const web = [generatedBanner(tokensSha256, 'css', 'tokens'), ...renderCssVars(parsed, appPrefix, { ...cssOpts, colorScheme: 'light dark' })].join('\n');
     outputs.push({ relPath: `${p.web}/generated/spina-tokens.generated.css`, content: web });
   }
   return outputs;

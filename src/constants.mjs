@@ -4,7 +4,7 @@
  * 7-symbol `cabi-bytes` v1 C-ABI contract.
  */
 
-export const SPINA_VERSION = '0.3.0';
+export const SPINA_VERSION = '0.3.1';
 export const SPINA_SCHEMA_VERSION = 1;
 export const CABI_BYTES_ABI_VERSION = 1;
 
@@ -27,6 +27,19 @@ export const ALLOWED_TIMELINE_DIFFS = Object.freeze(['none', 'vector-diff']);
 export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'none']);
 export const ALLOWED_I18N = Object.freeze(['json', 'none']);
 export const ALLOWED_SCHEMAS = Object.freeze(['json-lossless', 'protobuf']);
+export const CONTRACT_DOMAINS = Object.freeze([
+  'tokens',
+  'i18n',
+  'adaptive',
+  'abi',
+  'schema',
+  'variances',
+]);
+export const ALLOWED_CONSUMPTION_POLICIES = Object.freeze([
+  'unprovisioned',
+  'warn',
+  'enforce',
+]);
 
 /** Adaptive multi-form-factor / foldable contract enums (v0.2.0). */
 export const ADAPTIVE_SIZE_CLASSES = Object.freeze([

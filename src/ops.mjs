@@ -4,6 +4,7 @@
  * `diff`, `doctor`, `status`, `adaptive status`, and `platform list` are strictly read-only.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -60,6 +61,27 @@ function latestLockCommit(repoRoot) {
   } catch { return null; }
 }
 
+function artifactDomainKey(relPath) {
+  const base = path.posix.basename(relPath);
+  if (
+    base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt'
+    || base === 'SpinaTokens.generated.ets' || base === 'SpinaTokens.generated.xaml'
+    || base === 'spina-tokens.generated.css' || base === 'color.json'
+  ) return 'tokens';
+  if (
+    base === 'Localizable.xcstrings' || base === 'strings.xml' || base === 'Resources.resw'
+    || base === 'string.json' || base.endsWith('.po') || base === 'i18n.generated.json'
+  ) return 'i18n';
+  if (base.includes('Adaptive') || base.includes('adaptive')) return 'adaptive';
+  if (
+    base === 'spina_kernel.h' || base.startsWith('SpinaKernelBridge')
+    || base === 'spina-kernel-bridge.generated.ts'
+    || base === 'ffi-coverage.json' || base === 'ffi-profile.json'
+  ) return 'abi';
+  if (base.includes('Defaults') || base.includes('defaults')) return 'schema';
+  return null;
+}
+
 function inspectAbiFreshness(repoRoot, config) {
   if (config.archetype !== 'inproc' || config.core.bridge !== 'cabi-bytes') {
     return { applicable: false, status: 'NOT_APPLICABLE', verified_platforms: [], errors: [] };
@@ -70,7 +92,7 @@ function inspectAbiFreshness(repoRoot, config) {
   let contractSha;
   let coreSha;
   try {
-    contractSha = hashContractsDir(repoRoot).contractSha256;
+    contractSha = hashContractsDir(repoRoot, config).contractSha256;
     coreSha = hashCoreSources(repoRoot, config);
   } catch (err) {
     return { applicable: true, status: 'FAIL', verified_platforms: [], errors: [err.message] };
@@ -95,13 +117,31 @@ function inspectAbiFreshness(repoRoot, config) {
   };
 }
 
+function legacyContractShaWithoutMd(lock) {
+  if (!lock || !isPlainObject(lock.contracts) || typeof lock.contract_sha256 !== 'string') return null;
+  const rows = Object.entries(lock.contracts)
+    .filter(([, d]) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d))
+    .sort((a, b) => cmpCodeUnit(a[0], b[0]));
+  if (rows.length !== Object.keys(lock.contracts).length) return null;
+  if (!rows.some(([rel]) => rel.toLowerCase().endsWith('.md'))) return null;
+  const full = crypto.createHash('sha256');
+  for (const [rel, d] of rows) full.update(`${rel}\0${d}\n`, 'utf8');
+  if (full.digest('hex') !== lock.contract_sha256) return null;
+  const stripped = crypto.createHash('sha256');
+  for (const [rel, d] of rows) {
+    if (!rel.toLowerCase().endsWith('.md')) stripped.update(`${rel}\0${d}\n`, 'utf8');
+  }
+  return stripped.digest('hex');
+}
+
 /** Strictly read-only 3-way classifier (`spina.lock` vs disk vs fresh regen). */
 export function runDiff(repoRoot) {
   const cfgRes = loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors, entries: [], summary: {} };
   const config = cfgRes.config;
 
-  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  const lockPath = path.join(repoRoot, 'spina.lock');
+  const lockLoaded = readJsonSafe(lockPath, 'spina.lock', { allowMissing: true });
   if (!lockLoaded.ok) return { ok: false, errors: [lockLoaded.error], entries: [], summary: {} };
   const lock = lockLoaded.value;
 
@@ -109,7 +149,20 @@ export function runDiff(repoRoot) {
   try { bundle = buildAllArtifacts(repoRoot, config); }
   catch (err) { return { ok: false, errors: [err.message], entries: [], summary: {} }; }
 
-  const contractChanged = lock && lock.contract_sha256 !== bundle.contractSha256 ? 1 : 0;
+  const hasLockDomains = Boolean(lock && isPlainObject(lock.domains));
+  const legacyNoMdSha = (!hasLockDomains && lock) ? legacyContractShaWithoutMd(lock) : null;
+  const aggContractChanged = lock && (legacyNoMdSha ?? lock.contract_sha256) !== bundle.contractSha256 ? 1 : 0;
+
+  let lockStatus = 'NEW_FILE';
+  if (!lockLoaded.missing) {
+    try {
+      assertNoSymlinkEscape(repoRoot, lockPath);
+      const diskLockText = fs.readFileSync(lockPath, 'utf8');
+      lockStatus = diskLockText === bundle.lockContent ? 'CLEAN' : 'UPDATE';
+    } catch {
+      lockStatus = 'UPDATE';
+    }
+  }
   const currentSet = new Set(bundle.outputs.map((o) => o.relPath));
   const entries = [];
   const summary = {
@@ -147,6 +200,11 @@ export function runDiff(repoRoot) {
     const gStrip = stripGeneratedBanner(item.relPath, item.content);
     const bannerChanged = dStrip.bannerLine !== gStrip.bannerLine ? 1 : 0;
     const semanticChanged = dStrip.body !== gStrip.body ? 1 : 0;
+    const domKey = artifactDomainKey(item.relPath);
+    const domainField = domKey ? `${domKey}_sha256` : null;
+    const contractChanged = (hasLockDomains && domainField && typeof lock.domains[domainField] === 'string')
+      ? (lock.domains[domainField] !== bundle.domains[domainField] ? 1 : 0)
+      : aggContractChanged;
     const code = classifyUpgradeDrift(bannerChanged, contractChanged, semanticChanged, localEdit);
     const status = DRIFT_STATUS_NAMES[code];
     summary[status]++;
@@ -174,6 +232,10 @@ export function runDiff(repoRoot) {
     pin_spina_version: config.spina_version ?? null,
     contract_sha256: bundle.contractSha256,
     lock_contract_sha256: lock?.contract_sha256 ?? null,
+    lock_status: lockStatus,
+    lock_update_needed: lockStatus !== 'CLEAN',
+    ...(bundle.docsSha256 !== null ? { docs_sha256: bundle.docsSha256 } : {}),
+    domains: bundle.domains,
     summary,
     entries,
     errors: [],

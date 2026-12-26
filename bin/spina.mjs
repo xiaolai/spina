@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Spina v0.3.0 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
+ * Spina v0.3.1 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
  * Declarative noun-verb command table. Zero external dependencies. Zero `--skip-*` flags.
  */
 
@@ -10,12 +10,14 @@ import { SPINA_VERSION } from '../src/constants.mjs';
 import { initProject, addPlatforms, removePlatforms, initAdaptive } from '../src/scaffold.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
+import { loadSpinaConfig } from '../src/config.mjs';
 import { hashContractsDir } from '../src/hash.mjs';
 import { buildGateReceipt, jsonEnvelope } from '../src/lifecycle.mjs';
 import { runAdopt } from '../src/adopt.mjs';
 import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runUpgrade } from '../src/ops.mjs';
 import { checkHooksInstallable, gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
+import { runGateDiff } from '../src/contract-guard.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
 
 const COMMANDS = {
@@ -55,7 +57,8 @@ const COMMANDS = {
   },
   gate: {
     sub: {
-      run: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode', '--receipt': 'receipt' }, positional: 'none' },
+      run: { flags: { '--run-renderers': 'runRenderers', '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode', '--receipt': 'receipt', '--renderer-receipts': 'rendererReceipts' }, positional: 'none' },
+      diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head', '--mode': 'mode' }, positional: 'none' },
       'install-hooks': { flags: { '--pre-commit': 'preCommit', '--pre-push': 'prePush', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
       'init-ci': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--provider': 'provider' }, positional: 'none' },
     },
@@ -74,6 +77,8 @@ const EXPLAIN = {
   INV_RT_AND_WIRING_ISOLATION: 'Ensure core-rt is #![no_std] with zero catch_unwind, AudioWorklet has zero DOM, and commands are wired.',
   INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: 'Keep macos-tcc macOS-only, HarmonyOS DTOs @Sendable, and avoid forked secret catalogs.',
   INV_ADAPTIVE_NO_DEVICE_HARDCODE: 'Replace device-model/screen checks with adaptive window size class APIs.',
+  INV_VARIANCE_HONESTY: 'Fix contracts/variances.json (strict schema, non-wildcard existing platform-scoped files, unique id, valid unexpired review_by when permanent=false).',
+  INV_CONTRACT_CONSUMPTION: 'Consume generated artifacts from non-test platform code or update [renderers.<platform>] consumption_check (release fails closed on unprovisioned or 0 refs).',
   INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
 };
 
@@ -94,7 +99,7 @@ Usage:
   spina upgrade [--check] [--dry-run] [--pin] [--dir <p>] [--json]
   spina doctor [--dir <p>] [--json]
   spina status [--dir <p>] [--json]
-  spina gate run [--mode dev|release] [--receipt <file>] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
+  spina gate run [--mode dev|release] [--run-renderers] [--renderer-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
   spina ledger [--limit <N>] [--dir <p>] [--json]
   spina abi build [--platforms <csv>] | verify [--dir <p>] [--json]
   spina --version | -v  |  spina --help | -h`);
@@ -209,8 +214,19 @@ function main() {
   if (fullCmd === 'gen') {
     if (opts.dryRun) {
       const d = runDiff(dir);
-      const res = d.ok ? { ok: true, dry_run: true, create: d.entries.filter((e) => e.status === 'NEW_FILE').map((e) => e.path), update: d.entries.filter((e) => ['BANNER_ONLY', 'CONTRACT_DRIFT', 'SEMANTIC_GEN_DRIFT'].includes(e.status)).map((e) => e.path), remove: d.entries.filter((e) => e.status === 'OBSOLETE_FILE').map((e) => e.path), unchanged: d.entries.filter((e) => e.status === 'CLEAN').map((e) => e.path), conflicts: d.entries.filter((e) => e.status === 'LOCAL_EDIT_CONFLICT').map((e) => e.path), errors: [] } : d;
-      emit(fullCmd, opts, res, () => console.log(`DRY-RUN gen create=${res.create.length} update=${res.update.length} remove=${res.remove.length} unchanged=${res.unchanged.length} conflicts=${res.conflicts.length}`));
+      const res = d.ok ? {
+        ok: true,
+        dry_run: true,
+        create: d.entries.filter((e) => e.status === 'NEW_FILE').map((e) => e.path),
+        update: d.entries.filter((e) => ['BANNER_ONLY', 'CONTRACT_DRIFT', 'SEMANTIC_GEN_DRIFT'].includes(e.status)).map((e) => e.path),
+        remove: d.entries.filter((e) => e.status === 'OBSOLETE_FILE').map((e) => e.path),
+        unchanged: d.entries.filter((e) => e.status === 'CLEAN').map((e) => e.path),
+        conflicts: d.entries.filter((e) => e.status === 'LOCAL_EDIT_CONFLICT').map((e) => e.path),
+        lock_status: d.lock_status,
+        lock_update_needed: d.lock_update_needed,
+        errors: [],
+      } : d;
+      emit(fullCmd, opts, res, () => console.log(`DRY-RUN gen create=${res.create.length} update=${res.update.length} remove=${res.remove.length} unchanged=${res.unchanged.length} conflicts=${res.conflicts.length} lock=${res.lock_status}`));
       return;
     }
     const res = runGen(dir, { check: Boolean(opts.check) });
@@ -234,7 +250,10 @@ function main() {
     }
     if (opts.receipt) {
       let cSha = null;
-      try { cSha = hashContractsDir(dir).contractSha256; } catch {}
+      try {
+        const cfgR = loadSpinaConfig(dir);
+        cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
+      } catch {}
       const gs = gitState(dir);
       const rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
       try {
@@ -277,7 +296,16 @@ function main() {
   if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin) }); emit(fullCmd, opts, res, () => console.log(`OK upgrade (${res.mode})`)); return; }
   if (fullCmd === 'doctor') { const res = runDoctor(dir); emit(fullCmd, opts, res, () => console.log(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
   if (fullCmd === 'status') { const res = runStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status}`)); return; }
-  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', receiptPath: opts.receipt ?? null }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
+  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', receiptPath: opts.receipt ?? null, runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: opts.rendererReceipts ?? null }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
+  if (fullCmd === 'gate diff') {
+    if (!opts.base) { failUsage('spina gate diff requires --base <ref>', opts.json); return; }
+    const res = runGateDiff(dir, { base: opts.base, head: opts.head ?? 'HEAD', mode: opts.mode ?? 'dev' });
+    emit(fullCmd, opts, res, () => {
+      console.log(`${res.verdict} gate diff --base ${res.base.slice(0, 12)} --head ${res.head.slice(0, 12)} --mode ${res.mode} ui=${res.touched_ui_files.length}`);
+      for (const w of res.warnings ?? []) console.log(`  WARN ${w}`);
+    });
+    return;
+  }
   if (fullCmd === 'gate install-hooks') { const res = installHooks(dir, { preCommit: Boolean(opts.preCommit), prePush: Boolean(opts.prePush) }); emit(fullCmd, opts, res, () => console.log(`OK installed hooks: ${res.installed.join(', ')}`)); return; }
   if (fullCmd === 'gate init-ci') { const res = initCi(dir, { provider: opts.provider ?? 'github' }); emit(fullCmd, opts, res, () => console.log(`OK initialized ${res.provider} CI: ${res.path}`)); return; }
   if (fullCmd === 'ledger') {

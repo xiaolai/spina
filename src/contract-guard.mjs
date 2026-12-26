@@ -1,0 +1,1850 @@
+/**
+ * Spina v0.3.1 Contract Guard — variance honesty (`INV_VARIANCE_HONESTY`),
+ * diff-aware UI contract gate (`spina gate diff`), static consumption proof
+ * (`INV_CONTRACT_CONSUMPTION`), and domain-scoped hash classification.
+ * Pure model functions mirror `verification/targets/spina_contract_guard/` 1:1.
+ * Zero external dependencies (Node >=20 built-ins only).
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import {
+  ALL_PLATFORMS,
+  isManagedOutputPath,
+  resolvePaths,
+} from './constants.mjs';
+import { parseToml } from './toml.mjs';
+import { validateAndExpandConfig } from './config.mjs';
+import {
+  assertNoSymlinkEscape,
+  classifyContractDomain,
+  cmpCodeUnit,
+  hashContractsDir,
+  inventoryRepo,
+} from './hash.mjs';
+import { langForPath, maskStrings, stripComments } from './lexer.mjs';
+import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
+import {
+  findDuplicateJsonKey,
+  isPlainObject,
+  readJsonSafe,
+  safeAppPrefix,
+  safeTypeName,
+} from './utils.mjs';
+
+export { classifyContractDomain };
+
+export const VARIANCE_VERDICT_CODES = Object.freeze({
+  VALID: 0,
+  ERR_SCHEMA_OR_DUP: 1,
+  ERR_PATH_UNSCOPED: 2,
+  ERR_FILE_MISSING: 3,
+  ERR_DATE_INVALID: 4,
+  ERR_EXPIRED: 5,
+});
+export const VARIANCE_VERDICT_NAMES = Object.freeze([
+  'VALID',
+  'ERR_SCHEMA_OR_DUP',
+  'ERR_PATH_UNSCOPED',
+  'ERR_FILE_MISSING',
+  'ERR_DATE_INVALID',
+  'ERR_EXPIRED',
+]);
+
+export const GATE_DIFF_VERDICT_CODES = Object.freeze({
+  ALLOW_NO_UI_TOUCHED: 0,
+  ALLOW_SEMANTIC_CONTRACT_AND_LOCK: 1,
+  ALLOW_VALID_VARIANCE: 2,
+  ALLOW_AUDIT_TRAILER: 3,
+  FAIL_UNCONTRACTED_UI_DIFF: 4,
+});
+export const GATE_DIFF_VERDICT_NAMES = Object.freeze([
+  'ALLOW_NO_UI_TOUCHED',
+  'ALLOW_SEMANTIC_CONTRACT_AND_LOCK',
+  'ALLOW_VALID_VARIANCE',
+  'ALLOW_AUDIT_TRAILER',
+  'FAIL_UNCONTRACTED_UI_DIFF',
+]);
+
+export const CONSUMPTION_VERDICT_CODES = Object.freeze({
+  PASS: 0,
+  FAIL: 1,
+  UNPROVISIONED: 2,
+  WARN: 3,
+});
+export const CONSUMPTION_VERDICT_NAMES = Object.freeze([
+  'PASS',
+  'FAIL',
+  'UNPROVISIONED',
+  'WARN',
+]);
+
+export const DOMAIN_FILE_CAT = Object.freeze({
+  DOC_MD: 0,
+  TOKENS: 1,
+  I18N: 2,
+  ADAPTIVE: 3,
+  ABI: 4,
+  SCHEMA: 5,
+  VARIANCES: 6,
+  OTHER: 7,
+});
+
+export const DOMAIN_TARGET = Object.freeze({
+  AGG: 0,
+  TOKENS: 1,
+  I18N: 2,
+  ADAPTIVE: 3,
+  ABI: 4,
+  SCHEMA: 5,
+  VARIANCES: 6,
+  DOCS: 7,
+});
+
+/** Rattle tag 1: INV_VARIANCE_HONESTY per-entry verdict (0..5). */
+export function varianceEntryVerdict(schemaOk, dupId, pathScoped, fileExists, permanent, dateValid, notExpired) {
+  if (schemaOk !== 1 || dupId > 0 || permanent > 1) return 1;
+  if (pathScoped !== 1) return 2;
+  if (fileExists !== 1) return 3;
+  if (permanent === 0) {
+    if (dateValid !== 1) return 4;
+    if (notExpired !== 1) return 5;
+  }
+  return 0;
+}
+
+/** Rattle tag 2: diff-aware UI contract gate verdict (0..4). */
+export function contractGateDiffVerdict(uiTouched, semanticContractChanged, lockUpdated, varianceCoversAll, validTrailer) {
+  if (uiTouched === 0) return 0;
+  if (semanticContractChanged === 1 && lockUpdated === 1) return 1;
+  if (varianceCoversAll === 1) return 2;
+  if (validTrailer === 1) return 3;
+  return 4;
+}
+
+/** Rattle tag 3: INV_CONTRACT_CONSUMPTION verdict (0=PASS, 1=FAIL, 2=UNPROVISIONED, 3=WARN). */
+export function consumptionVerdict(mode, policy, refCount) {
+  if (mode > 1 || policy > 2) return 1;
+  if (policy === 0) return mode === 1 ? 1 : 2;
+  if (refCount > 0) return 0;
+  if (policy === 1 && mode === 0) return 3;
+  return 1;
+}
+
+/** Rattle tag 4: domain hash isolation matrix (0=UNAFFECTED, 1=AFFECTED). */
+export function domainHashAffected(fileCat, targetDomain) {
+  if (fileCat > 7 || targetDomain > 7) return 0;
+  if (fileCat === 0) return targetDomain === 7 ? 1 : 0;
+  if (targetDomain === 0) return 1;
+  if (targetDomain === 7) return 0;
+  if (fileCat <= 6 && fileCat === targetDomain) return 1;
+  return 0;
+}
+
+/** Compute aggregate, docs, and per-domain contract hashes for `repoRoot`. */
+export function computeDomainHashes(repoRoot, config = null) {
+  return hashContractsDir(repoRoot, config);
+}
+
+const VARIANCE_TOP_KEYS = new Set(['schema_version', 'variances']);
+const VARIANCE_ENTRY_KEYS = new Set(['id', 'platform', 'files', 'contract_key', 'reason', 'permanent', 'review_by']);
+const VARIANCE_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
+const CONTRACT_KEY_RE = /^[a-zA-Z0-9_.-]+$/;
+const GLOB_META_RE = /[*?[\]{}]/;
+const POLICY_MAP = Object.freeze({ unprovisioned: 0, warn: 1, enforce: 2 });
+const GENERATED_DIR_RE = /(?:^|\/)[Gg]enerated\//;
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|androidTest|cypress|e2e|integrationTest|uiTest|ohosTest)\//i;
+const TEST_FILE_RE = /(?:\.(?:test|spec|cy|e2e)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
+const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
+const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|kts|java|gradle|ets|ts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
+const JS_MODULE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+const APPLE_CODE_EXT_RE = /\.(?:swift|m|mm|h|hpp)$/;
+const XML_EXT_RE = /\.(?:xml|xaml|html|csproj|props|resw)$/;
+const TRAILER_VALUE_RE = /^non-ui-refactor\s*\(([^)\r\n]+)\)$/;
+
+function isStrictIsoDate(str) {
+  if (typeof str !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+function isRegularGitBlob(repoRoot, ref, rel, env) {
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', ref, '--', rel], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const rec = out.split('\0').find(Boolean);
+    if (!rec) return { exists: false, regular: false };
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx === -1) return { exists: false, regular: false };
+    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
+    const entryPath = rec.slice(tabIdx + 1);
+    if (entryPath !== rel) return { exists: false, regular: false };
+    return { exists: true, regular: type === 'blob' && (mode === '100644' || mode === '100755') };
+  } catch {
+    return { exists: false, regular: false };
+  }
+}
+
+function readGitBlobText(repoRoot, ref, rel, env) {
+  return execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], {
+    env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function isScopedVariancePath(filePath, platform, p) {
+  if (typeof filePath !== 'string' || filePath.length === 0 || filePath !== filePath.trim()) return false;
+  if (GLOB_META_RE.test(filePath) || filePath.includes('\\') || filePath.includes('\0')) return false;
+  if (filePath.startsWith('/') || filePath.startsWith('-') || filePath.endsWith('/')) return false;
+  if (path.isAbsolute(filePath) || path.win32.isAbsolute(filePath) || /^[a-zA-Z]:/.test(filePath)) return false;
+  const segs = filePath.split('/');
+  if (segs.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git')) return false;
+  const dirSegsLower = segs.slice(0, -1).map((s) => s.toLowerCase());
+  if (platform === 'macos') {
+    if (dirSegsLower.includes('ios')) return false;
+    const allowedPrefixes = [`${p.apple}/`, ...(p.apple === 'apple' ? ['macos/'] : [])];
+    return allowedPrefixes.some((pf) => filePath.startsWith(pf));
+  }
+  if (platform === 'ios') {
+    if (dirSegsLower.includes('macos')) return false;
+    const allowedPrefixes = [`${p.apple}/`, ...(p.apple === 'apple' ? ['ios/'] : [])];
+    return allowedPrefixes.some((pf) => filePath.startsWith(pf));
+  }
+  return filePath.startsWith(`${p[platform]}/`);
+}
+
+function loadVariancesDoc(repoRoot, gitRef, env) {
+  const rel = 'contracts/variances.json';
+  if (gitRef) {
+    const info = isRegularGitBlob(repoRoot, gitRef, rel, env);
+    if (!info.exists) return { ok: true, missing: true, value: null };
+    if (!info.regular) return { ok: false, error: `${rel} at ${gitRef} must be a regular file blob (symlinks rejected)` };
+    let raw;
+    try {
+      raw = readGitBlobText(repoRoot, gitRef, rel, env);
+    } catch (err) {
+      return { ok: false, error: `${rel}: failed reading at ${gitRef} (${err.message})` };
+    }
+    try {
+      const dup = findDuplicateJsonKey(raw);
+      if (dup !== null) return { ok: false, error: `${rel}: duplicate JSON key "${dup}"` };
+      const parsed = JSON.parse(raw);
+      if (!isPlainObject(parsed)) return { ok: false, error: `${rel}: must be a JSON object` };
+      return { ok: true, missing: false, value: parsed };
+    } catch (err) {
+      return { ok: false, error: `${rel}: invalid JSON (${err.message})` };
+    }
+  }
+  const abs = path.join(repoRoot, rel);
+  try {
+    assertNoSymlinkEscape(repoRoot, abs);
+  } catch (err) {
+    return { ok: false, error: `${rel}: ${err.message}` };
+  }
+  return readJsonSafe(abs, rel, { requireObject: true, rejectDuplicateKeys: true, allowMissing: true });
+}
+
+/** Invariant INV_VARIANCE_HONESTY: validate `contracts/variances.json` strictly. */
+export function checkVariances(repoRoot, config, { today = null, gitRef = null } = {}) {
+  const env = cleanGitEnv();
+  const loaded = loadVariancesDoc(repoRoot, gitRef, env);
+  if (!loaded.ok) {
+    return { invariant: 'INV_VARIANCE_HONESTY', ok: false, verdict: 'FAIL', variances: [], covered_files: [], covered_files_by_platform: {}, errors: [`INV_VARIANCE_HONESTY: ${loaded.error}`] };
+  }
+  if (loaded.missing) {
+    return {
+      invariant: 'INV_VARIANCE_HONESTY',
+      ok: true,
+      verdict: 'NOT_APPLICABLE',
+      skipped_reason: 'no contracts/variances.json present',
+      variances: [],
+      covered_files: [],
+      covered_files_by_platform: {},
+      errors: [],
+    };
+  }
+
+  const doc = loaded.value;
+  const errors = [];
+  const topKeys = Object.keys(doc);
+  const badTopKeys = topKeys.filter((k) => !VARIANCE_TOP_KEYS.has(k));
+  if (badTopKeys.length > 0) {
+    errors.push(`INV_VARIANCE_HONESTY: unknown top-level key(s) in contracts/variances.json: ${badTopKeys.join(', ')}`);
+  }
+  if (doc.schema_version !== 1) {
+    errors.push(`INV_VARIANCE_HONESTY: schema_version must be 1 (got ${JSON.stringify(doc.schema_version)})`);
+  }
+  if (!Array.isArray(doc.variances)) {
+    errors.push('INV_VARIANCE_HONESTY: variances must be an array');
+    return { invariant: 'INV_VARIANCE_HONESTY', ok: false, verdict: 'FAIL', variances: [], covered_files: [], covered_files_by_platform: {}, errors };
+  }
+
+  const todayIso = today ?? new Date().toISOString().slice(0, 10);
+  const p = resolvePaths(config);
+  const seenIds = new Set();
+  const validVariances = [];
+  const coveredSet = new Set();
+  const coveredByPlatform = new Map();
+
+  for (let i = 0; i < doc.variances.length; i++) {
+    const entry = doc.variances[i];
+    const label = isPlainObject(entry) && typeof entry.id === 'string' ? `"${entry.id}"` : `[${i}]`;
+    let schemaOk = 1;
+    let dupId = 0;
+    let pathScoped = 1;
+    let fileExists = 1;
+    let permanent = 2;
+    let dateValid = 0;
+    let notExpired = 0;
+    const detail = [];
+
+    if (!isPlainObject(entry)) {
+      schemaOk = 0;
+      detail.push('entry must be a JSON object');
+    } else {
+      const extraKeys = Object.keys(entry).filter((k) => !VARIANCE_ENTRY_KEYS.has(k));
+      if (extraKeys.length > 0) {
+        schemaOk = 0;
+        detail.push(`unknown key(s): ${extraKeys.join(', ')}`);
+      }
+      if (typeof entry.id !== 'string' || !VARIANCE_ID_RE.test(entry.id)) {
+        schemaOk = 0;
+        detail.push('id must match /^[a-z0-9][a-z0-9._-]{2,63}$/');
+      } else if (seenIds.has(entry.id)) {
+        dupId = 1;
+        detail.push('duplicate variance id');
+      } else {
+        seenIds.add(entry.id);
+      }
+      const platformValid = typeof entry.platform === 'string'
+        && ALL_PLATFORMS.includes(entry.platform)
+        && Array.isArray(config?.platforms)
+        && config.platforms.includes(entry.platform);
+      if (!platformValid) {
+        schemaOk = 0;
+        detail.push(`platform ${JSON.stringify(entry.platform)} is invalid or not enabled`);
+      }
+      if (typeof entry.contract_key !== 'string' || !CONTRACT_KEY_RE.test(entry.contract_key)) {
+        schemaOk = 0;
+        detail.push('contract_key must be non-wildcard matching /^[a-zA-Z0-9_.-]+$/');
+      }
+      if (typeof entry.reason !== 'string' || entry.reason.trim().length < 12) {
+        schemaOk = 0;
+        detail.push('reason must be at least 12 trimmed characters');
+      }
+      if (typeof entry.permanent !== 'boolean') {
+        schemaOk = 0;
+        permanent = 2;
+        detail.push('permanent must be an explicit boolean');
+      } else {
+        permanent = entry.permanent ? 1 : 0;
+        if (permanent === 1 && Object.hasOwn(entry, 'review_by')) {
+          schemaOk = 0;
+          detail.push('review_by must be omitted when permanent is true');
+        } else if (permanent === 0) {
+          dateValid = isStrictIsoDate(entry.review_by) ? 1 : 0;
+          notExpired = dateValid === 1 && entry.review_by >= todayIso ? 1 : 0;
+          if (dateValid !== 1) detail.push(`invalid review_by date ${JSON.stringify(entry.review_by)} (expected strict YYYY-MM-DD)`);
+          else if (notExpired !== 1) detail.push(`expired review_by date ${entry.review_by} (today ${todayIso})`);
+        }
+      }
+      if (!Array.isArray(entry.files) || entry.files.length === 0 || entry.files.some((f) => typeof f !== 'string')) {
+        schemaOk = 0;
+        detail.push('files must be a non-empty array of strings');
+      } else if (platformValid) {
+        for (const f of entry.files) {
+          if (!isScopedVariancePath(f, entry.platform, p)) {
+            pathScoped = 0;
+            detail.push(`unscoped/invalid file path "${f}" for platform "${entry.platform}"`);
+            continue;
+          }
+          if (gitRef) {
+            const info = isRegularGitBlob(repoRoot, gitRef, f, env);
+            if (!info.exists || !info.regular) {
+              fileExists = 0;
+              detail.push(`file "${f}" missing or not a regular file at ${gitRef}`);
+            }
+          } else {
+            const abs = path.join(repoRoot, f);
+            try {
+              assertNoSymlinkEscape(repoRoot, abs);
+              const st = fs.lstatSync(abs);
+              if (!st.isFile()) {
+                fileExists = 0;
+                detail.push(`file "${f}" is not a regular file`);
+              }
+            } catch (err) {
+              if (err && err.code === 'ENOENT') {
+                fileExists = 0;
+                detail.push(`missing file "${f}"`);
+              } else {
+                pathScoped = 0;
+                detail.push(`rejected file "${f}": ${err.message}`);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const code = varianceEntryVerdict(schemaOk, dupId, pathScoped, fileExists, permanent, dateValid, notExpired);
+    if (code === 0) {
+      validVariances.push(entry);
+      if (!coveredByPlatform.has(entry.platform)) coveredByPlatform.set(entry.platform, new Set());
+      const platSet = coveredByPlatform.get(entry.platform);
+      for (const f of entry.files) {
+        coveredSet.add(f);
+        platSet.add(f);
+      }
+    } else {
+      errors.push(`INV_VARIANCE_HONESTY [${VARIANCE_VERDICT_NAMES[code]}] variance ${label}: ${detail.join('; ')}`);
+    }
+  }
+
+  const coveredFilesByPlatform = Object.fromEntries(
+    [...coveredByPlatform.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0])).map(([pl, s]) => [pl, [...s].sort(cmpCodeUnit)]),
+  );
+
+  return {
+    invariant: 'INV_VARIANCE_HONESTY',
+    ok: errors.length === 0,
+    verdict: errors.length === 0 ? 'PASS' : 'FAIL',
+    variances: validVariances,
+    covered_files: [...coveredSet].sort(cmpCodeUnit),
+    covered_files_by_platform: coveredFilesByPlatform,
+    errors,
+  };
+}
+
+function stripCssComments(src) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  let quote = '';
+  while (i < n) {
+    const ch = src[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) { out += src[++i]; }
+      else if (ch === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') out += '\n';
+        i++;
+      }
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function stripTomlComments(src) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    if (src.startsWith('"""', i)) {
+      const end = src.indexOf('"""', i + 3);
+      const stop = end === -1 ? n : end + 3;
+      out += src.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (src.startsWith("'''", i)) {
+      const end = src.indexOf("'''", i + 3);
+      const stop = end === -1 ? n : end + 3;
+      out += src.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    const ch = src[i];
+    if (ch === '"') {
+      out += src[i++];
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { out += src[i] + src[i + 1]; i += 2; continue; }
+        const c = src[i++];
+        out += c;
+        if (c === '"') break;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      out += src[i++];
+      while (i < n) {
+        const c = src[i++];
+        out += c;
+        if (c === "'" || c === '\n') break;
+      }
+      continue;
+    }
+    if (ch === '#') {
+      while (i < n && src[i] !== '\n') i++;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+function stripPoComments(src) {
+  return src.split(/\r?\n/).map((line) => (/^\s*#/.test(line) ? '' : line)).join('\n');
+}
+
+function langForConsumption(rel) {
+  if (rel.endsWith('.kts')) return 'kotlin';
+  if (rel.endsWith('.gradle') || rel.endsWith('.json5')) return 'c';
+  return langForPath(rel);
+}
+
+function maskCssStrings(src, { keepImportUrls = true } = {}) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      const start = i;
+      const before = src.slice(Math.max(0, start - 32), start);
+      const keep = keepImportUrls && (/@import\s+$/i.test(before) || /(?:@import\s+)?url\s*\(\s*$/i.test(before));
+      let j = i + 1;
+      while (j < n) {
+        if (src[j] === '\\' && j + 1 < n) { j += 2; continue; }
+        if (src[j++] === q) break;
+      }
+      out += keep ? src.slice(start, j) : `${q}${q}`;
+      i = j;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+/**
+ * Remove erased TypeScript/ArkTS `import type` / `export type` clauses (and `type`-only named
+ * specifiers) at code level so type-only references never satisfy runtime consumption.
+ */
+function stripTypeOnlyImports(src) {
+  const rangesToBlank = [];
+  const n = src.length;
+  let i = 0;
+  let atStmtStart = true;
+  const readStr = (pos) => {
+    const q = src[pos];
+    let j = pos + 1;
+    while (j < n) {
+      if (src[j] === '\\' && j + 1 < n) { j += 2; continue; }
+      if (q !== '`' && src[j] === '\n') return j;
+      if (src[j++] === q) return j;
+    }
+    return n;
+  };
+  const skipWs = (pos) => { while (pos < n && /\s/.test(src[pos])) pos++; return pos; };
+  const skipInlineWs = (pos) => { while (pos < n && (src[pos] === ' ' || src[pos] === '\t')) pos++; return pos; };
+  const readModuleFrom = (pos) => {
+    let p = skipWs(pos);
+    if (!src.startsWith('from', p) || /[A-Za-z0-9_$]/.test(src[p + 4] ?? '')) return null;
+    p = skipWs(p + 4);
+    if (src[p] !== '"' && src[p] !== "'") return null;
+    let end = readStr(p);
+    end = skipInlineWs(end);
+    if (src[end] === ';') end++;
+    return end;
+  };
+  const skipAngleGroup = (pos) => {
+    if (src[pos] !== '<') return pos;
+    let j = pos + 1;
+    let d = 1;
+    while (j < n && d > 0) {
+      const c = src[j];
+      if (c === '"' || c === "'" || c === '`') { j = readStr(j); continue; }
+      if (c === '<') d++;
+      else if (c === '>') d--;
+      j++;
+    }
+    return d === 0 ? j : pos;
+  };
+  const matchTypeAliasHeader = (pos) => {
+    const m = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(pos));
+    if (!m) return null;
+    let p = skipWs(pos + m[0].length);
+    if (src[p] === '<') {
+      const afterAngle = skipAngleGroup(p);
+      if (afterAngle === p) return null;
+      p = skipWs(afterAngle);
+    }
+    if (src[p] === '=' && src[p + 1] !== '=') return p + 1;
+    return null;
+  };
+  const scanTypeAliasEnd = (pos) => {
+    let j = pos;
+    let braceD = 0;
+    let brackD = 0;
+    let parenD = 0;
+    let angleD = 0;
+    let lastSig = '';
+    while (j < n) {
+      const c = src[j];
+      if (c === '"' || c === "'" || c === '`') { j = readStr(j); lastSig = '"'; continue; }
+      if (c === '{') { braceD++; j++; lastSig = c; continue; }
+      if (c === '}') { if (braceD > 0) braceD--; j++; lastSig = c; continue; }
+      if (c === '[') { brackD++; j++; lastSig = c; continue; }
+      if (c === ']') { if (brackD > 0) brackD--; j++; lastSig = c; continue; }
+      if (c === '(') { parenD++; j++; lastSig = c; continue; }
+      if (c === ')') { if (parenD > 0) parenD--; j++; lastSig = c; continue; }
+      if (c === '<') { angleD++; j++; lastSig = c; continue; }
+      if (c === '>' && angleD > 0 && lastSig !== '=') { angleD--; j++; lastSig = c; continue; }
+      if (braceD === 0 && brackD === 0 && parenD === 0 && angleD === 0) {
+        if (c === ';') return j + 1;
+        if (c === '\n') {
+          const prevSlice = src.slice(Math.max(0, j - 16), j).trimEnd();
+          const contPrev = /[=|&,:?]$/.test(prevSlice) || /(?<![A-Za-z0-9_$.])(?:extends|typeof|keyof|readonly|is|in|infer)$/.test(prevSlice);
+          const nextIdx = skipWs(j + 1);
+          const contNext = /^[|&?:]/.test(src.slice(nextIdx, nextIdx + 1));
+          if (!contPrev && !contNext) return j;
+        }
+      }
+      if (!/\s/.test(c)) lastSig = c;
+      j++;
+    }
+    return j;
+  };
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === '`') { i = readStr(i); atStmtStart = false; continue; }
+    if (ch === ';' || ch === '\n' || ch === '{' || ch === '}') { atStmtStart = true; i++; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
+    const isKw = (kw) => src.startsWith(kw, i)
+      && (i === 0 || !/[A-Za-z0-9_$]/.test(src[i - 1]))
+      && !/[A-Za-z0-9_$]/.test(src[i + kw.length] ?? '');
+    // Case 0: standalone `type Name<T = ...> = ...` (non-exported TS/ArkTS type alias)
+    if (atStmtStart && isKw('type')) {
+      const rhs = matchTypeAliasHeader(i);
+      if (rhs !== null) {
+        const end = scanTypeAliasEnd(rhs);
+        rangesToBlank.push([i, end]);
+        i = end;
+        atStmtStart = true;
+        continue;
+      }
+    }
+    if (isKw('import') || isKw('export')) {
+      const kwEnd = i + 6;
+      const afterKw = skipWs(kwEnd);
+      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` / `export type Name<T = ...> = ...`
+      if (src.startsWith('type', afterKw) && /[\s{*'"`]/.test(src[afterKw + 4] ?? '')) {
+        if (src.startsWith('export', i)) {
+          const rhs = matchTypeAliasHeader(afterKw);
+          if (rhs !== null) {
+            const end = scanTypeAliasEnd(rhs);
+            rangesToBlank.push([i, end]);
+            i = end;
+            atStmtStart = true;
+            continue;
+          }
+        }
+        let j = afterKw + 4;
+        let braceDepth = 0;
+        let brackDepth = 0;
+        let parenDepth = 0;
+        let sawFrom = false;
+        while (j < n) {
+          if (src[j] === '"' || src[j] === "'" || src[j] === '`') {
+            j = readStr(j);
+            if (sawFrom && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) {
+              j = skipInlineWs(j);
+              if (src[j] === ';') j++;
+              break;
+            }
+            continue;
+          }
+          if (src[j] === '{') { braceDepth++; j++; continue; }
+          if (src[j] === '}') { if (braceDepth > 0) braceDepth--; j++; continue; }
+          if (src[j] === '[') { brackDepth++; j++; continue; }
+          if (src[j] === ']') { if (brackDepth > 0) brackDepth--; j++; continue; }
+          if (src[j] === '(') { parenDepth++; j++; continue; }
+          if (src[j] === ')') { if (parenDepth > 0) parenDepth--; j++; continue; }
+          if (braceDepth === 0 && brackDepth === 0 && parenDepth === 0 && /^from\s+["']/.test(src.slice(j, j + 16)) && (j === 0 || !/[A-Za-z0-9_$]/.test(src[j - 1]))) {
+            sawFrom = true;
+            j += 4;
+            continue;
+          }
+          if (src[j] === ';' && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) { j++; break; }
+          if (src[j] === '\n' && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) {
+            const look = skipWs(j + 1);
+            if (!/^from\s+["']/.test(src.slice(look, look + 16)) && src[look] !== '{' && !sawFrom) break;
+          }
+          j++;
+        }
+        rangesToBlank.push([i, j]);
+        i = j;
+        atStmtStart = true;
+        continue;
+      }
+      // Case 2: `import { ... } from '...'` / `export { ... } from '...'` with inline `type Foo` specifiers
+      if (src[afterKw] === '{') {
+        const closeBrace = src.indexOf('}', afterKw + 1);
+        if (closeBrace !== -1) {
+          const end = readModuleFrom(closeBrace + 1);
+          if (end !== null) {
+            const inner = src.slice(afterKw + 1, closeBrace);
+            const parts = inner.split(',').map((s) => s.trim()).filter(Boolean);
+            const valueParts = parts.filter((s) => !/^type\s+/.test(s));
+            if (parts.length > 0 && valueParts.length === 0) {
+              rangesToBlank.push([i, end]);
+            } else if (valueParts.length < parts.length) {
+              let cursor = afterKw + 1;
+              for (const seg of inner.split(',')) {
+                const segStart = cursor;
+                const segEnd = cursor + seg.length;
+                if (/^\s*type\s+/.test(seg)) rangesToBlank.push([segStart, segEnd]);
+                cursor = segEnd + 1;
+              }
+            }
+            i = end;
+            atStmtStart = true;
+            continue;
+          }
+        }
+      }
+    }
+    atStmtStart = false;
+    i++;
+  }
+  if (rangesToBlank.length === 0) return src;
+  let out = '';
+  let last = 0;
+  for (const [s, e] of rangesToBlank) {
+    if (s < last) continue;
+    out += src.slice(last, s);
+    out += src.slice(s, e).replace(/[^\n]/g, ' ');
+    last = e;
+  }
+  return out + src.slice(last);
+}
+
+function stripForConsumption(rel, raw) {
+  if (CODE_LANG_EXT_RE.test(rel)) {
+    const lang = langForConsumption(rel);
+    let stripped = stripComments(raw, { lang });
+    if (/\.(?:ts|tsx|ets)$/.test(rel)) stripped = stripTypeOnlyImports(stripped);
+    return { stripped, codeOnly: maskStrings(stripped, { lang }), lang };
+  }
+  if (rel.endsWith('.json5')) {
+    return { stripped: stripComments(raw, { lang: 'c' }), codeOnly: '', lang: 'c' };
+  }
+  if (rel.endsWith('.toml')) {
+    return { stripped: stripTomlComments(raw), codeOnly: '', lang: 'toml' };
+  }
+  if (rel.endsWith('.po')) {
+    return { stripped: stripPoComments(raw), codeOnly: '', lang: 'po' };
+  }
+  if (rel.endsWith('.css')) {
+    const rawCss = stripCssComments(raw);
+    return { stripped: maskCssStrings(rawCss, { keepImportUrls: true }), codeOnly: maskCssStrings(rawCss, { keepImportUrls: false }), lang: 'css' };
+  }
+  if (XML_EXT_RE.test(rel)) {
+    return { stripped: raw.replace(/<!--[\s\S]*?-->/g, ' '), codeOnly: '', lang: 'xml' };
+  }
+  return { stripped: raw, codeOnly: '', lang: 'data' };
+}
+
+function evalAppleCondExpr(expr, targetPlatform) {
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    if (/\s/.test(expr[i])) { i++; continue; }
+    if (expr.startsWith('&&', i)) { tokens.push('&&'); i += 2; continue; }
+    if (expr.startsWith('||', i)) { tokens.push('||'); i += 2; continue; }
+    if ('()!'.includes(expr[i])) { tokens.push(expr[i++]); continue; }
+    const m = /^[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*[A-Za-z0-9_]+\s*\))?/.exec(expr.slice(i));
+    if (m) { tokens.push(m[0].replace(/\s+/g, '')); i += m[0].length; continue; }
+    return null;
+  }
+  let pos = 0;
+  const evalAtom = (tok) => {
+    const osM = /^os\(([A-Za-z0-9_]+)\)$/.exec(tok);
+    if (osM) {
+      const name = osM[1];
+      if (name === 'macOS' || name === 'OSX') return targetPlatform === 'macos';
+      if (name === 'iOS') return targetPlatform === 'ios';
+      if (['tvOS', 'watchOS', 'visionOS', 'Linux', 'Windows', 'Android'].includes(name)) return false;
+      return null;
+    }
+    if (tok === 'TARGET_OS_OSX') return targetPlatform === 'macos';
+    if (tok === 'TARGET_OS_IOS' || tok === 'TARGET_OS_IPHONE') return targetPlatform === 'ios';
+    if (['TARGET_OS_TV', 'TARGET_OS_WATCH', 'TARGET_OS_VISION'].includes(tok)) return false;
+    return null;
+  };
+  const parsePrimary = () => {
+    const t = tokens[pos++];
+    if (t === '(') {
+      const v = parseOr();
+      if (tokens[pos] === ')') pos++;
+      return v;
+    }
+    if (t === '!') {
+      const v = parsePrimary();
+      return v === null ? null : !v;
+    }
+    if (!t) return null;
+    return evalAtom(t);
+  };
+  const parseAnd = () => {
+    let left = parsePrimary();
+    while (tokens[pos] === '&&') {
+      pos++;
+      const right = parsePrimary();
+      if (left === false || right === false) left = false;
+      else if (left === true && right === true) left = true;
+      else left = null;
+    }
+    return left;
+  };
+  const parseOr = () => {
+    let left = parseAnd();
+    while (tokens[pos] === '||') {
+      pos++;
+      const right = parseAnd();
+      if (left === true || right === true) left = true;
+      else if (left === false && right === false) left = false;
+      else left = null;
+    }
+    return left;
+  };
+  const res = parseOr();
+  return pos === tokens.length ? res : null;
+}
+
+function filterApplePlatformDirectives(src, targetPlatform) {
+  const lines = src.split('\n');
+  const stack = [];
+  const isParentActive = () => stack.every((f) => f.branchActive);
+  const out = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const ifM = /^#(if|ifdef|ifndef)\s+(.+)$/.exec(trimmed);
+    if (ifM) {
+      const kw = ifM[1];
+      const rawExpr = ifM[2].trim();
+      const parentOn = isParentActive();
+      const cond = kw === 'ifdef'
+        ? evalAppleCondExpr(rawExpr, targetPlatform)
+        : kw === 'ifndef'
+          ? (() => { const v = evalAppleCondExpr(rawExpr, targetPlatform); return v === null ? null : !v; })()
+          : evalAppleCondExpr(rawExpr, targetPlatform);
+      const branchActive = parentOn && cond !== false;
+      stack.push({ parentOn, anyTaken: cond === true, indeterminate: cond === null, branchActive });
+      continue;
+    }
+    const elifM = /^#(?:elseif|elif)\s+(.+)$/.exec(trimmed);
+    if (elifM && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const cond = evalAppleCondExpr(elifM[1].trim(), targetPlatform);
+      if (top.anyTaken) {
+        top.branchActive = false;
+      } else {
+        top.branchActive = top.parentOn && cond !== false;
+        if (cond === true) top.anyTaken = true;
+        else if (cond === null) top.indeterminate = true;
+      }
+      continue;
+    }
+    if (/^#else\b/.test(trimmed) && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      top.branchActive = top.parentOn && !top.anyTaken;
+      continue;
+    }
+    if (/^#endif\b/.test(trimmed) && stack.length > 0) {
+      stack.pop();
+      continue;
+    }
+    if (isParentActive()) out.push(line);
+  }
+  return out.join('\n');
+}
+
+function unescapeLiteral(raw) {
+  return raw.replace(/\\(['"\\nrt])/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' })[c] ?? c);
+}
+
+/**
+ * Scan comment-stripped source at code level (skipping inert string & template literals)
+ * and collect `{ before, stmtBefore, value, after }` for quoted string literals in code expressions.
+ */
+function scanCodeStringLiterals(src, lang) {
+  const hits = [];
+  let i = 0;
+  let stmtStart = 0;
+  let braceDepth = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === ';' || ((ch === '{' || ch === '}') && lang !== 'swift')) {
+      if (ch === '{') {
+        const prevStmt = src.slice(stmtStart, i).trimStart();
+        braceDepth++;
+        if (!/^(?:import|export)\b/.test(prevStmt)) stmtStart = i + 1;
+      } else if (ch === '}') {
+        if (braceDepth > 0) braceDepth--;
+        if (!/^\s*from\b/.test(src.slice(i + 1, i + 24))) stmtStart = i + 1;
+      } else {
+        stmtStart = i + 1;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '\n' && braceDepth === 0) {
+      // Advance statement boundary unless line ends mid-import/export or next line begins with `from`.
+      const tail = src.slice(stmtStart, i).trim();
+      const nextLineStartsFrom = /^\s*from\b/.test(src.slice(i + 1, i + 24));
+      if (tail && !nextLineStartsFrom && !/\b(?:import|export|from)\s*$/.test(tail) && !/[{,]$/.test(tail)) {
+        stmtStart = i + 1;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      i++;
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        if (src[i] === '`') { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (lang === 'swift' && ch === '#') {
+      let j = i;
+      while (j < n && src[j] === '#') j++;
+      if (src[j] === '"') {
+        const isMulti = src.startsWith('"""', j) && (src[j + 3] === '\n' || src[j + 3] === '\r');
+        const close = '"'.repeat(isMulti ? 3 : 1) + '#'.repeat(j - i);
+        const end = src.indexOf(close, j + (isMulti ? 3 : 1));
+        i = end === -1 ? n : end + close.length;
+        continue;
+      }
+    }
+    if (ch === '"' || ch === "'") {
+      if (lang === 'rust' && ch === "'" && i + 2 < n && src[i + 2] !== "'" && src[i + 1] !== '\\') {
+        i++;
+        continue;
+      }
+      const q = ch;
+      const start = i;
+      i++;
+      let raw = '';
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { raw += src[i] + src[i + 1]; i += 2; continue; }
+        if (src[i] === q) { i++; break; }
+        if (src[i] === '\n') break;
+        raw += src[i++];
+      }
+      const before = src.slice(Math.max(0, start - 256), start);
+      const stmtBefore = src.slice(stmtStart, start);
+      const after = src.slice(i, Math.min(n, i + 32));
+      hits.push({ before, stmtBefore, value: unescapeLiteral(raw), after, quote: q });
+      continue;
+    }
+    i++;
+  }
+  return hits;
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function countRegex(text, rx) {
+  const globalRx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
+  let count = 0;
+  for (const _ of text.matchAll(globalRx)) count++;
+  return count;
+}
+
+function extractArtifactKeys(repoRoot, rel, readErrors) {
+  const base = path.posix.basename(rel);
+  const abs = path.join(repoRoot, rel);
+  try {
+    if (base === 'strings.xml') {
+      const xml = fs.readFileSync(abs, 'utf8');
+      return {
+        strings: [...new Set([...xml.matchAll(/<string\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]))],
+        plurals: [...new Set([...xml.matchAll(/<plurals\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]))],
+      };
+    }
+    if (base === 'Localizable.xcstrings') {
+      const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      return { keys: isPlainObject(doc?.strings) ? Object.keys(doc.strings) : [] };
+    }
+    if (base === 'color.json') {
+      const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      return { keys: Array.isArray(doc?.color) ? doc.color.map((c) => c?.name).filter((x) => typeof x === 'string') : [] };
+    }
+    if (base === 'string.json') {
+      const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      return { keys: Array.isArray(doc?.string) ? doc.string.map((s) => s?.name).filter((x) => typeof x === 'string') : [] };
+    }
+    if (base === 'Resources.resw') {
+      const xml = fs.readFileSync(abs, 'utf8');
+      return { keys: [...new Set([...xml.matchAll(/<data\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]))] };
+    }
+  } catch (err) {
+    readErrors.push(`INV_CONTRACT_CONSUMPTION: failed reading generated artifact ${rel}: ${err.message}`);
+    return { keys: [], strings: [], plurals: [] };
+  }
+  return null;
+}
+
+function isJsImportOrRequire(hit, targetRe, { isTs = false, runtimeExports = null } = {}) {
+  if (!targetRe.test(hit.value)) return false;
+  const stmt = (hit.stmtBefore ?? hit.before).trimStart();
+  if (isTs && /(?:^|[^A-Za-z0-9_$])typeof\s+import\s*\(\s*$/.test(hit.before)) return false;
+  const isDynImport = /(?:^|[^A-Za-z0-9_$])import\s*\(\s*$/.test(hit.before);
+  const isRequire = /(?:^|[^A-Za-z0-9_$])require\s*\(\s*$/.test(hit.before);
+  if (isDynImport || isRequire) {
+    if (!/^\s*[,)]/.test(hit.after)) return false;
+    // Reject TS type queries like `import('./mod').SpinaAdaptiveLayout` (dynamic import returns a Promise, not require()).
+    if (isTs && isDynImport && /^\s*\)\s*\.\s*(?!then\b|catch\b|finally\b)[A-Za-z_$]/.test(hit.after)) return false;
+    return true;
+  }
+  if (/^import\s+$/.test(stmt)) return true;
+  if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
+    if (/^(?:import|export)\s+type\b/.test(stmt)) return false;
+    if (!/^(?:import|export)\b/.test(stmt)) return false;
+    // For typed generated TS/ETS modules, ignore named-only imports that contain zero runtime value exports
+    // (e.g. `import { SpinaAdaptiveLayout } from '...'; export type Layout = SpinaAdaptiveLayout;`).
+    if (isTs && runtimeExports) {
+      const namedM = /^(?:import|export)\s*\{([^}]*)\}\s*from\s+$/.exec(stmt);
+      if (namedM) {
+        const names = namedM[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean);
+        return names.some((nm) => runtimeExports.has(nm));
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
+  const { rel, stripped, codeOnly, lang, lits } = fileRec;
+  const base = path.posix.basename(relArtifact);
+  const typeName = escapeRe(safeTypeName(config.app_name));
+  const appPrefix = escapeRe(safeAppPrefix(config.app_name));
+  const gtkPrefix = escapeRe(safeAppPrefix(config.app_name).replace(/-/g, '_'));
+  const isCss = rel.endsWith('.css');
+  const isHtml = rel.endsWith('.html');
+  const isXml = XML_EXT_RE.test(rel);
+  const isJs = JS_MODULE_EXT_RE.test(rel);
+  const isTs = /\.(?:ts|tsx|ets)$/.test(rel);
+  const jsOpts = { isTs };
+
+  if (base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt') {
+    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`)) : 0;
+  }
+  if (base === 'SpinaTokens.generated.ets') {
+    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|Font|Motion)Tokens\\b`)) : 0;
+  }
+  if (base === 'SpinaTokens.generated.xaml') {
+    if (isXml) {
+      return countRegex(stripped, /Source\s*=\s*["'][^"']*SpinaTokens\.generated\.xaml["']/)
+        + countRegex(stripped, new RegExp(`\\{(?:StaticResource|ThemeResource)\\s+${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs)[A-Za-z0-9_]*\\}`));
+    }
+    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs)[A-Za-z0-9_]*\\b`)) : 0;
+  }
+  if (base === 'spina-tokens.generated.css') {
+    if (isHtml) return countRegex(stripped, /<link\b[^>]*\bhref\s*=\s*["'][^"']*spina-tokens\.generated\.css["']/i);
+    if (isCss) {
+      return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-tokens\.generated\.css["']?/i)
+        + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-tokens\.generated\.css["']?/i)
+        + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
+        + countRegex(codeOnly, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
+    }
+    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-tokens\.generated\.css$/, jsOpts)).length;
+    if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
+    return 0;
+  }
+  if (base === 'spina-adaptive.generated.css') {
+    if (isHtml) return countRegex(stripped, /<link\b[^>]*\bhref\s*=\s*["'][^"']*spina-adaptive\.generated\.css["']/i);
+    if (isCss) {
+      return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-adaptive\.generated\.css["']?/i)
+        + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-adaptive\.generated\.css["']?/i)
+        + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)`))
+        + countRegex(codeOnly, /\.spina-size-(?:cover|compact|medium-fold|expanded|wide)\b/);
+    }
+    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated\.css$/, jsOpts)).length;
+    if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
+    return 0;
+  }
+  if (base === 'Localizable.xcstrings') {
+    if (!APPLE_CODE_EXT_RE.test(rel) || !artKeys?.keys?.length) return 0;
+    const keySet = new Set(artKeys.keys);
+    return lits.filter((h) => (
+      /(?:^|[^A-Za-z0-9_$])(?:String\s*\(\s*localized:\s*|NSLocalizedString\s*\(\s*@?|LocalizedStringKey\s*\(\s*|LocalizedStringResource\s*\(\s*)$/.test(h.before)
+      && /^\s*[,)]/.test(h.after)
+      && keySet.has(h.value)
+    )).length;
+  }
+  if (base === 'strings.xml') {
+    const sKeys = artKeys?.strings ?? [];
+    const pKeys = artKeys?.plurals ?? [];
+    if (sKeys.length === 0 && pKeys.length === 0) return 0;
+    let total = 0;
+    if (isXml) {
+      if (sKeys.length > 0) total += countRegex(stripped, new RegExp(`@string/(?:${sKeys.map(escapeRe).join('|')})(?![A-Za-z0-9_])`));
+      if (pKeys.length > 0) total += countRegex(stripped, new RegExp(`@plurals/(?:${pKeys.map(escapeRe).join('|')})(?![A-Za-z0-9_])`));
+      return total;
+    }
+    if (codeOnly && (rel.endsWith('.kt') || rel.endsWith('.java') || rel.endsWith('.kts') || rel.endsWith('.gradle'))) {
+      if (sKeys.length > 0) total += countRegex(codeOnly, new RegExp(`\\bR\\.string\\.(?:${sKeys.map(escapeRe).join('|')})\\b`));
+      if (pKeys.length > 0) total += countRegex(codeOnly, new RegExp(`\\bR\\.plurals\\.(?:${pKeys.map(escapeRe).join('|')})\\b`));
+    }
+    return total;
+  }
+  if (base === 'color.json' || base === 'string.json') {
+    if (!artKeys?.keys?.length || (!rel.endsWith('.ets') && !isJs)) return 0;
+    const prefix = base === 'color.json' ? 'app.color.' : 'app.string.';
+    const keySet = new Set(artKeys.keys);
+    return lits.filter((h) => (
+      /(?:^|[^A-Za-z0-9_$])\$r\s*\(\s*$/.test(h.before)
+      && /^\s*[,)]/.test(h.after)
+      && h.value.startsWith(prefix)
+      && keySet.has(h.value.slice(prefix.length))
+    )).length;
+  }
+  if (base === 'Resources.resw') {
+    if (!artKeys?.keys?.length) return 0;
+    const keySet = new Set(artKeys.keys);
+    if (rel.endsWith('.xaml')) {
+      let c = 0;
+      for (const m of stripped.matchAll(/\bx:Uid\s*=\s*["']([^"']+)["']/g)) {
+        if (keySet.has(m[1])) c++;
+      }
+      return c;
+    }
+    if (rel.endsWith('.cs')) {
+      return lits.filter((h) => (
+        /(?:^|[^A-Za-z0-9_$])GetString\s*\(\s*$/.test(h.before)
+        && /^\s*[,)]/.test(h.after)
+        && keySet.has(h.value)
+      )).length;
+    }
+    return 0;
+  }
+  if (base.endsWith('.po')) {
+    return codeOnly && /\.(?:c|cpp|cc|h|hpp|rs)$/.test(rel)
+      ? countRegex(codeOnly, /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(/)
+      : 0;
+  }
+  if (base === 'i18n.generated.json') {
+    return isJs ? lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)i18n\.generated\.json$/, jsOpts)).length : 0;
+  }
+  if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.generated.ets' || base === 'SpinaDefaults.g.cs') {
+    return codeOnly ? countRegex(codeOnly, /\bSpinaDefaults\b/) : 0;
+  }
+  if (base === 'spina_defaults.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_defaults\b/) : 0;
+  if (base === 'spina-defaults.generated.ts') {
+    if (!isJs) return 0;
+    const rt = new Set(['SPINA_DEFAULTS']);
+    return countRegex(codeOnly, /\bSPINA_DEFAULTS\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
+  }
+  if (base === 'SpinaKernelBridge.generated.ets') {
+    if (!rel.endsWith('.ets') && !isJs) return 0;
+    const rt = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS', 'SpinaKernelBridge']);
+    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelBridge)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { ...jsOpts, runtimeExports: rt })).length;
+  }
+  if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.g.cs') {
+    return codeOnly ? countRegex(codeOnly, /\bSpinaKernelBridge\b/) : 0;
+  }
+  if (base === 'SpinaKernelBridge.props') {
+    return isXml ? countRegex(stripped, /<Import\b[^>]*\bProject\s*=\s*["'][^"']*SpinaKernelBridge\.props["']/i) : 0;
+  }
+  if (base === 'spina-kernel-bridge.generated.ts') {
+    if (!isJs) return 0;
+    const rt = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS']);
+    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
+  }
+  if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') {
+    return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
+  }
+  if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
+  if (base === 'spina-adaptive.generated.ts') {
+    if (!isJs) return 0;
+    const rt = new Set(['SPINA_ADAPTIVE_BREAKPOINTS_PX', 'SPINA_COMPACT_HEIGHT_MAX_PX', 'tierSpecFor', 'classifyAdaptive', 'SpinaAdaptive']);
+    return countRegex(codeOnly, /\b(?:classifyAdaptive|tierSpecFor|SPINA_ADAPTIVE_BREAKPOINTS_PX|SPINA_COMPACT_HEIGHT_MAX_PX|SpinaAdaptive)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
+  }
+  return lang === 'toml' || lang === 'data' || lang === 'po' ? 0 : countRegex(codeOnly || stripped, new RegExp(escapeRe(base)));
+}
+
+function artifactPlatforms(rel, p) {
+  if (rel.startsWith('generated/') || rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.daemon}/`) || rel.startsWith(`${p.core_rt}/`)) {
+    return [];
+  }
+  if (rel.startsWith(`${p.apple}/`)) return { rootKey: 'apple', platforms: ['macos', 'ios'] };
+  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web']) {
+    if (rel.startsWith(`${p[pl]}/`)) return { rootKey: pl, platforms: [pl] };
+  }
+  return [];
+}
+
+/** Invariant INV_CONTRACT_CONSUMPTION: static runtime reference proof for configured renderers. */
+export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = null, lockObj = null } = {}) {
+  const configured = ALL_PLATFORMS.filter((pl) => typeof config?.renderers?.[pl]?.consumption_check === 'string');
+  if (configured.length === 0) {
+    return {
+      invariant: 'INV_CONTRACT_CONSUMPTION',
+      ok: true,
+      verdict: 'NOT_APPLICABLE',
+      skipped_reason: 'no [renderers.<platform>] consumption_check configured',
+      checks: [],
+      unprovisioned_checks: [],
+      warnings: [],
+      errors: [],
+    };
+  }
+  const modeNum = mode === 'release' ? 1 : 0;
+  let lock = lockObj;
+  if (!lock) {
+    const loaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+    if (!loaded.ok) {
+      return {
+        invariant: 'INV_CONTRACT_CONSUMPTION',
+        ok: false,
+        verdict: 'FAIL',
+        checks: [],
+        unprovisioned_checks: [],
+        warnings: [],
+        errors: [`INV_CONTRACT_CONSUMPTION: ${loaded.error}`],
+      };
+    }
+    lock = loaded.value;
+  }
+  if (!lock || !isPlainObject(lock.generated)) {
+    return {
+      invariant: 'INV_CONTRACT_CONSUMPTION',
+      ok: false,
+      verdict: 'FAIL',
+      checks: [],
+      unprovisioned_checks: [],
+      warnings: [],
+      errors: ['INV_CONTRACT_CONSUMPTION: missing or invalid spina.lock generated map'],
+    };
+  }
+
+  const p = resolvePaths(config);
+  const inv = inventory ?? inventoryRepo(repoRoot);
+  const genSet = new Set(Object.keys(lock.generated));
+  const filesByPlatform = new Map();
+  const readErrors = (inv.readErrors ?? []).map((e) => `INV_CONTRACT_CONSUMPTION: ${e}`);
+  const rawCache = new Map();
+
+  function readSourceRaw(abs, rel) {
+    if (rawCache.has(rel)) return rawCache.get(rel);
+    try {
+      const raw = fs.readFileSync(abs, 'utf8');
+      rawCache.set(rel, raw);
+      return raw;
+    } catch (err) {
+      readErrors.push(`INV_CONTRACT_CONSUMPTION: failed reading ${rel}: ${err.message}`);
+      rawCache.set(rel, null);
+      return null;
+    }
+  }
+
+  function getPlatformFiles(rootKey, platform) {
+    const cacheKey = `${rootKey}:${platform}`;
+    if (filesByPlatform.has(cacheKey)) return filesByPlatform.get(cacheKey);
+    const prefix = `${p[rootKey]}/`;
+    const otherAppleSeg = platform === 'macos' ? 'ios' : platform === 'ios' ? 'macos' : null;
+    const records = [];
+    for (const abs of inv.files) {
+      const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+      if (!rel.startsWith(prefix)) continue;
+      if (genSet.has(rel) || isManagedOutputPath(rel, config)) continue;
+      const subRel = rel.slice(prefix.length);
+      if (GENERATED_DIR_RE.test(subRel) || TEST_DIR_RE.test(subRel) || TEST_FILE_RE.test(rel)) continue;
+      if (!SCANNABLE_EXT_RE.test(rel)) continue;
+      if (otherAppleSeg && subRel.split('/').slice(0, -1).some((s) => s.toLowerCase() === otherAppleSeg)) continue;
+      const raw = readSourceRaw(abs, rel);
+      if (raw === null) continue;
+      let { stripped, codeOnly, lang } = stripForConsumption(rel, raw);
+      if ((platform === 'macos' || platform === 'ios') && APPLE_CODE_EXT_RE.test(rel)) {
+        stripped = filterApplePlatformDirectives(stripped, platform);
+        codeOnly = maskStrings(stripped, { lang });
+      }
+      const lits = (lang !== 'toml' && lang !== 'data' && lang !== 'po' && lang !== 'xml' && lang !== 'css')
+        ? scanCodeStringLiterals(stripped, lang)
+        : [];
+      records.push({ rel, stripped, codeOnly, lang, lits });
+    }
+    filesByPlatform.set(cacheKey, records);
+    return records;
+  }
+
+  const configuredSet = new Set(configured);
+  const checks = [];
+  const warnings = [];
+  const errors = [];
+  const unprovisionedChecks = [];
+  const coveredPlatforms = new Set();
+  let sawFail = false;
+  let sawUnprov = false;
+  let sawWarn = false;
+
+  for (const rel of Object.keys(lock.generated).sort(cmpCodeUnit)) {
+    const target = artifactPlatforms(rel, p);
+    if (Array.isArray(target)) continue;
+    const active = target.platforms.filter((pl) => configuredSet.has(pl));
+    if (active.length === 0) continue;
+    const artKeys = extractArtifactKeys(repoRoot, rel, readErrors);
+
+    for (const pl of active) {
+      coveredPlatforms.add(pl);
+      const records = getPlatformFiles(target.rootKey, pl);
+      let refCount = 0;
+      for (const rec of records) {
+        refCount += countArtifactRefsInFile(rec, rel, artKeys, config);
+      }
+      const policyName = config.renderers[pl].consumption_check;
+      const policyNum = POLICY_MAP[policyName];
+      const vCode = consumptionVerdict(modeNum, policyNum, refCount);
+      const vName = CONSUMPTION_VERDICT_NAMES[vCode];
+      checks.push({ platform: pl, artifact: rel, policy: policyName, ref_count: refCount, verdict: vName });
+      if (vCode === 1) {
+        sawFail = true;
+        errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: "${rel}" has ${refCount} runtime reference(s) (mode=${mode})`);
+      } else if (vCode === 2) {
+        sawUnprov = true;
+        warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/unprovisioned]: "${rel}" not yet verified for runtime consumption`);
+        unprovisionedChecks.push({ axis: 'consumption', row: pl, col: rel, missing_toolchain: 'renderer-consumption-unprovisioned' });
+      } else if (vCode === 3) {
+        sawWarn = true;
+        warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/warn]: "${rel}" has 0 runtime references (dev warning; release fails closed)`);
+      }
+    }
+  }
+
+  for (const pl of configured) {
+    if (coveredPlatforms.has(pl)) continue;
+    const policyName = config.renderers[pl].consumption_check;
+    const policyNum = POLICY_MAP[policyName];
+    const vCode = consumptionVerdict(modeNum, policyNum, 0);
+    const vName = CONSUMPTION_VERDICT_NAMES[vCode];
+    checks.push({ platform: pl, artifact: null, policy: policyName, ref_count: 0, verdict: vName });
+    if (vCode === 1) {
+      sawFail = true;
+      errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated artifacts present for configured renderer (mode=${mode})`);
+    } else if (vCode === 2) {
+      sawUnprov = true;
+      warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/unprovisioned]: renderer consumption check unprovisioned`);
+      unprovisionedChecks.push({ axis: 'consumption', row: pl, col: '(no-artifacts)', missing_toolchain: 'renderer-consumption-unprovisioned' });
+    } else if (vCode === 3) {
+      sawWarn = true;
+      warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/warn]: no generated artifacts present for renderer (dev warning)`);
+    }
+  }
+
+  if (readErrors.length > 0) {
+    sawFail = true;
+    errors.push(...readErrors);
+  }
+
+  const verdict = sawFail ? 'FAIL' : sawUnprov ? 'UNPROVISIONED' : sawWarn ? 'WARN' : 'PASS';
+  return {
+    invariant: 'INV_CONTRACT_CONSUMPTION',
+    ok: !sawFail,
+    verdict,
+    checks,
+    unprovisioned_checks: unprovisionedChecks,
+    warnings,
+    errors,
+  };
+}
+
+function compileGlobPart(glob, startIdx = 0, stopAtBrace = false) {
+  let out = '';
+  let i = startIdx;
+  while (i < glob.length) {
+    const ch = glob[i];
+    if (stopAtBrace && (ch === ',' || ch === '}')) return { out, next: i, delim: ch };
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 3;
+          continue;
+        }
+        out += '.*';
+        i += 2;
+        continue;
+      }
+      out += '[^/]*';
+      i += 1;
+      continue;
+    }
+    if (ch === '?') {
+      out += '[^/]';
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      let j = i + 1;
+      let neg = false;
+      if (glob[j] === '!' || glob[j] === '^') { neg = true; j++; }
+      const clsStart = j;
+      while (j < glob.length && !(j > clsStart && glob[j] === ']')) j++;
+      if (j < glob.length && glob[j] === ']' && j > clsStart) {
+        const rawInner = glob.slice(clsStart, j);
+        // Escape regex-special chars in class body; escape leading/trailing `-` so it never forms a range with `/`.
+        let cls = '';
+        for (let k = 0; k < rawInner.length; k++) {
+          const c = rawInner[k];
+          if (c === '\\' || c === ']' || c === '^') cls += `\\${c}`;
+          else if (c === '-' && (k === 0 || k === rawInner.length - 1)) cls += '\\-';
+          else cls += c;
+        }
+        if (neg) {
+          out += `[^/${cls}]`;
+        } else {
+          // Match both glob character class (e.g. `[co]*.mjs`) and literal route segments (e.g. `web/app/[id]/page.tsx`).
+          const litEsc = glob.slice(i, j + 1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          out += `(?:[${cls}]|${litEsc})`;
+        }
+        i = j + 1;
+        continue;
+      }
+      out += '\\[';
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      const alts = [];
+      let j = i + 1;
+      let closed = false;
+      while (j <= glob.length) {
+        const sub = compileGlobPart(glob, j, true);
+        alts.push(sub.out);
+        if (sub.delim === '}') { j = sub.next + 1; closed = true; break; }
+        if (sub.delim === ',') { j = sub.next + 1; continue; }
+        break;
+      }
+      if (closed && alts.length > 0) {
+        out += `(?:${alts.join('|')})`;
+        i = j;
+        continue;
+      }
+      out += '\\{';
+      i += 1;
+      continue;
+    }
+    if ('.+^$()|[]\\{}'.includes(ch)) out += `\\${ch}`;
+    else out += ch;
+    i += 1;
+  }
+  return { out, next: i, delim: '' };
+}
+
+function globToRegExp(glob) {
+  return new RegExp(`^${compileGlobPart(glob).out}$`);
+}
+
+function hashContractsAtGitRef(repoRoot, ref, env) {
+  let raw;
+  try {
+    raw = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', ref, '--', 'contracts'], {
+      env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return { ok: false, error: `failed listing contracts/ at ${ref}` };
+  }
+  const rows = [];
+  for (const rec of raw.split('\0')) {
+    if (!rec) continue;
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const [mode, type, oid] = rec.slice(0, tabIdx).split(/\s+/);
+    const rel = rec.slice(tabIdx + 1);
+    if (mode === '120000') return { ok: false, error: `symlink rejected in contracts/ at ${ref}: ${rel}` };
+    if (type !== 'blob' || rel.toLowerCase().endsWith('.md')) continue;
+    let buf;
+    try {
+      buf = execFileSync('git', ['-C', repoRoot, 'cat-file', 'blob', oid], {
+        env, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      return { ok: false, error: `failed reading contract blob ${rel} at ${ref}` };
+    }
+    rows.push([rel, crypto.createHash('sha256').update(buf).digest('hex')]);
+  }
+  rows.sort((a, b) => cmpCodeUnit(a[0], b[0]));
+  const bundle = crypto.createHash('sha256');
+  for (const [rel, digest] of rows) bundle.update(`${rel}\0${digest}\n`, 'utf8');
+  return { ok: true, contractSha256: bundle.digest('hex') };
+}
+
+function resolveCommit(repoRoot, ref, label, env) {
+  if (typeof ref !== 'string' || ref.trim() === '' || ref.startsWith('-')) {
+    return { ok: false, error: `Invalid ${label} ref: ${JSON.stringify(ref)}` };
+  }
+  try {
+    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', `${ref}^{commit}`], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    return { ok: Boolean(sha), sha, error: sha ? null : `Could not resolve ${label} ref: ${ref}` };
+  } catch (err) {
+    return { ok: false, error: `Invalid ${label} ref "${ref}": ${(err.stderr || err.message).toString().trim()}` };
+  }
+}
+
+function stripGitPrefix(repoRel, gitPrefix) {
+  if (!gitPrefix) return repoRel;
+  if (repoRel.startsWith(gitPrefix)) return repoRel.slice(gitPrefix.length);
+  return null;
+}
+
+function loadConfigAtRef(repoRoot, ref, env, { required = false } = {}) {
+  const info = isRegularGitBlob(repoRoot, ref, 'spina.toml', env);
+  if (!info.exists) {
+    return required
+      ? { ok: false, missing: true, config: null, errors: [`Missing or invalid spina.toml at ${ref.slice(0, 12)}`] }
+      : { ok: true, missing: true, config: null, errors: [] };
+  }
+  if (!info.regular) {
+    return { ok: false, missing: false, config: null, errors: [`Missing or invalid spina.toml at ${ref.slice(0, 12)}`] };
+  }
+  try {
+    const parsedToml = parseToml(readGitBlobText(repoRoot, ref, 'spina.toml', env));
+    const cfgRes = validateAndExpandConfig(parsedToml);
+    if (!cfgRes.ok) return { ok: false, missing: false, config: null, errors: cfgRes.errors };
+    return { ok: true, missing: false, config: cfgRes.config, errors: [] };
+  } catch (err) {
+    return { ok: false, missing: false, config: null, errors: [`Failed parsing spina.toml at ${ref.slice(0, 12)}: ${err.message}`] };
+  }
+}
+
+/** `spina gate diff --base <ref> [--head <ref>] [--mode dev|release]`. */
+export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today = null } = {}) {
+  const warnings = [];
+  const errors = [];
+  if (mode !== 'dev' && mode !== 'release') {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, mode, warnings, errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`] };
+  }
+  const env = cleanGitEnv();
+  const baseRes = resolveCommit(repoRoot, base, '--base', env);
+  if (!baseRes.ok) return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, mode, warnings, errors: [baseRes.error] };
+  const headRes = resolveCommit(repoRoot, head, '--head', env);
+  if (!headRes.ok) return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, mode, warnings, errors: [headRes.error] };
+
+  const baseSha = baseRes.sha;
+  const headSha = headRes.sha;
+
+  let gitPrefix = '';
+  try {
+    gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).replace(/\r?\n$/, '');
+  } catch (err) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: [`git rev-parse --show-prefix failed: ${err.message}`] };
+  }
+
+  if (mode === 'release') {
+    let curHead = null;
+    try {
+      curHead = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
+        env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+    } catch {}
+    if (head === 'HEAD' || (curHead && headSha === curHead)) {
+      let dirty = true;
+      try {
+        dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', '.'], {
+          env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim().length > 0;
+      } catch {}
+      if (dirty) {
+        return {
+          ok: false,
+          verdict: 'FAIL_UNCONTRACTED_UI_DIFF',
+          verdict_code: 4,
+          base: baseSha,
+          head: headSha,
+          mode,
+          touched_ui_files: [],
+          semantic_contract_changed: false,
+          semantic_contract_files: [],
+          lock_updated: false,
+          variance_covers_all: false,
+          audit_trailers: [],
+          warnings,
+          errors: ['spina gate diff --mode release: working tree is dirty (fail closed)'],
+        };
+      }
+    }
+  }
+
+  const headCfgRes = loadConfigAtRef(repoRoot, headSha, env, { required: true });
+  if (!headCfgRes.ok) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: headCfgRes.errors };
+  }
+  const baseCfgRes = loadConfigAtRef(repoRoot, baseSha, env, { required: false });
+  if (!baseCfgRes.ok) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: baseCfgRes.errors };
+  }
+  const config = headCfgRes.config;
+  const baseConfig = baseCfgRes.config;
+
+  // Union base + head [ui_surfaces] per platform so removing/narrowing globs in the same diff cannot bypass enforcement.
+  const uiMatchers = [];
+  for (const cfg of [baseConfig, config]) {
+    if (!cfg?.ui_surfaces) continue;
+    for (const [plat, globs] of Object.entries(cfg.ui_surfaces)) {
+      for (const g of globs ?? []) {
+        uiMatchers.push({ platform: plat, rx: globToRegExp(g) });
+      }
+    }
+  }
+  if (uiMatchers.length === 0) {
+    const note = 'no [ui_surfaces] declared in spina.toml — diff-aware UI gate skipped';
+    return {
+      ok: true,
+      verdict: 'ALLOW_NO_UI_TOUCHED',
+      verdict_code: 0,
+      base: baseSha,
+      head: headSha,
+      mode,
+      touched_ui_files: [],
+      semantic_contract_changed: false,
+      semantic_contract_files: [],
+      lock_updated: false,
+      variance_covers_all: false,
+      audit_trailers: [],
+      note,
+      warnings: [note],
+      errors: [],
+    };
+  }
+
+  let changedRaw;
+  try {
+    changedRaw = execFileSync('git', ['-C', repoRoot, '-c', 'diff.relative=false', 'diff', '--no-relative', '--no-renames', '--name-only', '-z', baseSha, headSha, '--', '.'], {
+      env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: [`git diff failed: ${err.message}`] };
+  }
+
+  const changedFiles = [...new Set(
+    changedRaw.split('\0').filter(Boolean).map((f) => stripGitPrefix(f, gitPrefix)).filter((f) => f !== null && f.length > 0),
+  )].sort(cmpCodeUnit);
+  const touchedUiPlatforms = new Map();
+  const touchedUiFiles = [];
+  for (const rel of changedFiles) {
+    if (isManagedOutputPath(rel, config) || (baseConfig && isManagedOutputPath(rel, baseConfig))) continue;
+    const plats = new Set();
+    for (const m of uiMatchers) {
+      if (m.rx.test(rel)) plats.add(m.platform);
+    }
+    if (plats.size > 0) {
+      touchedUiFiles.push(rel);
+      touchedUiPlatforms.set(rel, plats);
+    }
+  }
+  if (touchedUiFiles.length === 0) {
+    const code = contractGateDiffVerdict(0, 0, 0, 0, 0);
+    return {
+      ok: true,
+      verdict: GATE_DIFF_VERDICT_NAMES[code],
+      verdict_code: code,
+      base: baseSha,
+      head: headSha,
+      mode,
+      touched_ui_files: [],
+      semantic_contract_changed: false,
+      semantic_contract_files: [],
+      lock_updated: false,
+      variance_covers_all: false,
+      audit_trailers: [],
+      warnings,
+      errors: [],
+    };
+  }
+
+  // Exemption 1: semantic JSON contract change + matching spina.lock update.
+  const semanticFiles = [];
+  for (const rel of changedFiles) {
+    if (!rel.startsWith('contracts/') || rel.toLowerCase().endsWith('.md') || !rel.toLowerCase().endsWith('.json')) continue;
+    // Waivers in contracts/variances.json are governed by Exemption 2 (INV_VARIANCE_HONESTY), not Exemption 1.
+    if (rel === 'contracts/variances.json' || rel.startsWith('contracts/variances/')) continue;
+    const baseInfo = isRegularGitBlob(repoRoot, baseSha, rel, env);
+    const headInfo = isRegularGitBlob(repoRoot, headSha, rel, env);
+    if (baseInfo.exists && !headInfo.exists) {
+      semanticFiles.push(rel);
+      continue;
+    }
+    if (!headInfo.regular) continue;
+    let headVal;
+    try {
+      const headRaw = readGitBlobText(repoRoot, headSha, rel, env);
+      if (findDuplicateJsonKey(headRaw) !== null) {
+        errors.push(`Invalid duplicate key in ${rel} at ${headSha.slice(0, 12)}`);
+        continue;
+      }
+      headVal = JSON.parse(headRaw);
+    } catch (err) {
+      errors.push(`Invalid JSON in ${rel} at ${headSha.slice(0, 12)}: ${err.message}`);
+      continue;
+    }
+    if (!baseInfo.exists || !baseInfo.regular) {
+      semanticFiles.push(rel);
+      continue;
+    }
+    let baseVal;
+    try {
+      baseVal = JSON.parse(readGitBlobText(repoRoot, baseSha, rel, env));
+    } catch {
+      semanticFiles.push(rel);
+      continue;
+    }
+    if (canonicalJsonDigest(baseVal) !== canonicalJsonDigest(headVal)) {
+      semanticFiles.push(rel);
+    }
+  }
+  const semanticContractChanged = semanticFiles.length > 0 ? 1 : 0;
+
+  let lockUpdated = 0;
+  if (changedFiles.includes('spina.lock')) {
+    const lockInfo = isRegularGitBlob(repoRoot, headSha, 'spina.lock', env);
+    const recomputed = hashContractsAtGitRef(repoRoot, headSha, env);
+    if (lockInfo.regular && recomputed.ok) {
+      try {
+        const lockAtHead = JSON.parse(readGitBlobText(repoRoot, headSha, 'spina.lock', env));
+        if (isPlainObject(lockAtHead) && lockAtHead.contract_sha256 === recomputed.contractSha256) {
+          lockUpdated = 1;
+        }
+      } catch {}
+    } else if (!recomputed.ok) {
+      errors.push(recomputed.error);
+    }
+  }
+
+  // Exemption 2: valid contracts/variances.json at <head> covering ALL touched UI files for EVERY matched platform.
+  const varRes = checkVariances(repoRoot, config, { today, gitRef: headSha });
+  const coveredByPlat = varRes.covered_files_by_platform ?? {};
+  const varianceCoversAll = (
+    varRes.ok
+    && varRes.verdict !== 'NOT_APPLICABLE'
+    && touchedUiFiles.every((f) => {
+      const plats = touchedUiPlatforms.get(f);
+      return plats && plats.size > 0 && [...plats].every((pl) => Array.isArray(coveredByPlat[pl]) && coveredByPlat[pl].includes(f));
+    })
+  ) ? 1 : 0;
+
+  // Exemption 3: real Git Spina-Scope trailer on EVERY UI-touching commit in base..head.
+  const auditTrailers = [];
+  const touchedUiSet = new Set(touchedUiFiles);
+  let uiTouchingCommits = 0;
+  let allUiCommitsHaveTrailer = true;
+  try {
+    const revOut = execFileSync('git', ['-C', repoRoot, 'rev-list', `${baseSha}..${headSha}`], {
+      env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    const commitShas = revOut ? revOut.split(/\r?\n/).filter(Boolean) : [];
+    for (const sha of commitShas) {
+      const parentLine = execFileSync('git', ['-C', repoRoot, 'rev-list', '--parents', '-n', '1', sha], {
+        env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      const isMerge = parentLine.split(/\s+/).filter(Boolean).length > 2;
+      const diffTreeArgs = isMerge
+        ? ['-C', repoRoot, '-c', 'diff.relative=false', 'diff-tree', '--cc', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.']
+        : ['-C', repoRoot, '-c', 'diff.relative=false', 'diff-tree', '--root', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.'];
+      const commitFilesRaw = execFileSync('git', diffTreeArgs, {
+        env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const touchesUi = commitFilesRaw
+        .split('\0')
+        .filter(Boolean)
+        .map((f) => stripGitPrefix(f, gitPrefix))
+        .some((f) => f !== null && touchedUiSet.has(f));
+      if (!touchesUi) continue;
+      uiTouchingCommits++;
+      const trailerOut = execFileSync('git', ['-C', repoRoot, 'show', '-s', '--format=%(trailers:key=Spina-Scope,valueonly,unfold)', sha], {
+        env, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const commitReasons = [];
+      for (const rawLine of trailerOut.split(/\r?\n/)) {
+        const val = rawLine.trim();
+        if (!val) continue;
+        const m = TRAILER_VALUE_RE.exec(val);
+        if (!m) continue;
+        const reason = m[1].trim();
+        const alnumCount = (reason.match(/[\p{L}\p{N}]/gu) ?? []).length;
+        if (reason.length >= 12 && alnumCount >= 3) {
+          commitReasons.push(reason);
+        }
+      }
+      if (commitReasons.length === 0) {
+        allUiCommitsHaveTrailer = false;
+      } else {
+        auditTrailers.push(...commitReasons);
+      }
+    }
+  } catch (err) {
+    allUiCommitsHaveTrailer = false;
+    errors.push(`git log failed reading commit trailers: ${err.message}`);
+  }
+  const validTrailer = (uiTouchingCommits > 0 && allUiCommitsHaveTrailer) ? 1 : 0;
+  if (validTrailer === 1) {
+    warnings.push(`AUDIT: UI change(s) allowed via Spina-Scope trailer: ${auditTrailers.join(' | ')}`);
+  }
+
+  const code = contractGateDiffVerdict(touchedUiFiles.length, semanticContractChanged, lockUpdated, varianceCoversAll, validTrailer);
+  if (!varRes.ok) {
+    if (code === 4) errors.push(...varRes.errors);
+    else warnings.push(...varRes.errors);
+  }
+  if (code === 4) {
+    errors.push(`FAIL_UNCONTRACTED_UI_DIFF: ${touchedUiFiles.length} UI surface file(s) changed without (1) semantic JSON contract diff + updated spina.lock, (2) full valid contracts/variances.json coverage, or (3) valid Spina-Scope: non-ui-refactor (<reason >= 12 chars>) trailer: ${touchedUiFiles.join(', ')}`);
+  }
+
+  return {
+    ok: code !== 4 && errors.length === 0,
+    verdict: GATE_DIFF_VERDICT_NAMES[code],
+    verdict_code: code,
+    base: baseSha,
+    head: headSha,
+    mode,
+    touched_ui_files: touchedUiFiles,
+    semantic_contract_changed: semanticContractChanged === 1,
+    semantic_contract_files: semanticFiles,
+    lock_updated: lockUpdated === 1,
+    variance_covers_all: varianceCoversAll === 1,
+    audit_trailers: auditTrailers,
+    warnings,
+    errors,
+  };
+}
