@@ -517,7 +517,7 @@ function langForConsumption(rel) {
   return langForPath(rel);
 }
 
-function maskCssStrings(src) {
+function maskCssStrings(src, { keepImportUrls = true } = {}) {
   let out = '';
   let i = 0;
   const n = src.length;
@@ -527,7 +527,7 @@ function maskCssStrings(src) {
       const q = ch;
       const start = i;
       const before = src.slice(Math.max(0, start - 32), start);
-      const keep = /@import\s+$/.test(before) || /(?:@import\s+)?url\s*\(\s*$/i.test(before);
+      const keep = keepImportUrls && (/@import\s+$/i.test(before) || /(?:@import\s+)?url\s*\(\s*$/i.test(before));
       let j = i + 1;
       while (j < n) {
         if (src[j] === '\\' && j + 1 < n) { j += 2; continue; }
@@ -580,15 +580,32 @@ function stripTypeOnlyImports(src) {
     if (isKw('import') || isKw('export')) {
       const kwEnd = i + 6;
       const afterKw = skipWs(kwEnd);
-      // Case 1: `import type ... from '...'` / `export type { ... } from '...'`
+      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` (including multiline braces)
       if (src.startsWith('type', afterKw) && /[\s{*'"`]/.test(src[afterKw + 4] ?? '')) {
         let j = afterKw + 4;
+        let braceDepth = 0;
+        let sawFrom = false;
         while (j < n) {
-          if (src[j] === '"' || src[j] === "'" || src[j] === '`') { j = readStr(j); continue; }
-          if (src[j] === ';') { j++; break; }
-          if (src[j] === '\n') {
+          if (src[j] === '"' || src[j] === "'" || src[j] === '`') {
+            j = readStr(j);
+            if (sawFrom && braceDepth === 0) {
+              while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
+              if (src[j] === ';') j++;
+              break;
+            }
+            continue;
+          }
+          if (src[j] === '{') { braceDepth++; j++; continue; }
+          if (src[j] === '}') { if (braceDepth > 0) braceDepth--; j++; continue; }
+          if (braceDepth === 0 && src.startsWith('from', j) && (j === 0 || !/[A-Za-z0-9_$]/.test(src[j - 1])) && !/[A-Za-z0-9_$]/.test(src[j + 4] ?? '')) {
+            sawFrom = true;
+            j += 4;
+            continue;
+          }
+          if (src[j] === ';' && braceDepth === 0) { j++; break; }
+          if (src[j] === '\n' && braceDepth === 0) {
             const look = skipWs(j + 1);
-            if (!src.startsWith('from', look) && src[look] !== '{' && src[look] !== '}') break;
+            if (!src.startsWith('from', look) && src[look] !== '{' && src[look] !== '}' && !sawFrom) break;
           }
           j++;
         }
@@ -654,8 +671,8 @@ function stripForConsumption(rel, raw) {
     return { stripped: stripPoComments(raw), codeOnly: '', lang: 'po' };
   }
   if (rel.endsWith('.css')) {
-    const stripped = maskCssStrings(stripCssComments(raw));
-    return { stripped, codeOnly: stripped, lang: 'css' };
+    const rawCss = stripCssComments(raw);
+    return { stripped: maskCssStrings(rawCss, { keepImportUrls: true }), codeOnly: maskCssStrings(rawCss, { keepImportUrls: false }), lang: 'css' };
   }
   if (XML_EXT_RE.test(rel)) {
     return { stripped: raw.replace(/<!--[\s\S]*?-->/g, ' '), codeOnly: '', lang: 'xml' };
@@ -784,14 +801,32 @@ function unescapeLiteral(raw) {
 
 /**
  * Scan comment-stripped source at code level (skipping inert string & template literals)
- * and collect `{ before, value, after }` for quoted string literals in code expressions.
+ * and collect `{ before, stmtBefore, value, after }` for quoted string literals in code expressions.
  */
 function scanCodeStringLiterals(src, lang) {
   const hits = [];
   let i = 0;
+  let stmtStart = 0;
+  let braceDepth = 0;
   const n = src.length;
   while (i < n) {
     const ch = src[i];
+    if (ch === ';' || ((ch === '{' || ch === '}') && lang !== 'swift')) {
+      if (ch === '{') braceDepth++;
+      else if (ch === '}' && braceDepth > 0) braceDepth--;
+      stmtStart = i + 1;
+      i++;
+      continue;
+    }
+    if (ch === '\n' && braceDepth === 0) {
+      // Advance statement boundary only when the line does not end mid-import/export continuation.
+      const tail = src.slice(stmtStart, i).trim();
+      if (tail && !/\b(?:import|export|from)\s*$/.test(tail) && !/[{,]$/.test(tail)) {
+        stmtStart = i + 1;
+      }
+      i++;
+      continue;
+    }
     if (ch === '`') {
       i++;
       while (i < n) {
@@ -828,8 +863,9 @@ function scanCodeStringLiterals(src, lang) {
         raw += src[i++];
       }
       const before = src.slice(Math.max(0, start - 256), start);
+      const stmtBefore = src.slice(stmtStart, start);
       const after = src.slice(i, Math.min(n, i + 16));
-      hits.push({ before, value: unescapeLiteral(raw), after, quote: q });
+      hits.push({ before, stmtBefore, value: unescapeLiteral(raw), after, quote: q });
       continue;
     }
     i++;
@@ -884,13 +920,15 @@ function extractArtifactKeys(repoRoot, rel, readErrors) {
 
 function isJsImportOrRequire(hit, targetRe) {
   if (!targetRe.test(hit.value)) return false;
+  const stmt = (hit.stmtBefore ?? hit.before).trimStart();
+  if (/(?:^|[^A-Za-z0-9_$])typeof\s+import\s*\(\s*$/.test(hit.before)) return false;
   if (/(?:^|[^A-Za-z0-9_$])(?:import|require)\s*\(\s*$/.test(hit.before)) {
     return /^\s*[,)]/.test(hit.after);
   }
-  if (/(?:^|[^A-Za-z0-9_$])import\s+$/.test(hit.before)) return true;
+  if (/^import\s+$/.test(stmt)) return true;
   if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
-    if (/\b(?:import|export)\s+type\b/.test(hit.before)) return false;
-    return /\b(?:import|export)\b/.test(hit.before);
+    if (/^(?:import|export)\s+type\b/.test(stmt)) return false;
+    return /^(?:import|export)\b/.test(stmt);
   }
   return false;
 }
@@ -924,8 +962,8 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     if (isCss) {
       return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-tokens\.generated\.css["']?/i)
         + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-tokens\.generated\.css["']?/i)
-        + countRegex(stripped, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
-        + countRegex(stripped, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
+        + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
+        + countRegex(codeOnly, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
     }
     if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-tokens\.generated\.css$/)).length;
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
@@ -936,8 +974,8 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     if (isCss) {
       return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-adaptive\.generated\.css["']?/i)
         + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-adaptive\.generated\.css["']?/i)
-        + countRegex(stripped, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)`))
-        + countRegex(stripped, /\.spina-size-(?:cover|compact|medium-fold|expanded|wide)\b/);
+        + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)`))
+        + countRegex(codeOnly, /\.spina-size-(?:cover|compact|medium-fold|expanded|wide)\b/);
     }
     if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated\.css$/)).length;
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
@@ -1258,15 +1296,25 @@ function compileGlobPart(glob, startIdx = 0, stopAtBrace = false) {
       let j = i + 1;
       let neg = false;
       if (glob[j] === '!' || glob[j] === '^') { neg = true; j++; }
-      let cls = '';
-      if (glob[j] === ']') { cls += '\\]'; j++; }
-      while (j < glob.length && glob[j] !== ']') {
-        if (glob[j] === '\\') cls += '\\\\';
-        else cls += glob[j];
-        j++;
-      }
-      if (j < glob.length && glob[j] === ']' && cls.length > 0) {
-        out += neg ? `[^${cls}/]` : `[${cls}]`;
+      const clsStart = j;
+      while (j < glob.length && !(j > clsStart && glob[j] === ']')) j++;
+      if (j < glob.length && glob[j] === ']' && j > clsStart) {
+        const rawInner = glob.slice(clsStart, j);
+        // Escape regex-special chars in class body; escape leading/trailing `-` so it never forms a range with `/`.
+        let cls = '';
+        for (let k = 0; k < rawInner.length; k++) {
+          const c = rawInner[k];
+          if (c === '\\' || c === ']' || c === '^') cls += `\\${c}`;
+          else if (c === '-' && (k === 0 || k === rawInner.length - 1)) cls += '\\-';
+          else cls += c;
+        }
+        if (neg) {
+          out += `[^/${cls}]`;
+        } else {
+          // Match both glob character class (e.g. `[co]*.mjs`) and literal route segments (e.g. `web/app/[id]/page.tsx`).
+          const litEsc = glob.slice(i, j + 1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          out += `(?:[${cls}]|${litEsc})`;
+        }
         i = j + 1;
         continue;
       }

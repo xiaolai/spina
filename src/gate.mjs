@@ -41,13 +41,13 @@ export function gitState(repoRoot) {
     }).trim();
     dirty = status.length > 0;
   } catch {}
-  let gitPrefix = '';
+  let projectRoot = null;
   try {
-    gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
+    const gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).replace(/\r?\n$/, '');
+    projectRoot = gitPrefix.replace(/\/+$/, '') || '.';
   } catch {}
-  const projectRoot = gitPrefix.replace(/\/+$/, '') || '.';
   return { inGit: true, repoSha, dirty, projectRoot };
 }
 
@@ -182,7 +182,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
       for (const pl of configuredRenderers) {
         const cmd = config.renderers[pl].test_cmd;
         const cmdSha = sha256String(cmd);
-        const matched = !gs.dirty ? findMatchingRendererReceipt(importedEntries, {
+        const matched = (!gs.dirty && gs.projectRoot) ? findMatchingRendererReceipt(importedEntries, {
           platform: pl,
           repoSha: gs.repoSha,
           contractSha,
@@ -216,7 +216,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
           const becameDirty = !gs.dirty && postGs.dirty;
           const entryDirty = Boolean(gs.dirty || postGs.dirty);
           if (postGs.dirty) anyPostDirty = true;
-          const entryOk = exitCode === 0 && !headChanged && !(mode === 'release' && becameDirty);
+          const entryOk = exitCode === 0 && !headChanged && gs.projectRoot !== null && !(mode === 'release' && becameDirty);
           const entryBody = {
             platform: pl,
             project_root: gs.projectRoot,
@@ -229,6 +229,10 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
             ran_at: new Date().toISOString(),
           };
           rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
+          if (gs.projectRoot === null) {
+            rendererFail = true;
+            errors.push(`git rev-parse --show-prefix unavailable for ${pl}; refusing reusable renderer receipt (fail closed)`);
+          }
           if (exitCode !== 0) {
             rendererFail = true;
             errors.push(`renderer test_cmd failed for ${pl} (exit ${exitCode})${runErr ? `: ${runErr.slice(0, 200)}` : ''}`);

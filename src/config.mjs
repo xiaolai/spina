@@ -354,17 +354,28 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         const isBalancedGlob = (s) => {
           let braceDepth = 0;
           let inBracket = false;
-          let bracketLen = 0;
+          let clsChars = '';
           let sawNeg = false;
           for (let i = 0; i < s.length; i++) {
             const c = s[i];
             if (inBracket) {
-              if (c === ']' && bracketLen > 0) { inBracket = false; bracketLen = 0; }
-              else if (bracketLen === 0 && !sawNeg && (c === '!' || c === '^')) { sawNeg = true; }
-              else bracketLen++;
+              if (c === ']' && clsChars.length > 0) {
+                for (let k = 0; k < clsChars.length; k++) {
+                  if (k + 2 < clsChars.length && clsChars[k + 1] === '-') {
+                    if (clsChars.charCodeAt(k) > clsChars.charCodeAt(k + 2)) return false;
+                    k += 2;
+                  }
+                }
+                inBracket = false;
+                clsChars = '';
+              } else if (clsChars.length === 0 && !sawNeg && (c === '!' || c === '^')) {
+                sawNeg = true;
+              } else {
+                clsChars += c;
+              }
               continue;
             }
-            if (c === '[') { inBracket = true; bracketLen = 0; sawNeg = false; }
+            if (c === '[') { inBracket = true; clsChars = ''; sawNeg = false; }
             else if (c === ']') return false;
             else if (c === '{') braceDepth++;
             else if (c === '}') { if (braceDepth === 0) return false; braceDepth--; }

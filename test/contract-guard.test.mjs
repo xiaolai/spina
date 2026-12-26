@@ -1036,11 +1036,76 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
     assert.ok(r2MobRes.errors.some((e) => e.includes('[android/enforce]') && e.includes('SpinaTokens.generated.kt')), 'androidTest must not count as production consumption');
     assert.ok(!r2MobRes.errors.some((e) => e.includes('SpinaKernelBridge.generated.ets')), `HarmonyOS named bridge exports must pass: ${r2MobRes.errors.join('; ')}`);
 
-    // Config rejects unbalanced [ / { / [] in ui_surfaces
-    for (const badGlob of ['web/src/[abc.ts', 'web/src/{ts,tsx', 'web/src/[].ts', 'web/src/[!].ts']) {
+    // Config rejects unbalanced [ / { / [] / reversed ranges in ui_surfaces
+    for (const badGlob of ['web/src/[abc.ts', 'web/src/{ts,tsx', 'web/src/[].ts', 'web/src/[!].ts', 'web/src/[z-a].ts']) {
       const badR = validateAndExpandConfig(parseToml(`schema_version = 1\napp_name = "g"\narchetype = "daemon"\nplatforms = ["web"]\n[ui_surfaces]\nweb = [${JSON.stringify(badGlob)}]\n`));
       assert.equal(badR.ok, false, `unbalanced glob ${badGlob} must be rejected`);
     }
+
+    // 8. R2/2 regressions: literal [id] paths, [!a-] / [!#-] classes, multiline import type, typeof import(),
+    //    url("var(...)"), uppercase @IMPORT, and unrelated 'import type' string before genuine import.
+    const r3Web = initGitApp(root, 'r3-web', ['--archetype', 'daemon', '--platforms', 'web']);
+    fs.appendFileSync(path.join(r3Web, 'spina.toml'), '\n[ui_surfaces]\nweb = ["web/app/[id]/page.tsx", "web/src/[!a-]*.mjs", "web/src/[!#-]fig.mjs"]\n');
+    wf(r3Web, 'web/app/[id]/page.tsx', 'export const p = 1;\n');
+    wf(r3Web, 'web/src/config.mjs', 'export const cfg = 1;\n');
+    wf(r3Web, 'web/src/xfig.mjs', 'export const xf = 1;\n');
+    git(r3Web, ['add', '-A']);
+    git(r3Web, ['commit', '-m', 'chore: r3 glob baseline']);
+    const r3Base = git(r3Web, ['rev-parse', 'HEAD']);
+    wf(r3Web, 'web/app/[id]/page.tsx', 'export const p = 2;\n');
+    wf(r3Web, 'web/src/config.mjs', 'export const cfg = 2;\n');
+    wf(r3Web, 'web/src/xfig.mjs', 'export const xf = 2;\n');
+    git(r3Web, ['add', '-A']);
+    git(r3Web, ['commit', '-m', 'ui: edit literal bracket and negated class files']);
+    const r3GlobRes = runGateDiff(r3Web, { base: r3Base, head: 'HEAD' });
+    assert.equal(r3GlobRes.ok, false);
+    assert.deepEqual(r3GlobRes.touched_ui_files, ['web/app/[id]/page.tsx', 'web/src/config.mjs', 'web/src/xfig.mjs']);
+
+    const r3BaseToml = fs.readFileSync(path.join(r3Web, 'spina.toml'), 'utf8');
+    wf(r3Web, 'spina.toml', `${r3BaseToml}\n[renderers.web]\nconsumption_check = "enforce"\n`);
+    const r3Cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(r3Web, 'spina.toml'), 'utf8'))).config;
+    wf(r3Web, 'web/src/app.ts', [
+      'import type {',
+      '  SPINA_DEFAULTS,',
+      "} from '../generated/spina-defaults.generated';",
+      'import type {',
+      '  classifyAdaptive,',
+      "} from '../generated/spina-adaptive.generated';",
+      "export type Messages = typeof import('../generated/i18n.generated.json');",
+    ].join('\n'));
+    wf(r3Web, 'web/src/style.css', 'div { background: url("var(--r3-web-color-primary) var(--r3-web-active-gutter)"); }\n');
+    const r3BadCons = checkConsumption(r3Web, r3Cfg, { mode: 'release' });
+    assert.equal(r3BadCons.ok, false);
+    for (const art of [
+      'web/generated/spina-tokens.generated.css',
+      'web/generated/spina-adaptive.generated.css',
+      'web/generated/spina-defaults.generated.ts',
+      'web/generated/spina-adaptive.generated.ts',
+      'web/generated/i18n.generated.json',
+    ]) {
+      assert.ok(r3BadCons.errors.some((e) => e.includes(art)), `R3 must reject ${art}: ${r3BadCons.errors.join('; ')}`);
+    }
+
+    // Valid uppercase @IMPORT and real import after unrelated 'import type' string must PASS
+    wf(r3Web, 'web/src/app.ts', [
+      "const msg = 'import type';",
+      "import i18n from '../generated/i18n.generated.json' with { type: 'json' };",
+      "import { SPINA_DEFAULTS } from '../generated/spina-defaults.generated';",
+      "import { classifyAdaptive } from '../generated/spina-adaptive.generated';",
+      'console.log(msg, i18n, SPINA_DEFAULTS, classifyAdaptive(800, 600));',
+    ].join('\n'));
+    wf(r3Web, 'web/src/style.css', '@IMPORT "../generated/spina-tokens.generated.css";\n@IMPORT "../generated/spina-adaptive.generated.css";\n');
+    const r3GoodCons = checkConsumption(r3Web, r3Cfg, { mode: 'release' });
+    assert.equal(r3GoodCons.ok, true, JSON.stringify(r3GoodCons.errors));
+
+    // Multiline import type on HarmonyOS .ets must FAIL
+    const r3Har = initGitApp(root, 'r3-har', ['--archetype', 'inproc', '--platforms', 'harmony']);
+    fs.appendFileSync(path.join(r3Har, 'spina.toml'), '\n[renderers.harmony]\nconsumption_check = "enforce"\n');
+    const r3HarCfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(r3Har, 'spina.toml'), 'utf8'))).config;
+    wf(r3Har, 'harmony/entry/src/main/ets/pages/Index.ets', "import type {\n  SPINA_KERNEL_SYMBOLS\n} from '../../../../generated/SpinaKernelBridge.generated';\nexport type S = typeof SPINA_KERNEL_SYMBOLS;\n");
+    const r3HarRes = checkConsumption(r3Har, r3HarCfg, { mode: 'release' });
+    assert.equal(r3HarRes.ok, false);
+    assert.ok(r3HarRes.errors.some((e) => e.includes('SpinaKernelBridge.generated.ets')), `multiline import type must fail HarmonyOS bridge: ${r3HarRes.errors.join('; ')}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
