@@ -243,30 +243,54 @@ int main(void) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('Task #3224: abi build without rustup on PATH probes rustc sysroot and marks missing cross-targets UNPROVISIONED (never E0463 crash)', () => {
+test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. symlinks, rejecting partial targets) and marks missing cross-targets UNPROVISIONED', () => {
   const root = mkTmp();
   const dir = path.join(root, 'norustup');
   const fakeBin = path.join(root, 'bin');
   const fakeSysroot = path.join(root, 'sysroot');
+  const extTargetDir = path.join(root, 'external-wasm32');
   try {
-    assert.equal(runCli(['init', 'norustup', '--dir', dir, '--archetype', 'inproc', '--platforms', 'macos,ios,web']).status, 0);
+    assert.equal(runCli(['init', 'norustup', '--dir', dir, '--archetype', 'inproc', '--platforms', 'macos,ios,linux,web']).status, 0);
     const hostTriple = process.platform === 'darwin'
       ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
       : (process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu');
     fs.mkdirSync(fakeBin, { recursive: true });
+    // Isolate node in fakeBin so rustup cannot leak in via node's parent directory.
+    fs.symlinkSync(process.execPath, path.join(fakeBin, 'node'));
+    // Valid host target with libstd
     fs.mkdirSync(path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib', 'libstd-mock.rlib'), '');
+    // Partial target (non-std rlib only) MUST be rejected
+    fs.mkdirSync(path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(fakeSysroot, 'lib', 'rustlib', 'aarch64-apple-ios', 'lib', 'libother-mock.rlib'), '');
+    // Symlinked target directory with libstd MUST be discovered by detectLocalRustTargets
+    fs.mkdirSync(path.join(extTargetDir, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(extTargetDir, 'lib', 'libstd-wasm.rlib'), '');
+    fs.symlinkSync(extTargetDir, path.join(fakeSysroot, 'lib', 'rustlib', 'wasm32-unknown-unknown'));
+
     const realRustc = execFileSync('which', ['rustc'], { encoding: 'utf8' }).trim();
     const fakeRustc = path.join(fakeBin, 'rustc');
     fs.writeFileSync(fakeRustc, `#!/bin/sh\nif [ "$1" = "--print" ] && [ "$2" = "sysroot" ]; then\n  printf '%s\\n' '${fakeSysroot}'\n  exit 0\nfi\nexec '${realRustc}' "$@"\n`, { mode: 0o755 });
-    const nodeDir = path.dirname(process.execPath);
-    const minPath = `${fakeBin}:${nodeDir}:/usr/bin:/bin`;
+    const minPath = `${fakeBin}:/usr/bin:/bin`;
+
+    // Verify detectLocalRustTargets directly under isolated no-rustup PATH: discovers host + symlinked wasm32, rejects partial ios.
+    const probeOut = execFileSync(
+      path.join(fakeBin, 'node'),
+      ['--input-type=module', '-e', `import { detectLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'cell-matrix.mjs'))}; console.log(JSON.stringify(detectLocalRustTargets()));`],
+      { encoding: 'utf8', env: cleanGitEnv({ PATH: minPath }) },
+    ).trim();
+    assert.deepEqual(JSON.parse(probeOut), [hostTriple, 'wasm32-unknown-unknown'].sort());
+
+    // Remove symlinked fake wasm32 target (unless real rustc supports it) and verify abi build builds host & marks ios/web UNPROVISIONED.
+    fs.rmSync(path.join(fakeSysroot, 'lib', 'rustlib', 'wasm32-unknown-unknown'));
     const res = runCli(['abi', 'build', '--dir', dir, '--json'], { env: { PATH: minPath } });
     assert.equal(res.status, 0, res.stdout + res.stderr);
     const out = JSON.parse(res.stdout);
     if (process.platform === 'darwin') {
       assert.deepEqual(out.built, ['macos']);
       assert.ok(out.unprovisioned.some((u) => u.platform === 'ios' && /not installed/i.test(u.reason)));
+    } else if (process.platform === 'linux') {
+      assert.deepEqual(out.built, ['linux']);
     }
     assert.ok(out.unprovisioned.some((u) => u.platform === 'web' && /not installed/i.test(u.reason)));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

@@ -57,35 +57,36 @@ function hasAndroidBuildTool(androidHome) {
 export function detectLocalRustTargets() {
   if (hasBinary('rustup')) {
     try {
-      const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 });
       const list = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       if (list.length > 0) return list;
     } catch {}
   }
   if (!hasBinary('rustc')) return [];
-  const hasStdOrCore = (libDir) => {
+  const isDirFollow = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+  };
+  const hasStd = (libDir) => {
     try {
-      return fs.readdirSync(libDir).some((f) => f.endsWith('.rlib') || f.endsWith('.rmeta'));
+      return fs.readdirSync(libDir).some((f) => /^libstd-[^/]+\.(?:rlib|rmeta)$/.test(f));
     } catch {
       return false;
     }
   };
   try {
-    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
     const rustlib = path.join(sysroot, 'lib', 'rustlib');
-    if (fs.existsSync(rustlib)) {
-      const found = fs.readdirSync(rustlib, { withFileTypes: true })
-        .filter((ent) => ent.isDirectory())
-        .map((ent) => ent.name)
-        .filter((triple) => hasStdOrCore(path.join(rustlib, triple, 'lib')))
+    if (isDirFollow(rustlib)) {
+      const found = fs.readdirSync(rustlib)
+        .filter((name) => isDirFollow(path.join(rustlib, name)) && hasStd(path.join(rustlib, name, 'lib')))
         .sort();
       if (found.length > 0) return found;
     }
-    const ver = execFileSync('rustc', ['-vV'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const ver = execFileSync('rustc', ['-vV'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 });
     const hostMatch = ver.match(/^host:\s*(\S+)/m);
     if (hostMatch) {
-      const libDir = execFileSync('rustc', ['--print', 'target-libdir', '--target', hostMatch[1]], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      if (hasStdOrCore(libDir)) return [hostMatch[1]];
+      const libDir = execFileSync('rustc', ['--print', 'target-libdir', '--target', hostMatch[1]], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
+      if (hasStd(libDir)) return [hostMatch[1]];
     }
     return [];
   } catch {
