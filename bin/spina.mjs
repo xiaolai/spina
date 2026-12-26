@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Spina v0.3.1 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
+ * Spina v0.3.2 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
  * Declarative noun-verb command table. Zero external dependencies. Zero `--skip-*` flags.
  */
 

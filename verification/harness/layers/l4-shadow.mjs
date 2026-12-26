@@ -1,8 +1,10 @@
 /**
  * Layer 4 — Real-Repo Shadow Dry-Run (strictly read-only).
- * Copies target repos to /tmp excluding .env*, .git, node_modules, target, dist, build, .wt,
- * runs Spina's real contract loaders (Probe A) and static guards (Probe B), cleans up /tmp,
- * and proves source_repos_mutated === false.
+ * Snapshots target Git repos immutably from HEAD via `git archive` (plus `git cat-file --batch`
+ * hydration for any `export-ignore`d tracked files), excluding `.env*`, `.git`, `node_modules`,
+ * `target`, `dist`, `build`, and symlinks; runs Spina's real contract loaders (Probe A) and static
+ * guards (Probe B); cleans up `/tmp`; and reports `source_repos_mutated: 'unknown'` honestly since
+ * unrelated concurrent sibling-repo edits are logged as non-blocking `external_drift`.
  */
 
 import fs from 'node:fs';
@@ -17,7 +19,7 @@ import { checkRtAndWiringIsolation } from '../../../src/check-rt-wiring.mjs';
 import { checkPlatformBoundary } from '../../../src/check-boundary.mjs';
 import { inventoryRepo } from '../../../src/hash.mjs';
 import { resolveLegionRoot, resolveShadowRepo } from '../lib/env.mjs';
-import { copyRepoReadOnly, snapshotGitState } from '../lib/shadow-copy.mjs';
+import { archiveRepoHead, copyRepoReadOnly, probeGitHead, snapshotGitHead, validateShadowSourceRoot } from '../lib/shadow-copy.mjs';
 
 const REPO_PROFILES = {
   tonus: { archetype: 'inproc', audio_rt: true, platforms: ['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'] },
@@ -96,11 +98,10 @@ function breakdownSecretsByPattern(errs) {
   return Object.fromEntries(Object.keys(counts).sort().map((k) => [k, counts[k]]));
 }
 
-export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clients'] }) {
+export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clients'], pinnedHeads = null }) {
   const t0 = performance.now();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-harness-l4-'));
   const reports = [];
-  let mutatedAny = false;
   let unprovisionedCount = 0;
   let failCount = 0;
   const origLegion = process.env.LEGION13_ROOT;
@@ -112,7 +113,7 @@ export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clie
         layer: 4,
         name: 'Real-Repo Shadow Dry-Run',
         status: 'FAIL',
-        source_repos_mutated: false,
+        source_repos_mutated: 'unknown',
         counts: { total: 0, pass: 0, fail: 1, unprovisioned: 0 },
         reports: [{ name: '<none>', status: 'FAIL', reason: 'shadowRepoSpecs must not be empty' }],
         duration_ms: Math.round(performance.now() - t0),
@@ -134,9 +135,83 @@ export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clie
         continue;
       }
       usedDirs.add(slugKey);
-      const before = snapshotGitState(resolved.path);
+      const rootCheck = validateShadowSourceRoot(resolved.path);
+      if (!rootCheck.ok) {
+        failCount++;
+        reports.push({
+          name: resolved.name,
+          status: 'FAIL',
+          source_head_sha: null,
+          source_status_sha256: null,
+          snapshot_scope: 'rejected (source root invalid)',
+          source_mutated: 'unknown',
+          reason: rootCheck.error,
+          copy_stats: {
+            files_copied: 0,
+            excluded_env_count: 0,
+            excluded_symlinks: rootCheck.excluded_symlinks,
+            excluded_dirs: 0,
+            read_error_count: 1,
+          },
+        });
+        continue;
+      }
+
+      const probe = probeGitHead(rootCheck.path);
+      if (probe.state === 'error') {
+        failCount++;
+        reports.push({
+          name: resolved.name,
+          status: 'FAIL',
+          source_head_sha: null,
+          source_status_sha256: null,
+          snapshot_scope: 'failed (git HEAD probe error)',
+          source_mutated: 'unknown',
+          reason: probe.error,
+          copy_stats: {
+            files_copied: 0,
+            excluded_env_count: 0,
+            excluded_symlinks: probe.excluded_symlinks,
+            excluded_dirs: 0,
+            read_error_count: 1,
+          },
+        });
+        continue;
+      }
+
+      const pinnedHead = pinnedHeads && Object.hasOwn(pinnedHeads, resolved.name) ? pinnedHeads[resolved.name] : null;
+      if (pinnedHead && probe.state !== 'git') {
+        failCount++;
+        reports.push({
+          name: resolved.name,
+          status: 'FAIL',
+          source_head_sha: pinnedHead,
+          source_status_sha256: null,
+          snapshot_scope: 'failed (pinned git HEAD lost)',
+          source_mutated: 'unknown',
+          reason: 'pinned git HEAD is unavailable because source root is no longer a Git work tree',
+          copy_stats: {
+            files_copied: 0,
+            excluded_env_count: 0,
+            excluded_symlinks: probe.excluded_symlinks,
+            excluded_dirs: 0,
+            read_error_count: 1,
+          },
+        });
+        continue;
+      }
+      const beforeHead = probe.state === 'git' ? (pinnedHead ?? probe.head) : null;
       const shadowDir = path.join(root, slug);
-      const copyStats = copyRepoReadOnly(resolved.path, shadowDir);
+      let copyStats;
+      let snapshotScope;
+      if (probe.state === 'git') {
+        const tarPath = path.join(root, `${slug}.tar`);
+        copyStats = archiveRepoHead(rootCheck.path, beforeHead, shadowDir, tarPath);
+        snapshotScope = 'git-archive-head (immutable read-only object DB; source mutation not measured)';
+      } else {
+        copyStats = copyRepoReadOnly(rootCheck.path, shadowDir);
+        snapshotScope = 'working-tree-copy (non-git; source mutation not measured)';
+      }
       const copyFailed = copyStats.read_errors.length > 0;
 
       // Probe A: real contract compatibility against untouched shadow copy.
@@ -169,21 +244,26 @@ export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clie
       const rtWiring = checkRtAndWiringIsolation(shadowDir, synthCfg, { inventory: inv });
       const boundary = checkPlatformBoundary(shadowDir, synthCfg, { mode: 'dev', inventory: inv });
 
-      const after = snapshotGitState(resolved.path);
-      const snapFailed = before.status_sha256 === null || after.status_sha256 === null || (before.in_git && !after.in_git);
-      const mutated = snapFailed || before.head_sha !== after.head_sha || before.status_sha256 !== after.status_sha256;
+      const afterHead = probe.state === 'git' ? snapshotGitHead(rootCheck.path) : null;
+      const externalDrift = [];
+      if (beforeHead && afterHead && beforeHead !== afterHead) {
+        const note = `L4_EXTERNAL_COMMIT: ${resolved.name} HEAD moved externally ${beforeHead.slice(0, 12)} -> ${afterHead.slice(0, 12)}`;
+        externalDrift.push(note);
+        process.stderr.write(`WARN: ${note}\n`);
+      }
       const unprovChecks = boundary.unprovisioned_checks ?? [];
-      if (mutated) mutatedAny = true;
-      if (mutated || copyFailed) failCount++;
+      if (copyFailed) failCount++;
       else if (unprovChecks.length > 0) unprovisionedCount++;
 
       reports.push({
         name: resolved.name,
-        status: mutated || copyFailed ? 'FAIL' : (unprovChecks.length > 0 ? 'UNPROVISIONED' : 'PASS'),
-        source_head_sha: before.head_sha,
-        source_status_sha256: before.status_sha256,
-        snapshot_scope: before.snapshot_scope,
-        source_mutated: mutated,
+        status: copyFailed ? 'FAIL' : (unprovChecks.length > 0 ? 'UNPROVISIONED' : 'PASS'),
+        source_head_sha: beforeHead,
+        source_status_sha256: copyStats.archive_sha256 ?? null,
+        snapshot_scope: snapshotScope,
+        source_mutated: 'unknown',
+        ...(externalDrift.length > 0 ? { external_drift: externalDrift } : {}),
+        ...(copyFailed ? { reason: copyStats.read_errors.join('; ') } : {}),
         copy_stats: {
           files_copied: copyStats.files_copied,
           excluded_env_count: copyStats.excluded_env_count,
@@ -215,7 +295,7 @@ export function runLayer4({ shadowRepoSpecs = ['tonus', 'gravitas', 'mochie-clie
     layer: 4,
     name: 'Real-Repo Shadow Dry-Run',
     status: failCount > 0 || anyMissing ? 'FAIL' : (unprovisionedCount > 0 ? 'UNPROVISIONED' : 'PASS'),
-    source_repos_mutated: mutatedAny,
+    source_repos_mutated: 'unknown',
     counts: {
       total: reports.length,
       pass: reports.filter((r) => r.status === 'PASS').length,

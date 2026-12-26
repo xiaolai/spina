@@ -12,6 +12,7 @@ export function renderProofCard(sc) {
     `- **Host:** \`${sc.host_platform}\` | **Seed:** \`${sc.seed}\` | **Fuzz Cases:** \`${sc.fuzz_cases}\``,
     `- **Canonical Digest:** \`${sc.canonical_digest_sha256}\``,
     `- **Input SHA-256:** \`${sc.input_sha256}\``,
+    ...(sc.determinism && !sc.determinism.ok ? [`- **Determinism:** \`FAIL\` — ${sc.determinism.reason}`] : []),
     '',
     '## Layer Verdict Matrix',
     '',

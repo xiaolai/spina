@@ -12,10 +12,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPrng, parseSeed } from '../lib/prng.mjs';
-import { copyRepoReadOnly, snapshotGitState } from '../lib/shadow-copy.mjs';
+import { archiveRepoHead, copyRepoReadOnly, probeGitHead, snapshotGitHead, snapshotGitState } from '../lib/shadow-copy.mjs';
 import { buildScorecard } from '../lib/schema.mjs';
 import { renderProofCard } from '../layers/l5-proof-card.mjs';
-import { compareScorecardDeterminism } from '../run.mjs';
+import { runLayer4 } from '../layers/l4-shadow.mjs';
+import { compareScorecardDeterminism, formatSummaryLine } from '../run.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUN_BIN = path.resolve(__dirname, '../run.mjs');
@@ -156,6 +157,184 @@ test('compareScorecardDeterminism passes on identical runs (ignoring duration_ms
   const bad = compareScorecardDeterminism(mk(100, 'PASS'), mk(100, 'FAIL'));
   assert.equal(bad.ok, false);
   assert.match(bad.reason, /canonical_digest_sha256 mismatch/);
+  assert.match(bad.reason, /drifted:.*layers\.L1\.counts\.pass/);
+  assert.match(bad.reason, /layers\.L1\.status/);
+
+  const sWithDet = { ...mk(100, 'FAIL'), overall_verdict: 'FAIL', determinism: bad };
+  const line = formatSummaryLine(sWithDet);
+  assert.match(line, /determinism=FAIL \(canonical_digest_sha256 mismatch:/);
+  assert.match(line, /layers\.L1\.status/);
+  const card = renderProofCard(sWithDet);
+  assert.match(card, /\*\*Determinism:\*\* `FAIL`/);
+
+  // external_drift is volatile and must not trigger determinism failure
+  const withDrift1 = { ...mk(100, 'PASS') };
+  const withDrift2 = { ...mk(100, 'PASS') };
+  withDrift1.layers.L1.external_drift = ['L4_EXTERNAL_COMMIT: demo a -> b'];
+  assert.equal(compareScorecardDeterminism(withDrift1, withDrift2).ok, true);
+});
+
+test('archiveRepoHead snapshots pinned HEAD immutably, excludes .env*/symlinks/dirs, and tolerates concurrent commits', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-archive-'));
+  const repo = path.join(tmp, 'repo');
+  const dst1 = path.join(tmp, 'dst1');
+  const dst2 = path.join(tmp, 'dst2');
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete env[k];
+  try {
+    fs.mkdirSync(path.join(repo, 'sub/deep/dir/' + 'x'.repeat(90)), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'node_modules/pkg'), { recursive: true });
+    execFileSync('git', ['init', '-b', 'main', repo], { env, stdio: 'ignore' });
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 't@spina.local'], { env });
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test'], { env });
+    fs.writeFileSync(path.join(repo, 'ok.txt'), 'v1\n');
+    const longRel = `sub/deep/dir/${'x'.repeat(90)}/longfile.txt`;
+    fs.writeFileSync(path.join(repo, longRel), 'long-ok\n');
+    const cjkRel = 'sub/说明_测试.txt';
+    fs.writeFileSync(path.join(repo, cjkRel), 'utf8-pax-ok\n');
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'ignored-by-export.txt export-ignore\nsubst.txt export-subst\n');
+    fs.writeFileSync(path.join(repo, 'ignored-by-export.txt'), 'must-still-be-hydrated\n');
+    fs.writeFileSync(path.join(repo, 'subst.txt'), 'ref=$Format:%D$\n');
+    fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'scripts/build'), '#!/bin/sh\necho ok\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, '.env'), 'DUMMY_ENV_A=1\n');
+    fs.writeFileSync(path.join(repo, 'sub/.env.local'), 'DUMMY_ENV_B=2\n');
+    fs.mkdirSync(path.join(repo, '.env.dir'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.env.dir/config.json'), '{"secret":true}\n');
+    fs.writeFileSync(path.join(repo, 'node_modules/pkg/index.js'), 'skip\n');
+    fs.symlinkSync('/etc/hosts', path.join(repo, 'hosts.link'));
+    execFileSync('git', ['-C', repo, 'add', '-f', '.'], { env });
+    execFileSync('git', ['-C', repo, 'commit', '--no-verify', '-q', '-m', 'init'], { env });
+    const head1 = snapshotGitHead(repo);
+    assert.ok(head1);
+
+    // Mutate working tree AND advance HEAD after pinning head1
+    fs.writeFileSync(path.join(repo, 'ok.txt'), 'v2\n');
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'dirty\n');
+    execFileSync('git', ['-C', repo, 'add', 'ok.txt'], { env });
+    execFileSync('git', ['-C', repo, 'commit', '--no-verify', '-q', '-m', 'concurrent'], { env });
+    const head2 = snapshotGitHead(repo);
+    assert.notEqual(head1, head2);
+
+    const s1 = archiveRepoHead(repo, head1, dst1, path.join(tmp, 'a1.tar'));
+    const attrFile = path.join(tmp, 'local.gitattributes');
+    fs.writeFileSync(attrFile, '*.txt text eol=crlf\n');
+    fs.writeFileSync(path.join(repo, '.git/info/attributes'), 'ok.txt text eol=crlf\n');
+    execFileSync('git', ['-C', repo, 'config', 'core.autocrlf', 'true'], { env });
+    execFileSync('git', ['-C', repo, 'config', 'core.attributesFile', attrFile], { env });
+    const s2 = archiveRepoHead(repo, head1, dst2, path.join(tmp, 'a2.tar'));
+    execFileSync('git', ['-C', repo, 'config', '--unset', 'core.autocrlf'], { env });
+    execFileSync('git', ['-C', repo, 'config', '--unset', 'core.attributesFile'], { env });
+    fs.rmSync(path.join(repo, '.git/info/attributes'), { force: true });
+    assert.deepEqual(s1.read_errors, []);
+    assert.deepEqual(s2.read_errors, []);
+    assert.equal(s1.archive_sha256, s2.archive_sha256);
+    assert.equal(s1.files_copied, s2.files_copied);
+    assert.equal(s1.bytes_copied, s2.bytes_copied);
+    assert.equal(fs.readFileSync(path.join(dst1, 'ok.txt'), 'utf8'), 'v1\n');
+    assert.equal(fs.readFileSync(path.join(dst2, 'ok.txt'), 'utf8'), 'v1\n');
+    assert.equal(fs.readFileSync(path.join(dst1, 'scripts/build'), 'utf8'), '#!/bin/sh\necho ok\n');
+    assert.equal(fs.readFileSync(path.join(dst1, longRel), 'utf8'), 'long-ok\n');
+    assert.equal(fs.readFileSync(path.join(dst1, cjkRel), 'utf8'), 'utf8-pax-ok\n');
+    assert.equal(fs.readFileSync(path.join(dst1, 'ignored-by-export.txt'), 'utf8'), 'must-still-be-hydrated\n');
+    assert.equal(fs.readFileSync(path.join(dst1, 'subst.txt'), 'utf8'), 'ref=$Format:%D$\n');
+
+    // Subdirectory snapshot must remain strictly scoped to the selected subtree (no repo-root leak/duplication)
+    const subDst = path.join(tmp, 'sub-dst');
+    const subStats = archiveRepoHead(path.join(repo, 'sub'), head1, subDst, path.join(tmp, 'sub.tar'));
+    assert.deepEqual(subStats.read_errors, []);
+    assert.equal(fs.existsSync(path.join(subDst, '说明_测试.txt')), true);
+    assert.equal(fs.existsSync(path.join(subDst, 'ok.txt')), false);
+    assert.equal(fs.existsSync(path.join(subDst, 'sub')), false);
+    assert.equal(fs.existsSync(path.join(dst1, 'untracked.txt')), false);
+    assert.equal(fs.existsSync(path.join(dst1, '.env')), false);
+    assert.equal(fs.existsSync(path.join(dst1, 'sub/.env.local')), false);
+    assert.equal(fs.existsSync(path.join(dst1, '.env.dir')), false);
+    assert.equal(fs.existsSync(path.join(dst1, '.env.dir/config.json')), false);
+    assert.equal(fs.existsSync(path.join(dst1, 'hosts.link')), false);
+    assert.equal(fs.existsSync(path.join(dst1, 'node_modules')), false);
+    assert.ok(s1.excluded_symlinks >= 1);
+    assert.ok(s1.excluded_dirs >= 1);
+
+    // runLayer4 with pinnedHeads pointing to head1 while repo sits at head2 must NOT fail and reports unknown mutation status honestly
+    const l4 = runLayer4({ shadowRepoSpecs: [`demo=${repo}`], pinnedHeads: { demo: head1 } });
+    assert.equal(l4.source_repos_mutated, 'unknown');
+    assert.notEqual(l4.status, 'FAIL', JSON.stringify(l4));
+    assert.equal(l4.reports[0].source_head_sha, head1);
+    assert.equal(l4.reports[0].source_mutated, 'unknown');
+    assert.ok(l4.reports[0].external_drift?.some((w) => w.includes('L4_EXTERNAL_COMMIT')));
+
+    // Symlinked Git source root must be rejected before any git -C probe or archive
+    const symRepo = path.join(tmp, 'sym-repo');
+    fs.symlinkSync(repo, symRepo);
+    const l4Sym = runLayer4({ shadowRepoSpecs: [`sym=${symRepo}`] });
+    assert.equal(l4Sym.status, 'FAIL');
+    assert.match(l4Sym.reports[0].reason ?? '', /symlink/i);
+    assert.ok(l4Sym.reports[0].copy_stats.excluded_symlinks >= 1);
+    assert.ok(archiveRepoHead(symRepo, head1, path.join(tmp, 'dst-sym'), path.join(tmp, 'sym.tar')).read_errors.length > 0);
+
+    // Git repo with unborn/invalid HEAD must fail closed instead of downgrading to mutable working-tree copy
+    const unborn = path.join(tmp, 'unborn');
+    fs.mkdirSync(unborn, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main', unborn], { env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(unborn, 'file.txt'), 'unborn\n');
+    const l4Unborn = runLayer4({ shadowRepoSpecs: [`unborn=${unborn}`] });
+    assert.equal(l4Unborn.status, 'FAIL');
+    assert.match(l4Unborn.reports[0].reason ?? '', /HEAD probe failed/i);
+
+    // Broken .git metadata (missing .git/HEAD) must fail closed instead of returning non-git
+    const brokenGit = path.join(tmp, 'broken-git');
+    fs.mkdirSync(path.join(brokenGit, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(brokenGit, 'file.txt'), 'broken\n');
+    const l4Broken = runLayer4({ shadowRepoSpecs: [`broken=${brokenGit}`] });
+    assert.equal(l4Broken.status, 'FAIL');
+    assert.match(l4Broken.reports[0].reason ?? '', /probe failed/i);
+
+    // Broken linked worktree (.git file pointing to missing gitdir) must fail closed
+    const brokenWt = path.join(tmp, 'broken-wt');
+    fs.mkdirSync(brokenWt, { recursive: true });
+    fs.writeFileSync(path.join(brokenWt, '.git'), `gitdir: ${path.join(tmp, 'does-not-exist')}\n`);
+    fs.writeFileSync(path.join(brokenWt, 'file.txt'), 'wt\n');
+    const l4BrokenWt = runLayer4({ shadowRepoSpecs: [`bwt=${brokenWt}`] });
+    assert.equal(l4BrokenWt.status, 'FAIL');
+    assert.match(l4BrokenWt.reports[0].reason ?? '', /probe failed/i);
+
+    // Passing .git metadata directory or bare repo must fail closed instead of copying raw git objects
+    const l4GitDir = runLayer4({ shadowRepoSpecs: [`gitdir=${path.join(repo, '.git')}`] });
+    assert.equal(l4GitDir.status, 'FAIL');
+    assert.match(l4GitDir.reports[0].reason ?? '', /metadata or bare/i);
+    const bareRepo = path.join(tmp, 'bare.git');
+    execFileSync('git', ['clone', '--bare', repo, bareRepo], { env, stdio: 'ignore' });
+    const l4Bare = runLayer4({ shadowRepoSpecs: [`bare=${bareRepo}`] });
+    assert.equal(l4Bare.status, 'FAIL');
+    assert.match(l4Bare.reports[0].reason ?? '', /metadata or bare/i);
+
+    // Localized process env (e.g. zh_CN.UTF-8 / fr_FR.UTF-8) must still detect non-git directories cleanly
+    const nonGitDir = path.join(tmp, 'plain-non-git');
+    fs.mkdirSync(nonGitDir, { recursive: true });
+    const savedLc = process.env.LC_ALL;
+    const savedLang = process.env.LANG;
+    const savedLanguage = process.env.LANGUAGE;
+    try {
+      process.env.LC_ALL = 'zh_CN.UTF-8';
+      process.env.LANG = 'zh_CN.UTF-8';
+      process.env.LANGUAGE = 'fr_FR:zh_CN';
+      const probe = probeGitHead(nonGitDir);
+      assert.equal(probe.state, 'non-git', JSON.stringify(probe));
+    } finally {
+      if (savedLc === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = savedLc;
+      if (savedLang === undefined) delete process.env.LANG; else process.env.LANG = savedLang;
+      if (savedLanguage === undefined) delete process.env.LANGUAGE; else process.env.LANGUAGE = savedLanguage;
+    }
+
+    // Pinned git HEAD lost (source downgraded to plain non-git dir between runs) must fail closed
+    const l4PinnedLost = runLayer4({ shadowRepoSpecs: [`lost=${nonGitDir}`], pinnedHeads: { lost: head1 } });
+    assert.equal(l4PinnedLost.status, 'FAIL');
+    assert.equal(l4PinnedLost.reports[0].snapshot_scope, 'failed (pinned git HEAD lost)');
+    assert.equal(l4PinnedLost.reports[0].copy_stats.read_error_count, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('redteam-cases.json declares complete v0.3.0 manifest (48 attacks, 18 controls)', () => {
