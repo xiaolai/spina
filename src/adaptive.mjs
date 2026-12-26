@@ -46,11 +46,10 @@ export function adaptiveValidateTierSpec(tier, paneCount, density, gutter, minTo
   return 0;
 }
 
-/** Rattle tag 4: bounded 1..3 posture-aware effective pane count */
+/** Rattle tag 4: bounded 1..3 posture-aware effective pane count (cover=1; tabletop|book=2; flat=base clamped 1..3) */
 export function adaptiveEffectivePanes(tier, posture, basePanes) {
   if (tier === 0) return 1;
-  if (posture === 1) return 2;
-  if (posture === 2 && tier >= 1 && basePanes < 2) return 2;
+  if (posture === 1 || posture === 2) return 2;
   if (basePanes < 1) return 1;
   if (basePanes > 3) return 3;
   return basePanes;

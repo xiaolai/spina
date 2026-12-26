@@ -52,9 +52,7 @@ def expected_validate_tier_spec(tier: int, panes: int, density: int, gutter: int
 def expected_effective_panes(tier: int, posture: int, base: int) -> int:
     if tier == 0:
         return 1
-    if posture == 1:
-        return 2
-    if posture == 2 and tier >= 1 and base < 2:
+    if posture in (1, 2):
         return 2
     return max(1, min(3, base))
 

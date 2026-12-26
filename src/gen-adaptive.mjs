@@ -123,8 +123,7 @@ function emitSwift(spec, sha) {
     '        let hinge = posture == .tabletop || posture == .book',
     '        let panes: Int',
     '        if sizeClass == .cover { panes = 1 }',
-    '        else if posture == .tabletop { panes = 2 }',
-    '        else if posture == .book && sizeClass >= .compact && spec.paneCount < 2 { panes = 2 }',
+    '        else if posture == .tabletop || posture == .book { panes = 2 }',
     '        else { panes = spec.paneCount }',
     '        let nav: SpinaNavPattern = (posture == .tabletop && sizeClass >= .compact) ? .tabletopTopStageBottomControls : spec.navPattern',
     '        let clearance: CGFloat = (isCompactHeight && sizeClass >= .mediumFold) ? 88 : 0',
@@ -182,8 +181,7 @@ function emitKotlin(config, spec, sha) {
     '        val hinge = posture == SpinaPosture.TABLETOP || posture == SpinaPosture.BOOK',
     '        val panes = when {',
     '            sizeClass == SpinaSizeClass.COVER -> 1',
-    '            posture == SpinaPosture.TABLETOP -> 2',
-    '            posture == SpinaPosture.BOOK && sizeClass.tierIndex >= 1 && spec.paneCount < 2 -> 2',
+    '            posture == SpinaPosture.TABLETOP || posture == SpinaPosture.BOOK -> 2',
     '            else -> spec.paneCount',
     '        }',
     '        val nav = if (posture == SpinaPosture.TABLETOP && sizeClass.tierIndex >= 1) SpinaNavPattern.TABLETOP_TOP_STAGE_BOTTOM_CONTROLS else spec.navPattern',
@@ -263,8 +261,7 @@ function emitHarmony(spec, sha) {
     '  const hinge: boolean = posture === SpinaPosture.TABLETOP || posture === SpinaPosture.BOOK;',
     '  let panes: number = tier.paneCount;',
     '  if (sizeClass === SpinaSizeClass.COVER) { panes = 1; }',
-    '  else if (posture === SpinaPosture.TABLETOP) { panes = 2; }',
-    '  else if (posture === SpinaPosture.BOOK && sizeClass >= SpinaSizeClass.COMPACT && tier.paneCount < 2) { panes = 2; }',
+    '  else if (posture === SpinaPosture.TABLETOP || posture === SpinaPosture.BOOK) { panes = 2; }',
     '  const nav: SpinaNavPattern = (posture === SpinaPosture.TABLETOP && sizeClass >= SpinaSizeClass.COMPACT) ? SpinaNavPattern.TABLETOP_TOP_STAGE_BOTTOM_CONTROLS : tier.navPattern;',
     '  return new SpinaAdaptiveLayout(sizeClass, posture, isCompactHeight, hinge, panes, tier.density, tier.gutterVp, tier.minTouchTargetVp, nav);',
     '}',
@@ -315,7 +312,7 @@ function emitCSharp(spec, sha) {
     '        SpinaAdaptiveTierSpec tier = TierSpecFor(sizeClass);',
     '        bool isCompactHeight = h < CompactHeightMaxDip;',
     '        bool hinge = posture == SpinaPosture.Tabletop || posture == SpinaPosture.Book;',
-    '        int panes = sizeClass == SpinaSizeClass.Cover ? 1 : posture == SpinaPosture.Tabletop ? 2 : (posture == SpinaPosture.Book && (int)sizeClass >= 1 && tier.PaneCount < 2) ? 2 : tier.PaneCount;',
+    '        int panes = sizeClass == SpinaSizeClass.Cover ? 1 : (posture == SpinaPosture.Tabletop || posture == SpinaPosture.Book) ? 2 : tier.PaneCount;',
     '        SpinaNavPattern nav = (posture == SpinaPosture.Tabletop && (int)sizeClass >= 1) ? SpinaNavPattern.TabletopTopStageBottomControls : tier.NavPattern;',
     '        return new SpinaAdaptiveLayout(sizeClass, posture, isCompactHeight, hinge, panes, tier.Density, tier.GutterDip, tier.MinTouchTargetDip, nav);',
     '    }',
@@ -361,7 +358,7 @@ function emitRust(spec, sha) {
     '    let spec = tier_spec(size_class);',
     '    let is_compact_height = h < (COMPACT_HEIGHT_MAX_PX as f64);',
     '    let hinge_avoidance_required = matches!(posture, SpinaPosture::Tabletop | SpinaPosture::Book);',
-    '    let effective_pane_count = if size_class == SpinaSizeClass::Cover { 1 } else if posture == SpinaPosture::Tabletop { 2 } else if posture == SpinaPosture::Book && size_class >= SpinaSizeClass::Compact && spec.pane_count < 2 { 2 } else { spec.pane_count };',
+    '    let effective_pane_count = if size_class == SpinaSizeClass::Cover { 1 } else if matches!(posture, SpinaPosture::Tabletop | SpinaPosture::Book) { 2 } else { spec.pane_count };',
     '    let nav_pattern = if posture == SpinaPosture::Tabletop && size_class >= SpinaSizeClass::Compact { SpinaNavPattern::TabletopTopStageBottomControls } else { spec.nav_pattern };',
     '    SpinaAdaptiveLayout { size_class, posture, is_compact_height, hinge_avoidance_required, effective_pane_count, density: spec.density, gutter_px: spec.gutter_px, min_touch_target_px: spec.min_touch_target_px, nav_pattern }',
     '}',
@@ -386,7 +383,7 @@ function emitGtkCss(prefix, spec, sha) {
     'window.spina-posture-tabletop { --' + prefix + '-hinge-avoidance: 1; }',
     `window.spina-posture-tabletop:not(.spina-size-cover) { --${prefix}-active-panes: 2; }`,
     'window.spina-posture-book { --' + prefix + '-hinge-avoidance: 1; }',
-    ...spec.tiers.slice(1).filter((t) => t.pane_count < 2).map((t) => `window.spina-posture-book.spina-size-${KEBAB_TIER[t.id]} { --${prefix}-active-panes: 2; }`),
+    `window.spina-posture-book:not(.spina-size-cover) { --${prefix}-active-panes: 2; }`,
     '',
   ];
   return lines.join('\n');
@@ -431,7 +428,7 @@ function emitWebTs(spec, sha) {
     '  const isCompactHeight = h < SPINA_COMPACT_HEIGHT_MAX_PX;',
     "  const hingeAvoidanceRequired = posture === 'tabletop' || posture === 'book';",
     '  const rank = TIER_RANK[sizeClass];',
-    "  const effectivePaneCount = sizeClass === 'cover' ? 1 : posture === 'tabletop' ? 2 : posture === 'book' && rank >= 1 && tier.paneCount < 2 ? 2 : tier.paneCount;",
+    "  const effectivePaneCount = sizeClass === 'cover' ? 1 : (posture === 'tabletop' || posture === 'book') ? 2 : tier.paneCount;",
     "  const navPattern: SpinaNavPattern = posture === 'tabletop' && rank >= 1 ? 'tabletop_top_stage_bottom_controls' : tier.navPattern;",
     '  return { sizeClass, posture, isCompactHeight, hingeAvoidanceRequired, effectivePaneCount, density: tier.density, gutterPx: tier.gutterPx, minTouchTargetPx: tier.minTouchTargetPx, navPattern };',
     '}',
@@ -458,13 +455,8 @@ function emitWebCss(prefix, spec, sha) {
     ...spec.tiers.slice(1).map((t) => `[data-spina-posture="tabletop"][data-spina-size-class="${t.id}"] { --${prefix}-active-panes: 2; }`),
     `@media (min-width: ${spec.tiers[1].min_width}px) { [data-spina-posture="tabletop"]:not([data-spina-size-class]) { --${prefix}-active-panes: 2; } }`,
     '[data-spina-posture="book"] { --' + prefix + '-hinge-avoidance: 1; }',
-    ...spec.tiers.slice(1).filter((t) => t.pane_count < 2).map((t) => `[data-spina-posture="book"][data-spina-size-class="${t.id}"] { --${prefix}-active-panes: 2; }`),
-    ...spec.tiers.slice(1).map((t, idx) => {
-      if (t.pane_count >= 2) return null;
-      const next = spec.tiers[idx + 2];
-      const range = next ? `(min-width: ${t.min_width}px) and (width < ${next.min_width}px)` : `(min-width: ${t.min_width}px)`;
-      return `@media ${range} { [data-spina-posture="book"]:not([data-spina-size-class]) { --${prefix}-active-panes: 2; } }`;
-    }).filter(Boolean),
+    ...spec.tiers.slice(1).map((t) => `[data-spina-posture="book"][data-spina-size-class="${t.id}"] { --${prefix}-active-panes: 2; }`),
+    `@media (min-width: ${spec.tiers[1].min_width}px) { [data-spina-posture="book"]:not([data-spina-size-class]) { --${prefix}-active-panes: 2; } }`,
     '',
   ];
   return lines.join('\n');

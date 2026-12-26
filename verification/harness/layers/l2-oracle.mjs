@@ -76,7 +76,7 @@ for c in json.loads(sys.stdin.read()):
   bp = 1 if c["b0"]!=0 else (2 if (c["b1"]<=c["b0"] or c["b2"]<=c["b1"] or c["b3"]<=c["b2"] or c["b4"]<=c["b3"]) else (3 if c["b4"]>4096 else 0))
   ct = 0 if c["width"]<c["b1"] else (1 if c["width"]<c["b2"] else (2 if c["width"]<c["b3"] else (3 if c["width"]<c["b4"] else 4)))
   ts = 1 if c["tier"]>4 else (2 if (c["panes"]<1 or c["panes"]>3 or (c["tier"]==0 and c["panes"]>1)) else (3 if c["density"]>2 else (4 if (c["gutter"]<4 or c["gutter"]>64) else (5 if (c["touch"]<44 or (c["isAH"]==1 and c["touch"]<48)) else (6 if c["nav"]>4 else 0)))))
-  ep = 1 if c["tier"]==0 else (2 if c["posture"]==1 else (2 if (c["posture"]==2 and c["tier"]>=1 and c["panes"]<2) else (1 if c["panes"]<1 else (3 if c["panes"]>3 else c["panes"]))))
+  ep = 1 if c["tier"]==0 else (2 if c["posture"] in (1, 2) else (1 if c["panes"]<1 else (3 if c["panes"]>3 else c["panes"])))
   ha = c["posture"]==1 or c["posture"]==2
   gd2 = 2 if c["inC"]==1 else (3 if c["isT"]==1 else (4 if c["isG"]==1 else (1 if c["isH"]==1 else (4 if c["isA"]==1 else 0))))
   ud = 4 if c["upgLocal"]>0 else (2 if c["upgContract"]>0 else (3 if c["upgSemantic"]>0 else (1 if c["upgBanner"]>0 else 0)))

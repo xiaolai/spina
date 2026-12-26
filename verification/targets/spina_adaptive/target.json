@@ -6,17 +6,17 @@
   "ensures_clauses": 56,
   "zero_proof_escapes": true,
   "oracle_passed": true,
-  "oracle_sha256": "738e28ae34b2ce812d43221b422585ac105351248691a3f674ab8a4db0db0301",
-  "oracle_completed_at": "2026-12-26T01:25:16.188757Z",
-  "vectors_frozen_at": "2026-12-26T01:25:29.663170Z",
+  "oracle_sha256": "ba66c06d05325b15a617172c18ed1e74a548d26bfbbb2f349a8334a2dea08091",
+  "oracle_completed_at": "2026-12-26T09:41:37.417903Z",
+  "vectors_frozen_at": "2026-12-26T09:41:53.200618Z",
   "oracle_scenarios_total": 90,
   "oracle_scenarios_passed": 90,
-  "binary_sha256": "6edb5c781aed9abd9712f9b11c315925749f7c77d7b96f529ff589173702acb4",
-  "vectors_sha256": "c3162ca8fec4f2a708e4925929656112f80a8b51e5311e535326d7e8da6201af",
+  "binary_sha256": "69f684a15a41bc37074b183ea982b046a158a82fbe50c5efd9163303199c0335",
+  "vectors_sha256": "e87f0f9851bed83b338ba83fc525134e06a23e426efda2bcdd3344786e0cd8bc",
   "vector_count": 135,
   "inputs": {
     "BUILD.bazel": "ae813d2267e2e5079d439daef2e9294803ebfbb49166cb032cb1d1b45b0506a0",
-    "src/main.rt": "73fea319a23988423bb808c6d2d03d86a8055eac9b4c6a8993dd840c0a687dd2",
+    "src/main.rt": "ad6748b2de5da849cdee97ca00ea9d35ced9e58b5399f929d6dd2e7c7acefdab",
     "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
   },
   "negative_controls": [
@@ -101,12 +101,22 @@
       "diagnostic": "error: `adaptive_guard_decision` has goals that its tactic doesn't prove"
     },
     {
-      "id": "nc09_book_compact_allows_single_pane",
+      "id": "nc09_book_allows_three_panes",
       "invariant": "SPINA_ADAPTIVE_POSTURE",
       "fn": "adaptive_effective_panes",
-      "old": "(posture == 2) & (1 <= tier) & (base_panes < 2)",
-      "new": "(posture == 2) & (2 <= tier) & (base_panes < 2)",
-      "title": "Book posture on compact tier (>=375) drops to 1 pane instead of BookDual 2-pane",
+      "old": "else if (posture == 1) | (posture == 2) {\n        2",
+      "new": "else if (posture == 1) | ((posture == 2) & (base_panes < 2)) {\n        2",
+      "title": "Book posture on >=compact allows 3 panes instead of exact 2-pane BookDual",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_effective_panes` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc10_book_compact_allows_single_pane",
+      "invariant": "SPINA_ADAPTIVE_POSTURE",
+      "fn": "adaptive_effective_panes",
+      "old": "else if (posture == 1) | (posture == 2) {\n        2",
+      "new": "else if (posture == 1) | ((posture == 2) & (2 <= tier)) {\n        2",
+      "title": "Book posture on compact tier (>=375) drops to 1 pane instead of exact 2-pane BookDual",
       "caught_by_antt": true,
       "diagnostic": "error: `adaptive_effective_panes` has goals that its tactic doesn't prove"
     }

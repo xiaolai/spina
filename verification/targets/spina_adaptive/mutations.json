@@ -49,10 +49,10 @@
     "note": "tabletop posture hinge avoidance dropped"
   },
   {
-    "id": "m09_book_min_one_pane",
+    "id": "m09_book_allows_3_panes",
     "file": "src/adaptive.mjs",
-    "old": "if (posture === 2 && tier >= 1 && basePanes < 2) return 2;",
-    "new": "if (posture === 2 && tier >= 1 && basePanes < 1) return 2;"
+    "old": "if (posture === 1 || posture === 2) return 2;",
+    "new": "if (posture === 1 || (posture === 2 && basePanes < 2)) return 2;"
   },
   {
     "id": "m10_guard_adaptive_masks_hardcode",
@@ -63,13 +63,19 @@
   {
     "id": "m11_book_compact_single_pane",
     "file": "src/adaptive.mjs",
-    "old": "if (posture === 2 && tier >= 1 && basePanes < 2) return 2;",
-    "new": "if (posture === 2 && tier >= 2 && basePanes < 2) return 2;"
+    "old": "if (posture === 1 || posture === 2) return 2;",
+    "new": "if (posture === 1 || (posture === 2 && tier >= 2)) return 2;"
   },
   {
     "id": "m12_cover_book_breaks_single_pane",
     "file": "src/adaptive.mjs",
     "old": "if (tier === 0) return 1;",
     "new": "if (tier === 0 && posture !== 2) return 1;"
+  },
+  {
+    "id": "m13_tabletop_dropped",
+    "file": "src/adaptive.mjs",
+    "old": "if (posture === 1 || posture === 2) return 2;",
+    "new": "if (posture === 2) return 2;"
   }
 ]
