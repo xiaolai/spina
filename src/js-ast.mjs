@@ -136,8 +136,7 @@ export function extractJsAstFacts(rel, raw) {
       return;
     }
     if (
-      ts.isTypeNode(node)
-      || ts.isTypeAliasDeclaration(node)
+      ts.isTypeAliasDeclaration(node)
       || ts.isInterfaceDeclaration(node)
       || ts.isTypeParameterDeclaration(node)
       || hasDeclareModifier(ts, node)
@@ -146,6 +145,13 @@ export function extractJsAstFacts(rel, raw) {
       || ts.isJsxClosingElement(node)
       || ts.isMetaProperty(node)
     ) {
+      return;
+    }
+    if (ts.isExpressionWithTypeArguments(node)) {
+      visit(node.expression);
+      return;
+    }
+    if (ts.isTypeNode(node)) {
       return;
     }
     if (ts.isIdentifier(node)) {
@@ -166,7 +172,7 @@ export function extractJsAstFacts(rel, raw) {
       for (const arg of node.arguments) visit(arg);
       return;
     }
-    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isExpressionWithTypeArguments(node) || ts.isPropertyAccessExpression(node)) {
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isPropertyAccessExpression(node)) {
       visit(node.expression);
       return;
     }
@@ -205,6 +211,7 @@ export function extractJsAstFacts(rel, raw) {
     }
     if (ts.isBindingElement(node)) {
       if (node.propertyName && ts.isComputedPropertyName(node.propertyName)) visit(node.propertyName.expression);
+      if (ts.isObjectBindingPattern(node.name) || ts.isArrayBindingPattern(node.name)) visit(node.name);
       if (node.initializer) visit(node.initializer);
       return;
     }

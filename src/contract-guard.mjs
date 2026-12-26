@@ -815,6 +815,8 @@ function extractArtifactKeys(repoRoot, rel, readErrors) {
 }
 
 const SPINA_DEFAULTS_RT = new Set(['SPINA_DEFAULTS']);
+const SPINA_HARMONY_DEFAULTS_RT = new Set(['SpinaDefaults']);
+const SPINA_HARMONY_ADAPTIVE_RT = new Set(['SpinaAdaptive', 'classifyAdaptive']);
 const SPINA_HARMONY_BRIDGE_RT = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS', 'SpinaKernelBridge']);
 const SPINA_WEB_BRIDGE_RT = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS']);
 const SPINA_ADAPTIVE_RT = new Set(['SPINA_ADAPTIVE_BREAKPOINTS_PX', 'SPINA_COMPACT_HEIGHT_MAX_PX', 'tierSpecFor', 'classifyAdaptive', 'SpinaAdaptive']);
@@ -855,8 +857,11 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`)) : 0;
   }
   if (base === 'SpinaTokens.generated.ets') {
+    if (!ast) return 0;
     const rawType = safeTypeName(config.app_name);
-    return ast ? countAstIdentifiers(ast, ['Color', 'Space', 'Radius', 'Shadow', 'Font', 'Motion'].map((s) => `${rawType}${s}Tokens`)) : 0;
+    const tokenExports = ['Color', 'Space', 'Radius', 'Shadow', 'Font', 'Motion'].map((s) => `${rawType}${s}Tokens`);
+    return countAstIdentifiers(ast, tokenExports)
+      + countAstModuleImports(ast, /(?:^|\/)SpinaTokens\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { runtimeExports: new Set(tokenExports) });
   }
   if (base === 'SpinaTokens.generated.xaml') {
     if (isXml) {
@@ -948,7 +953,9 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return ast ? countAstModuleImports(ast, /(?:^|\/)i18n\.generated\.json$/) : 0;
   }
   if (base === 'SpinaDefaults.generated.ets') {
-    return ast ? countAstIdentifiers(ast, ['SpinaDefaults']) : 0;
+    if (!ast) return 0;
+    return countAstIdentifiers(ast, SPINA_HARMONY_DEFAULTS_RT)
+      + countAstModuleImports(ast, /(?:^|\/)SpinaDefaults\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { runtimeExports: SPINA_HARMONY_DEFAULTS_RT });
   }
   if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaDefaults\b/) : 0;
@@ -976,7 +983,9 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
       + countAstModuleImports(ast, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, { runtimeExports: SPINA_WEB_BRIDGE_RT });
   }
   if (base === 'SpinaAdaptive.generated.ets') {
-    return ast ? countAstIdentifiers(ast, ['SpinaAdaptive', 'classifyAdaptive']) : 0;
+    if (!ast) return 0;
+    return countAstIdentifiers(ast, SPINA_HARMONY_ADAPTIVE_RT)
+      + countAstModuleImports(ast, /(?:^|\/)SpinaAdaptive\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { runtimeExports: SPINA_HARMONY_ADAPTIVE_RT });
   }
   if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;

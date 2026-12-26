@@ -1150,8 +1150,8 @@ test('v0.4.0 AST regression matrix: R4 P0/P1, DEC-435, import/require, ambient/p
     const failed = new Set(res.checks.filter((c) => c.verdict !== 'PASS').map((c) => path.posix.basename(c.artifact)));
     return { res, failed };
   };
-  const harmonyCheck = (name, files) => {
-    const dir = initGitApp(root, name, ['--archetype', 'inproc', '--platforms', 'harmony']);
+  const harmonyCheck = (name, files, extraArgs = []) => {
+    const dir = initGitApp(root, name, ['--archetype', 'inproc', '--platforms', 'harmony', ...extraArgs]);
     fs.appendFileSync(path.join(dir, 'spina.toml'), '\n[renderers.harmony]\nconsumption_check = "enforce"\n');
     const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'))).config;
     for (const [rel, body] of Object.entries(files)) wf(dir, rel, body);
@@ -1196,9 +1196,9 @@ test('v0.4.0 AST regression matrix: R4 P0/P1, DEC-435, import/require, ambient/p
     assert.ok(r3.failed.has('spina-tokens.generated.css'));
     assert.ok(r3.failed.has('spina-adaptive.generated.ts'));
 
-    // 4. DEC-435 P0-2: regex/division -> FAIL
+    // 4. DEC-435 P0-2: valid regex/division -> FAIL
     const r4 = webCheck('ast-regex-div', {
-      'web/src/app.ts': "export const a = 10 / /typeof import('../generated/i18n.generated.json')/;\nexport const b = /a/ / 2;\n",
+      'web/src/app.ts': "export const a = 10 / /typeof import('\\.\\.\\/generated\\/i18n\\.generated\\.json')/;\nexport const b = /a/ / 2;\n",
     });
     assert.ok(r4.failed.has('i18n.generated.json'));
 
@@ -1271,10 +1271,13 @@ test('v0.4.0 AST regression matrix: R4 P0/P1, DEC-435, import/require, ambient/p
       'harmony/entry/src/main/ets/pages/Home.ets': [
         '@Entry @Component',
         'struct Home {',
+        '  private a: number = 0;',
+        '  private b(): void {',
+        "    Text($r('app.color.spina_primary'));",
+        '  }',
         '  build() {',
         '    Column({ space: 8 }) {',
         "      Text($r('app.string.app_title'))",
-        "      Row() { Text('x').backgroundColor($r('app.color.spina_primary')) }",
         '    }',
         '  }',
         '}',
@@ -1285,6 +1288,35 @@ test('v0.4.0 AST regression matrix: R4 P0/P1, DEC-435, import/require, ambient/p
     assert.ok(!r9Pass.failed.has('string.json'), JSON.stringify(r9Pass.res.errors));
     assert.ok(!r9Pass.failed.has('color.json'), JSON.stringify(r9Pass.res.errors));
     assert.ok(!r9Pass.failed.has('SpinaKernelBridge.generated.ets'), JSON.stringify(r9Pass.res.errors));
+
+    // Audit R1 P1 regressions: aliased Harmony runtime imports, class extends value expr, nested destructuring default
+    const r11Harmony = harmonyCheck('ast-ets-alias', {
+      'harmony/entry/src/main/ets/pages/Alias.ets': [
+        "import { SpinaDefaults as Defaults } from '../../../../generated/SpinaDefaults.generated';",
+        "import { AstEtsAliasColorTokens as Colors } from '../../../../generated/SpinaTokens.generated';",
+        "import { classifyAdaptive as ca } from '../../../../generated/SpinaAdaptive.generated';",
+        'export const out = { d: Defaults.autoSyncEnabled, c: Colors, a: ca(800, 600) };',
+      ].join('\n'),
+    }, ['--adaptive']);
+    assert.ok(r11Harmony.res.checks.some((c) => path.posix.basename(c.artifact) === 'SpinaAdaptive.generated.ets'));
+    assert.ok(!r11Harmony.failed.has('SpinaDefaults.generated.ets'), JSON.stringify(r11Harmony.res.errors));
+    assert.ok(!r11Harmony.failed.has('SpinaTokens.generated.ets'), JSON.stringify(r11Harmony.res.errors));
+    assert.ok(!r11Harmony.failed.has('SpinaAdaptive.generated.ets'), JSON.stringify(r11Harmony.res.errors));
+
+    const r11HarmonyTypeOnly = harmonyCheck('ast-ets-alias-fail', {
+      'harmony/entry/src/main/ets/pages/AliasType.ets': "import type { SpinaDefaults as Defaults } from '../../../../generated/SpinaDefaults.generated';\nexport type D = typeof Defaults;\n",
+    });
+    assert.ok(r11HarmonyTypeOnly.failed.has('SpinaDefaults.generated.ets'));
+
+    const r11Extends = webCheck('ast-extends-expr', {
+      'web/src/ext.js': "class LocalView extends withMessages(require('../generated/i18n.generated.json')) {}\nexport { LocalView };\n",
+    });
+    assert.ok(!r11Extends.failed.has('i18n.generated.json'), JSON.stringify(r11Extends.res.errors));
+
+    const r11Destruct = webCheck('ast-nested-destruct', {
+      'web/src/dest.cjs': "module.exports = function ({ locale: { messages = require('../generated/i18n.generated.json') } }) { return messages; };\n",
+    });
+    assert.ok(!r11Destruct.failed.has('i18n.generated.json'), JSON.stringify(r11Destruct.res.errors));
 
     // 10. .mts & .cts: type-only FAIL vs runtime PASS
     const r10Fail = webCheck('ast-mts-cts-fail', {
