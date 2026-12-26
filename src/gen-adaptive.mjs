@@ -458,7 +458,9 @@ function emitWebCss(prefix, spec, sha) {
     '[data-spina-posture="book"] { --' + prefix + '-hinge-avoidance: 1; }',
     ...spec.tiers.slice(1).map((t) => `[data-spina-posture="book"][data-spina-size-class="${t.id}"] { --${prefix}-active-panes: 2; }`),
     `@media (min-width: ${spec.tiers[1].min_width}px) { [data-spina-posture="book"]:not([data-spina-size-class]) { --${prefix}-active-panes: 2; } }`,
-    '@media (prefers-color-scheme: dark) { :root { color-scheme: dark; } }',
+    ':root[data-theme="light"] { color-scheme: light; }',
+    ':root[data-theme="dark"] { color-scheme: dark; }',
+    '@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark; } }',
     '',
   ];
   return lines.join('\n');

@@ -94,6 +94,7 @@ pub fn contract_gate_diff_verdict(
     ensures { (0 < ui_touched) × (1 < semantic_contract_changed) × (variance_covers_all ≡ 0) × (valid_trailer ≡ 0) → result ≡ 4 }
     ensures { (0 < ui_touched) × (1 < lock_updated) × (variance_covers_all ≡ 0) × (valid_trailer ≡ 0) → result ≡ 4 }
     ensures { (0 < ui_touched) × (semantic_contract_changed ≡ 0) × (1 < variance_covers_all) × (1 < valid_trailer) → result ≡ 4 }
+    ensures { result ≡ 0 → ui_touched ≡ 0 }
     ensures { result ≡ 1 → (0 < ui_touched) × (semantic_contract_changed ≡ 1) × (lock_updated ≡ 1) }
     ensures { result ≡ 2 → (0 < ui_touched) × (variance_covers_all ≡ 1) }
     ensures { result ≡ 3 → (0 < ui_touched) × (valid_trailer ≡ 1) }

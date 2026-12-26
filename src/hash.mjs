@@ -202,9 +202,10 @@ export function hashCoreSources(repoRoot, config = null) {
 export function classifyContractDomain(rel, adaptiveContractRel = DEFAULT_ADAPTIVE_CONTRACT_PATH) {
   const norm = String(rel).split(path.sep).join('/');
   if (norm.toLowerCase().endsWith('.md')) return 0;
+  if (norm === adaptiveContractRel) return 3;
   if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;
   if (norm.startsWith('contracts/i18n/')) return 2;
-  if (norm === adaptiveContractRel || norm.startsWith('contracts/adaptive/')) return 3;
+  if (norm.startsWith('contracts/adaptive/')) return 3;
   if (norm === 'contracts/abi.json' || norm.startsWith('contracts/abi/')) return 4;
   if (norm === 'contracts/schema_v1.json' || norm.startsWith('contracts/schema/')) return 5;
   if (norm === 'contracts/variances.json' || norm.startsWith('contracts/variances/')) return 6;
@@ -232,7 +233,9 @@ export function hashContractsDir(repoRoot, config = null) {
   if (inv.readErrors.length > 0) {
     throw new Error(inv.readErrors[0]);
   }
-  const adaptiveRel = config?.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH;
+  const adaptiveRel = config?.adaptive?.enabled === false
+    ? DEFAULT_ADAPTIVE_CONTRACT_PATH
+    : (config?.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH);
   const fileHashes = {};
   const docHashes = {};
   const domainBuckets = Object.fromEntries(CONTRACT_DOMAINS.map((d) => [d, []]));

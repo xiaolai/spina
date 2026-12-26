@@ -10,6 +10,7 @@ import { SPINA_VERSION } from '../src/constants.mjs';
 import { initProject, addPlatforms, removePlatforms, initAdaptive } from '../src/scaffold.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
+import { loadSpinaConfig } from '../src/config.mjs';
 import { hashContractsDir } from '../src/hash.mjs';
 import { buildGateReceipt, jsonEnvelope } from '../src/lifecycle.mjs';
 import { runAdopt } from '../src/adopt.mjs';
@@ -213,8 +214,19 @@ function main() {
   if (fullCmd === 'gen') {
     if (opts.dryRun) {
       const d = runDiff(dir);
-      const res = d.ok ? { ok: true, dry_run: true, create: d.entries.filter((e) => e.status === 'NEW_FILE').map((e) => e.path), update: d.entries.filter((e) => ['BANNER_ONLY', 'CONTRACT_DRIFT', 'SEMANTIC_GEN_DRIFT'].includes(e.status)).map((e) => e.path), remove: d.entries.filter((e) => e.status === 'OBSOLETE_FILE').map((e) => e.path), unchanged: d.entries.filter((e) => e.status === 'CLEAN').map((e) => e.path), conflicts: d.entries.filter((e) => e.status === 'LOCAL_EDIT_CONFLICT').map((e) => e.path), errors: [] } : d;
-      emit(fullCmd, opts, res, () => console.log(`DRY-RUN gen create=${res.create.length} update=${res.update.length} remove=${res.remove.length} unchanged=${res.unchanged.length} conflicts=${res.conflicts.length}`));
+      const res = d.ok ? {
+        ok: true,
+        dry_run: true,
+        create: d.entries.filter((e) => e.status === 'NEW_FILE').map((e) => e.path),
+        update: d.entries.filter((e) => ['BANNER_ONLY', 'CONTRACT_DRIFT', 'SEMANTIC_GEN_DRIFT'].includes(e.status)).map((e) => e.path),
+        remove: d.entries.filter((e) => e.status === 'OBSOLETE_FILE').map((e) => e.path),
+        unchanged: d.entries.filter((e) => e.status === 'CLEAN').map((e) => e.path),
+        conflicts: d.entries.filter((e) => e.status === 'LOCAL_EDIT_CONFLICT').map((e) => e.path),
+        lock_status: d.lock_status,
+        lock_update_needed: d.lock_update_needed,
+        errors: [],
+      } : d;
+      emit(fullCmd, opts, res, () => console.log(`DRY-RUN gen create=${res.create.length} update=${res.update.length} remove=${res.remove.length} unchanged=${res.unchanged.length} conflicts=${res.conflicts.length} lock=${res.lock_status}`));
       return;
     }
     const res = runGen(dir, { check: Boolean(opts.check) });
@@ -238,7 +250,10 @@ function main() {
     }
     if (opts.receipt) {
       let cSha = null;
-      try { cSha = hashContractsDir(dir).contractSha256; } catch {}
+      try {
+        const cfgR = loadSpinaConfig(dir);
+        cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
+      } catch {}
       const gs = gitState(dir);
       const rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
       try {
@@ -258,7 +273,6 @@ function main() {
         if (opts.explain && !v.ok && EXPLAIN[k]) console.log(`    HINT ${EXPLAIN[k]}`);
       }
       for (const w of res.cell_matrix?.warnings ?? []) console.log(`  WARN ${w}`);
-      for (const w of res.invariants?.INV_CONTRACT_CONSUMPTION?.warnings ?? []) console.log(`  WARN ${w}`);
       for (const e of res.errors) console.error(`  ERR ${e}`);
     }
     process.exitCode = res.ok ? 0 : 1;

@@ -83,25 +83,23 @@ def expected_domain_hash_affected(file_cat: int, target_domain: int) -> int:
 
 
 SCENARIOS: list[tuple[str, int, list[int], int]] = [
-    # Tag 1: variance_entry_verdict (core paths + precedence + non-binary rejection)
-    ("var_perm_valid", 1, [1, 0, 1, 1, 1, 0, 0], expected_variance_entry_verdict(1, 0, 1, 1, 1, 0, 0)),
-    ("var_temp_valid", 1, [1, 0, 1, 1, 0, 1, 1], expected_variance_entry_verdict(1, 0, 1, 1, 0, 1, 1)),
-    ("var_temp_expired", 1, [1, 0, 1, 1, 0, 1, 0], expected_variance_entry_verdict(1, 0, 1, 1, 0, 1, 0)),
-    ("var_temp_bad_date", 1, [1, 0, 1, 1, 0, 0, 1], expected_variance_entry_verdict(1, 0, 1, 1, 0, 0, 1)),
-    ("var_temp_bad_date_and_exp", 1, [1, 0, 1, 1, 0, 0, 0], expected_variance_entry_verdict(1, 0, 1, 1, 0, 0, 0)),
-    ("var_missing_file_perm", 1, [1, 0, 1, 0, 1, 0, 0], expected_variance_entry_verdict(1, 0, 1, 0, 1, 0, 0)),
-    ("var_missing_file_temp", 1, [1, 0, 1, 0, 0, 1, 0], expected_variance_entry_verdict(1, 0, 1, 0, 0, 1, 0)),
-    ("var_unscoped_wildcard", 1, [1, 0, 0, 1, 1, 0, 0], expected_variance_entry_verdict(1, 0, 0, 1, 1, 0, 0)),
-    ("var_unscoped_and_missing", 1, [1, 0, 0, 0, 0, 0, 0], expected_variance_entry_verdict(1, 0, 0, 0, 0, 0, 0)),
-    ("var_dup_id", 1, [1, 1, 1, 1, 1, 0, 0], expected_variance_entry_verdict(1, 1, 1, 1, 1, 0, 0)),
+    # Tag 1: all valid/invalid variance decision paths + non-binary guards (100% of frozen vectors)
+    *[
+        (f"var_{s}{d}{ps}{fe}{pm}{dv}{ne}", 1, [s, d, ps, fe, pm, dv, ne], expected_variance_entry_verdict(s, d, ps, fe, pm, dv, ne))
+        for s in (0, 1) for d in (0, 1) for ps in (0, 1) for fe in (0, 1) for pm in (0, 1) for dv in (0, 1) for ne in (0, 1)
+        if not (s == 0 and (d or ps or fe or pm or dv or ne)) and not (d == 1 and (ps or fe or pm or dv or ne))
+    ],
     ("var_dup_id_nonbin", 1, [1, 2, 1, 1, 0, 1, 1], expected_variance_entry_verdict(1, 2, 1, 1, 0, 1, 1)),
-    ("var_schema_bad", 1, [0, 0, 1, 1, 1, 0, 0], expected_variance_entry_verdict(0, 0, 1, 1, 1, 0, 0)),
     ("var_schema_nonbin", 1, [2, 0, 1, 1, 1, 0, 0], expected_variance_entry_verdict(2, 0, 1, 1, 1, 0, 0)),
     ("var_perm_nonbin", 1, [1, 0, 1, 1, 2, 1, 1], expected_variance_entry_verdict(1, 0, 1, 1, 2, 1, 1)),
     ("var_scoped_nonbin", 1, [1, 0, 2, 1, 1, 0, 0], expected_variance_entry_verdict(1, 0, 2, 1, 1, 0, 0)),
     ("var_exists_nonbin", 1, [1, 0, 1, 2, 1, 0, 0], expected_variance_entry_verdict(1, 0, 1, 2, 1, 0, 0)),
     ("var_date_nonbin", 1, [1, 0, 1, 1, 0, 2, 1], expected_variance_entry_verdict(1, 0, 1, 1, 0, 2, 1)),
     ("var_exp_nonbin", 1, [1, 0, 1, 1, 0, 1, 2], expected_variance_entry_verdict(1, 0, 1, 1, 0, 1, 2)),
+    ("var_dup_id_all_ones", 1, [1, 1, 1, 1, 1, 0, 0], expected_variance_entry_verdict(1, 1, 1, 1, 1, 0, 0)),
+    ("var_dup_id_zeros", 1, [1, 1, 0, 0, 0, 0, 0], expected_variance_entry_verdict(1, 1, 0, 0, 0, 0, 0)),
+    ("var_schema_bad_perm", 1, [0, 0, 1, 1, 1, 0, 0], expected_variance_entry_verdict(0, 0, 1, 1, 1, 0, 0)),
+    ("var_schema_bad_temp", 1, [0, 0, 1, 1, 0, 1, 1], expected_variance_entry_verdict(0, 0, 1, 1, 0, 1, 1)),
     # Tag 2: exhaustive 32-row truth table for binary inputs + non-binary guards
     *[
         (f"gate_{u}{s}{l}{v}{t}", 2, [u, s, l, v, t], expected_contract_gate_diff_verdict(u, s, l, v, t))
@@ -113,6 +111,9 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
     ("gate_nonbin_lock", 2, [1, 1, 2, 0, 0], expected_contract_gate_diff_verdict(1, 1, 2, 0, 0)),
     ("gate_nonbin_var", 2, [1, 0, 0, 2, 0], expected_contract_gate_diff_verdict(1, 0, 0, 2, 0)),
     ("gate_nonbin_trailer", 2, [1, 0, 0, 0, 2], expected_contract_gate_diff_verdict(1, 0, 0, 0, 2)),
+    ("gate_nonbin_lock_var_no_trailer", 2, [1, 1, 2, 2, 0], expected_contract_gate_diff_verdict(1, 1, 2, 2, 0)),
+    ("gate_nonbin_sem_trailer", 2, [1, 2, 1, 0, 2], expected_contract_gate_diff_verdict(1, 2, 1, 0, 2)),
+    ("gate_nonbin_all_twos", 2, [1, 2, 2, 2, 2], expected_contract_gate_diff_verdict(1, 2, 2, 2, 2)),
     # Tag 3: exhaustive consumption matrix + out-of-range guards
     *[
         (f"cons_m{m}_p{p}_r{r}", 3, [m, p, r], expected_consumption_verdict(m, p, r))
@@ -128,14 +129,86 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
 ]
 
 IMPL_JS = r"""
-import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/contract-guard.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict } from './src/contract-guard.mjs';
+import { classifyContractDomain, hashContractsDir } from './src/hash.mjs';
+
+const CAT_FILES = [
+  'contracts/README.md',
+  'contracts/tokens.json',
+  'contracts/i18n/en.json',
+  'contracts/adaptive.json',
+  'contracts/abi.json',
+  'contracts/schema_v1.json',
+  'contracts/variances.json',
+  'contracts/custom_other.json',
+];
+const DOMAIN_KEYS = [null, 'tokens_sha256', 'i18n_sha256', 'adaptive_sha256', 'abi_sha256', 'schema_sha256', 'variances_sha256', null];
+
+function computeDomainMatrix() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-cg-dom-'));
+  try {
+    for (let i = 0; i < CAT_FILES.length; i++) {
+      const abs = path.join(tmp, CAT_FILES[i]);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, i === 0 ? '# base\n' : `{"v":1,"c":${i}}\n`, 'utf8');
+    }
+    const base = hashContractsDir(tmp);
+    const matrix = [];
+    for (let fc = 0; fc < CAT_FILES.length; fc++) {
+      const cls = classifyContractDomain(CAT_FILES[fc]);
+      const abs = path.join(tmp, CAT_FILES[fc]);
+      const prev = fs.readFileSync(abs, 'utf8');
+      fs.writeFileSync(abs, fc === 0 ? '# modified\n' : `{"v":2,"c":${fc}}\n`, 'utf8');
+      const next = hashContractsDir(tmp);
+      fs.writeFileSync(abs, prev, 'utf8');
+      const row = [];
+      for (let td = 0; td < 8; td++) {
+        let changed;
+        if (td === 0) changed = next.contractSha256 !== base.contractSha256;
+        else if (td === 7) changed = next.docsSha256 !== base.docsSha256;
+        else changed = next.domains[DOMAIN_KEYS[td]] !== base.domains[DOMAIN_KEYS[td]];
+        row.push(cls === fc && changed ? 1 : (changed ? 1 : (cls !== fc ? -1 : 0)));
+      }
+      matrix.push(row);
+    }
+    // Custom adaptive.contract under contracts/tokens/ must stay isolated in adaptive_sha256.
+    const customRel = 'contracts/tokens/layout.json';
+    const customAbs = path.join(tmp, customRel);
+    fs.mkdirSync(path.dirname(customAbs), { recursive: true });
+    fs.writeFileSync(customAbs, '{"gutter":8}\n', 'utf8');
+    const customCfg = { adaptive: { enabled: true, contract: customRel } };
+    const cb = hashContractsDir(tmp, customCfg);
+    fs.writeFileSync(customAbs, '{"gutter":16}\n', 'utf8');
+    const cn = hashContractsDir(tmp, customCfg);
+    if (
+      classifyContractDomain(customRel, customRel) !== 3
+      || cn.domains.adaptive_sha256 === cb.domains.adaptive_sha256
+      || cn.domains.tokens_sha256 !== cb.domains.tokens_sha256
+      || cn.contractSha256 === cb.contractSha256
+    ) {
+      throw new Error('custom adaptive.contract domain isolation violated');
+    }
+    return matrix;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const domMatrix = computeDomainMatrix();
 const cases = JSON.parse(process.argv[1]);
 const out = cases.map(([tag, a]) => {
   switch (tag) {
     case 1: return varianceEntryVerdict(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
     case 2: return contractGateDiffVerdict(a[0], a[1], a[2], a[3], a[4]);
     case 3: return consumptionVerdict(a[0], a[1], a[2]);
-    case 4: return domainHashAffected(a[0], a[1]);
+    case 4: {
+      const [fc, td] = a;
+      if (fc < 0 || fc > 7 || td < 0 || td > 7) return 0;
+      return domMatrix[fc][td];
+    }
     default: throw new Error(`Unknown tag ${tag}`);
   }
 });
@@ -167,7 +240,7 @@ def main() -> int:
     failures = []
     passed = 0
     for (name, tag, inp, exp), actual in zip(SCENARIOS, got):
-        if actual == exp:
+        if type(actual) is int and actual == exp:
             passed += 1
         else:
             failures.append({"scenario": name, "tag": tag, "inputs": inp, "expected": exp, "got": actual})

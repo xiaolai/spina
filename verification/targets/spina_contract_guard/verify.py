@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -18,11 +19,78 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 
 REPLAY_JS = r"""
-import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/contract-guard.mjs';
+import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict } from './src/contract-guard.mjs';
+import { classifyContractDomain, hashContractsDir } from './src/hash.mjs';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const CAT_FILES = [
+  'contracts/README.md',
+  'contracts/tokens.json',
+  'contracts/i18n/en.json',
+  'contracts/adaptive.json',
+  'contracts/abi.json',
+  'contracts/schema_v1.json',
+  'contracts/variances.json',
+  'contracts/custom_other.json',
+];
+const DOMAIN_KEYS = [null, 'tokens_sha256', 'i18n_sha256', 'adaptive_sha256', 'abi_sha256', 'schema_sha256', 'variances_sha256', null];
+
+function computeDomainMatrix() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-cg-replay-'));
+  try {
+    for (let i = 0; i < CAT_FILES.length; i++) {
+      const abs = path.join(tmp, CAT_FILES[i]);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, i === 0 ? '# base\n' : `{"v":1,"c":${i}}\n`, 'utf8');
+    }
+    const base = hashContractsDir(tmp);
+    const matrix = [];
+    for (let fc = 0; fc < CAT_FILES.length; fc++) {
+      const cls = classifyContractDomain(CAT_FILES[fc]);
+      const abs = path.join(tmp, CAT_FILES[fc]);
+      const prev = fs.readFileSync(abs, 'utf8');
+      fs.writeFileSync(abs, fc === 0 ? '# modified\n' : `{"v":2,"c":${fc}}\n`, 'utf8');
+      const next = hashContractsDir(tmp);
+      fs.writeFileSync(abs, prev, 'utf8');
+      const row = [];
+      for (let td = 0; td < 8; td++) {
+        let changed;
+        if (td === 0) changed = next.contractSha256 !== base.contractSha256;
+        else if (td === 7) changed = next.docsSha256 !== base.docsSha256;
+        else changed = next.domains[DOMAIN_KEYS[td]] !== base.domains[DOMAIN_KEYS[td]];
+        row.push(cls === fc && changed ? 1 : (changed ? 1 : (cls !== fc ? -1 : 0)));
+      }
+      matrix.push(row);
+    }
+    // Custom adaptive.contract under contracts/tokens/ must classify as adaptive and isolate tokens_sha256.
+    const customRel = 'contracts/tokens/layout.json';
+    const customAbs = path.join(tmp, customRel);
+    fs.mkdirSync(path.dirname(customAbs), { recursive: true });
+    fs.writeFileSync(customAbs, '{"gutter":8}\n', 'utf8');
+    const customCfg = { adaptive: { enabled: true, contract: customRel } };
+    const cb = hashContractsDir(tmp, customCfg);
+    fs.writeFileSync(customAbs, '{"gutter":16}\n', 'utf8');
+    const cn = hashContractsDir(tmp, customCfg);
+    const customIsolated = (
+      classifyContractDomain(customRel, customRel) === 3
+      && cn.domains.adaptive_sha256 !== cb.domains.adaptive_sha256
+      && cn.domains.tokens_sha256 === cb.domains.tokens_sha256
+      && cn.contractSha256 !== cb.contractSha256
+    );
+    return { matrix, customIsolated };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const { matrix: domMatrix, customIsolated } = computeDomainMatrix();
 const divergences = [];
+if (!customIsolated) {
+  divergences.push({ id: 'custom-adaptive-domain-isolation', action: 'hashContractsDir', expected: true, got: false });
+}
 for (const v of doc.vectors) {
   const a = v.inputs;
   let got;
@@ -30,14 +98,29 @@ for (const v of doc.vectors) {
     case 1: got = varianceEntryVerdict(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;
     case 2: got = contractGateDiffVerdict(a[0], a[1], a[2], a[3], a[4]); break;
     case 3: got = consumptionVerdict(a[0], a[1], a[2]); break;
-    case 4: got = domainHashAffected(a[0], a[1]); break;
+    case 4: got = (a[0] < 0 || a[0] > 7 || a[1] < 0 || a[1] > 7) ? 0 : domMatrix[a[0]][a[1]]; break;
     default: throw new Error(`Unknown tag ${v.tag}`);
   }
-  if (got !== v.expected) divergences.push({ id: v.id, action: v.action, expected: v.expected, got });
+  if (typeof got !== 'number' || !Number.isInteger(got) || got !== v.expected) {
+    divergences.push({ id: v.id, action: v.action, expected: v.expected, got });
+  }
 }
 console.log(JSON.stringify({ total: doc.vectors.length, divergences }));
 process.exitCode = divergences.length === 0 ? 0 : 1;
 """
+
+
+def parse_tz_timestamp(val: object) -> datetime | None:
+    if not isinstance(val, str) or not val.strip():
+        return None
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
 
 
 def verify_vectors_sha() -> Path:
@@ -66,13 +149,15 @@ def verify_vectors_sha() -> Path:
     ncs = target.get("negative_controls") or []
     req_int_keys = ("total_functions", "ensures_clauses", "oracle_scenarios_total", "oracle_scenarios_passed", "vector_count")
     hex64 = lambda v: isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+    hex40 = lambda v: isinstance(v, str) and len(v) == 40 and all(c in "0123456789abcdef" for c in v)
     nc_ids = [x.get("id") for x in ncs if isinstance(x, dict)]
     if (nc_tot != len(ncs) or len(nc_ids) != len(set(nc_ids))
         or not all(isinstance(x, dict) and x.get("caught_by_antt") is True and isinstance(x.get("id"), str) and x["id"] for x in ncs)
         or target.get("oracle_passed") is not True or target.get("zero_proof_escapes") is not True
         or any(not exact_int(receipt.get(k)) or not exact_int(target.get(k)) or receipt.get(k) <= 0 or receipt.get(k) != target.get(k) for k in req_int_keys)
         or not hex64(receipt.get("binary_sha256")) or receipt.get("binary_sha256") != target.get("binary_sha256")
-        or target.get("vectors_sha256") != actual or target.get("rattle") != receipt.get("rattle")
+        or target.get("vectors_sha256") != actual
+        or not hex40(receipt.get("rattle")) or not hex40(target.get("rattle")) or target.get("rattle") != receipt.get("rattle")
         or target.get("inputs") != receipt.get("inputs") or target.get("vector_count") != vec_len):
         raise RuntimeError("proof_receipt.json disagrees with target.json or vectors.json")
     required_inputs = {"BUILD.bazel", "src/main.rt", "proofs/Lib.antt"}
@@ -83,8 +168,10 @@ def verify_vectors_sha() -> Path:
     actual_ora_sha = hashlib.sha256((HERE / "oracle.py").read_bytes()).hexdigest()
     if not hex64(ora_sha) or ora_sha != actual_ora_sha or target.get("oracle_sha256") != ora_sha:
         raise RuntimeError("proof_receipt.json oracle_sha256 mismatch or missing")
-    if not (isinstance(ora_done, str) and isinstance(vec_frozen, str) and ora_done <= vec_frozen):
-        raise RuntimeError("proof_receipt.json missing or out-of-order oracle_completed_at <= vectors_frozen_at")
+    dt_ora = parse_tz_timestamp(ora_done)
+    dt_vec = parse_tz_timestamp(vec_frozen)
+    if dt_ora is None or dt_vec is None or dt_ora > dt_vec:
+        raise RuntimeError("proof_receipt.json missing, naive, malformed, or out-of-order oracle_completed_at <= vectors_frozen_at")
     if target.get("oracle_completed_at") != ora_done or target.get("vectors_frozen_at") != vec_frozen:
         raise RuntimeError("proof_receipt.json disagrees with target.json oracle/freeze timestamps")
     if set(rec_inputs.keys()) != required_inputs:

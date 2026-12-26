@@ -24,7 +24,7 @@ import {
   hashContractsDir,
   inventoryRepo,
 } from './hash.mjs';
-import { langForPath, stripComments } from './lexer.mjs';
+import { langForPath, maskStrings, stripComments } from './lexer.mjs';
 import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import {
   findDuplicateJsonKey,
@@ -158,9 +158,11 @@ const GENERATED_DIR_RE = /(?:^|\/)[Gg]enerated\//;
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
 const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
-const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|ets|ts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
+const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|kts|java|gradle|ets|ts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
+const JS_MODULE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+const APPLE_CODE_EXT_RE = /\.(?:swift|m|mm|h|hpp)$/;
 const XML_EXT_RE = /\.(?:xml|xaml|html|csproj|props|resw)$/;
-const TRAILER_RE = /^Spina-Scope:\s*non-ui-refactor\s*\(([^)\r\n]+)\)\s*$/gm;
+const TRAILER_VALUE_RE = /^non-ui-refactor\s*\(([^)\r\n]+)\)$/;
 
 function isStrictIsoDate(str) {
   if (typeof str !== 'string') return false;
@@ -204,12 +206,18 @@ function isScopedVariancePath(filePath, platform, p) {
   if (path.isAbsolute(filePath) || path.win32.isAbsolute(filePath) || /^[a-zA-Z]:/.test(filePath)) return false;
   const segs = filePath.split('/');
   if (segs.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git')) return false;
-  const platKey = (platform === 'macos' || platform === 'ios') ? 'apple' : platform;
-  const allowedPrefixes = [`${p[platKey]}/`];
-  if (platKey === 'apple' && p.apple === 'apple') {
-    allowedPrefixes.push('macos/', 'ios/');
+  const dirSegsLower = segs.slice(0, -1).map((s) => s.toLowerCase());
+  if (platform === 'macos') {
+    if (dirSegsLower.includes('ios')) return false;
+    const allowedPrefixes = [`${p.apple}/`, ...(p.apple === 'apple' ? ['macos/'] : [])];
+    return allowedPrefixes.some((pf) => filePath.startsWith(pf));
   }
-  return allowedPrefixes.some((pf) => filePath.startsWith(pf));
+  if (platform === 'ios') {
+    if (dirSegsLower.includes('macos')) return false;
+    const allowedPrefixes = [`${p.apple}/`, ...(p.apple === 'apple' ? ['ios/'] : [])];
+    return allowedPrefixes.some((pf) => filePath.startsWith(pf));
+  }
+  return filePath.startsWith(`${p[platform]}/`);
 }
 
 function loadVariancesDoc(repoRoot, gitRef, env) {
@@ -248,7 +256,7 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
   const env = cleanGitEnv();
   const loaded = loadVariancesDoc(repoRoot, gitRef, env);
   if (!loaded.ok) {
-    return { invariant: 'INV_VARIANCE_HONESTY', ok: false, verdict: 'FAIL', variances: [], covered_files: [], errors: [`INV_VARIANCE_HONESTY: ${loaded.error}`] };
+    return { invariant: 'INV_VARIANCE_HONESTY', ok: false, verdict: 'FAIL', variances: [], covered_files: [], covered_files_by_platform: {}, errors: [`INV_VARIANCE_HONESTY: ${loaded.error}`] };
   }
   if (loaded.missing) {
     return {
@@ -258,6 +266,7 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
       skipped_reason: 'no contracts/variances.json present',
       variances: [],
       covered_files: [],
+      covered_files_by_platform: {},
       errors: [],
     };
   }
@@ -274,7 +283,7 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
   }
   if (!Array.isArray(doc.variances)) {
     errors.push('INV_VARIANCE_HONESTY: variances must be an array');
-    return { invariant: 'INV_VARIANCE_HONESTY', ok: false, verdict: 'FAIL', variances: [], covered_files: [], errors };
+    return { invariant: 'INV_VARIANCE_HONESTY', ok: false, verdict: 'FAIL', variances: [], covered_files: [], covered_files_by_platform: {}, errors };
   }
 
   const todayIso = today ?? new Date().toISOString().slice(0, 10);
@@ -282,6 +291,7 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
   const seenIds = new Set();
   const validVariances = [];
   const coveredSet = new Set();
+  const coveredByPlatform = new Map();
 
   for (let i = 0; i < doc.variances.length; i++) {
     const entry = doc.variances[i];
@@ -387,11 +397,20 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
     const code = varianceEntryVerdict(schemaOk, dupId, pathScoped, fileExists, permanent, dateValid, notExpired);
     if (code === 0) {
       validVariances.push(entry);
-      for (const f of entry.files) coveredSet.add(f);
+      if (!coveredByPlatform.has(entry.platform)) coveredByPlatform.set(entry.platform, new Set());
+      const platSet = coveredByPlatform.get(entry.platform);
+      for (const f of entry.files) {
+        coveredSet.add(f);
+        platSet.add(f);
+      }
     } else {
       errors.push(`INV_VARIANCE_HONESTY [${VARIANCE_VERDICT_NAMES[code]}] variance ${label}: ${detail.join('; ')}`);
     }
   }
+
+  const coveredFilesByPlatform = Object.fromEntries(
+    [...coveredByPlatform.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0])).map(([pl, s]) => [pl, [...s].sort(cmpCodeUnit)]),
+  );
 
   return {
     invariant: 'INV_VARIANCE_HONESTY',
@@ -399,6 +418,7 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
     verdict: errors.length === 0 ? 'PASS' : 'FAIL',
     variances: validVariances,
     covered_files: [...coveredSet].sort(cmpCodeUnit),
+    covered_files_by_platform: coveredFilesByPlatform,
     errors,
   };
 }
@@ -439,44 +459,461 @@ function stripCssComments(src) {
   return out;
 }
 
+function stripTomlComments(src) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    if (src.startsWith('"""', i)) {
+      const end = src.indexOf('"""', i + 3);
+      const stop = end === -1 ? n : end + 3;
+      out += src.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (src.startsWith("'''", i)) {
+      const end = src.indexOf("'''", i + 3);
+      const stop = end === -1 ? n : end + 3;
+      out += src.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    const ch = src[i];
+    if (ch === '"') {
+      out += src[i++];
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { out += src[i] + src[i + 1]; i += 2; continue; }
+        const c = src[i++];
+        out += c;
+        if (c === '"') break;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      out += src[i++];
+      while (i < n) {
+        const c = src[i++];
+        out += c;
+        if (c === "'" || c === '\n') break;
+      }
+      continue;
+    }
+    if (ch === '#') {
+      while (i < n && src[i] !== '\n') i++;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+function stripPoComments(src) {
+  return src.split(/\r?\n/).map((line) => (/^\s*#/.test(line) ? '' : line)).join('\n');
+}
+
+function langForConsumption(rel) {
+  if (rel.endsWith('.kts')) return 'kotlin';
+  if (rel.endsWith('.gradle') || rel.endsWith('.json5')) return 'c';
+  return langForPath(rel);
+}
+
 function stripForConsumption(rel, raw) {
-  if (CODE_LANG_EXT_RE.test(rel)) return stripComments(raw, { lang: langForPath(rel) });
-  if (rel.endsWith('.css')) return stripCssComments(raw);
-  if (XML_EXT_RE.test(rel)) return raw.replace(/<!--[\s\S]*?-->/g, ' ');
-  return raw;
+  if (CODE_LANG_EXT_RE.test(rel)) {
+    const lang = langForConsumption(rel);
+    const stripped = stripComments(raw, { lang });
+    return { stripped, codeOnly: maskStrings(stripped, { lang }), lang };
+  }
+  if (rel.endsWith('.json5')) {
+    return { stripped: stripComments(raw, { lang: 'c' }), codeOnly: '', lang: 'c' };
+  }
+  if (rel.endsWith('.toml')) {
+    return { stripped: stripTomlComments(raw), codeOnly: '', lang: 'toml' };
+  }
+  if (rel.endsWith('.po')) {
+    return { stripped: stripPoComments(raw), codeOnly: '', lang: 'po' };
+  }
+  if (rel.endsWith('.css')) {
+    const stripped = stripCssComments(raw);
+    return { stripped, codeOnly: stripped, lang: 'css' };
+  }
+  if (XML_EXT_RE.test(rel)) {
+    return { stripped: raw.replace(/<!--[\s\S]*?-->/g, ' '), codeOnly: '', lang: 'xml' };
+  }
+  return { stripped: raw, codeOnly: '', lang: 'data' };
+}
+
+function evalAppleCondExpr(expr, targetPlatform) {
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    if (/\s/.test(expr[i])) { i++; continue; }
+    if (expr.startsWith('&&', i)) { tokens.push('&&'); i += 2; continue; }
+    if (expr.startsWith('||', i)) { tokens.push('||'); i += 2; continue; }
+    if ('()!'.includes(expr[i])) { tokens.push(expr[i++]); continue; }
+    const m = /^[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*[A-Za-z0-9_]+\s*\))?/.exec(expr.slice(i));
+    if (m) { tokens.push(m[0].replace(/\s+/g, '')); i += m[0].length; continue; }
+    return null;
+  }
+  let pos = 0;
+  const evalAtom = (tok) => {
+    const osM = /^os\(([A-Za-z0-9_]+)\)$/.exec(tok);
+    if (osM) {
+      const name = osM[1];
+      if (name === 'macOS' || name === 'OSX') return targetPlatform === 'macos';
+      if (name === 'iOS') return targetPlatform === 'ios';
+      if (['tvOS', 'watchOS', 'visionOS', 'Linux', 'Windows', 'Android'].includes(name)) return false;
+      return null;
+    }
+    if (tok === 'TARGET_OS_OSX') return targetPlatform === 'macos';
+    if (tok === 'TARGET_OS_IOS' || tok === 'TARGET_OS_IPHONE') return targetPlatform === 'ios';
+    if (['TARGET_OS_TV', 'TARGET_OS_WATCH', 'TARGET_OS_VISION'].includes(tok)) return false;
+    return null;
+  };
+  const parsePrimary = () => {
+    const t = tokens[pos++];
+    if (t === '(') {
+      const v = parseOr();
+      if (tokens[pos] === ')') pos++;
+      return v;
+    }
+    if (t === '!') {
+      const v = parsePrimary();
+      return v === null ? null : !v;
+    }
+    if (!t) return null;
+    return evalAtom(t);
+  };
+  const parseAnd = () => {
+    let left = parsePrimary();
+    while (tokens[pos] === '&&') {
+      pos++;
+      const right = parsePrimary();
+      if (left === false || right === false) left = false;
+      else if (left === true && right === true) left = true;
+      else left = null;
+    }
+    return left;
+  };
+  const parseOr = () => {
+    let left = parseAnd();
+    while (tokens[pos] === '||') {
+      pos++;
+      const right = parseAnd();
+      if (left === true || right === true) left = true;
+      else if (left === false && right === false) left = false;
+      else left = null;
+    }
+    return left;
+  };
+  const res = parseOr();
+  return pos === tokens.length ? res : null;
+}
+
+function filterApplePlatformDirectives(src, targetPlatform) {
+  const lines = src.split('\n');
+  const stack = [];
+  const isParentActive = () => stack.every((f) => f.branchActive);
+  const out = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const ifM = /^#(if|ifdef|ifndef)\s+(.+)$/.exec(trimmed);
+    if (ifM) {
+      const kw = ifM[1];
+      const rawExpr = ifM[2].trim();
+      const parentOn = isParentActive();
+      const cond = kw === 'ifdef'
+        ? evalAppleCondExpr(rawExpr, targetPlatform)
+        : kw === 'ifndef'
+          ? (() => { const v = evalAppleCondExpr(rawExpr, targetPlatform); return v === null ? null : !v; })()
+          : evalAppleCondExpr(rawExpr, targetPlatform);
+      const branchActive = parentOn && cond !== false;
+      stack.push({ parentOn, anyTaken: cond === true, indeterminate: cond === null, branchActive });
+      continue;
+    }
+    const elifM = /^#(?:elseif|elif)\s+(.+)$/.exec(trimmed);
+    if (elifM && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const cond = evalAppleCondExpr(elifM[1].trim(), targetPlatform);
+      if (top.anyTaken) {
+        top.branchActive = false;
+      } else {
+        top.branchActive = top.parentOn && cond !== false;
+        if (cond === true) top.anyTaken = true;
+        else if (cond === null) top.indeterminate = true;
+      }
+      continue;
+    }
+    if (/^#else\b/.test(trimmed) && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      top.branchActive = top.parentOn && !top.anyTaken;
+      continue;
+    }
+    if (/^#endif\b/.test(trimmed) && stack.length > 0) {
+      stack.pop();
+      continue;
+    }
+    if (isParentActive()) out.push(line);
+  }
+  return out.join('\n');
+}
+
+function unescapeLiteral(raw) {
+  return raw.replace(/\\(['"\\nrt])/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' })[c] ?? c);
+}
+
+/**
+ * Scan comment-stripped source at code level (skipping inert string & template literals)
+ * and collect `{ before, value, after }` for quoted string literals in code expressions.
+ */
+function scanCodeStringLiterals(src, lang) {
+  const hits = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '`') {
+      i++;
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        if (src[i] === '`') { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (lang === 'swift' && ch === '#') {
+      let j = i;
+      while (j < n && src[j] === '#') j++;
+      if (src[j] === '"') {
+        const isMulti = src.startsWith('"""', j) && (src[j + 3] === '\n' || src[j + 3] === '\r');
+        const close = '"'.repeat(isMulti ? 3 : 1) + '#'.repeat(j - i);
+        const end = src.indexOf(close, j + (isMulti ? 3 : 1));
+        i = end === -1 ? n : end + close.length;
+        continue;
+      }
+    }
+    if (ch === '"' || ch === "'") {
+      if (lang === 'rust' && ch === "'" && i + 2 < n && src[i + 2] !== "'" && src[i + 1] !== '\\') {
+        i++;
+        continue;
+      }
+      const q = ch;
+      const start = i;
+      i++;
+      let raw = '';
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { raw += src[i] + src[i + 1]; i += 2; continue; }
+        if (src[i] === q) { i++; break; }
+        if (src[i] === '\n') break;
+        raw += src[i++];
+      }
+      const before = src.slice(Math.max(0, start - 256), start);
+      const after = src.slice(i, Math.min(n, i + 16));
+      hits.push({ before, value: unescapeLiteral(raw), after, quote: q });
+      continue;
+    }
+    i++;
+  }
+  return hits;
 }
 
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function consumptionPatternFor(rel, config) {
+function countRegex(text, rx) {
+  const globalRx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
+  let count = 0;
+  for (const _ of text.matchAll(globalRx)) count++;
+  return count;
+}
+
+function extractArtifactKeys(repoRoot, rel, readErrors) {
   const base = path.posix.basename(rel);
+  const abs = path.join(repoRoot, rel);
+  try {
+    if (base === 'strings.xml') {
+      const xml = fs.readFileSync(abs, 'utf8');
+      return {
+        strings: [...new Set([...xml.matchAll(/<string\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]))],
+        plurals: [...new Set([...xml.matchAll(/<plurals\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]))],
+      };
+    }
+    if (base === 'Localizable.xcstrings') {
+      const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      return { keys: isPlainObject(doc?.strings) ? Object.keys(doc.strings) : [] };
+    }
+    if (base === 'color.json') {
+      const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      return { keys: Array.isArray(doc?.color) ? doc.color.map((c) => c?.name).filter((x) => typeof x === 'string') : [] };
+    }
+    if (base === 'string.json') {
+      const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      return { keys: Array.isArray(doc?.string) ? doc.string.map((s) => s?.name).filter((x) => typeof x === 'string') : [] };
+    }
+    if (base === 'Resources.resw') {
+      const xml = fs.readFileSync(abs, 'utf8');
+      return { keys: [...new Set([...xml.matchAll(/<data\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]))] };
+    }
+  } catch (err) {
+    readErrors.push(`INV_CONTRACT_CONSUMPTION: failed reading generated artifact ${rel}: ${err.message}`);
+    return { keys: [], strings: [], plurals: [] };
+  }
+  return null;
+}
+
+function isJsImportOrRequire(hit, targetRe) {
+  if (!targetRe.test(hit.value)) return false;
+  if (/(?:^|[^A-Za-z0-9_$])(?:import|require)\s*\(\s*$/.test(hit.before)) {
+    return /^\s*[,)]/.test(hit.after);
+  }
+  if (/(?:^|[^A-Za-z0-9_$])import\s+(?:type\s+)?$/.test(hit.before)) return true;
+  if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
+    return /(?:^|[\n;{}])\s*(?:import|export)\b/.test(hit.before) || /\b(?:import|export)\b/.test(hit.before);
+  }
+  return false;
+}
+
+function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
+  const { rel, stripped, codeOnly, lang, lits } = fileRec;
+  const base = path.posix.basename(relArtifact);
   const typeName = escapeRe(safeTypeName(config.app_name));
   const appPrefix = escapeRe(safeAppPrefix(config.app_name));
   const gtkPrefix = escapeRe(safeAppPrefix(config.app_name).replace(/-/g, '_'));
-  if (base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt') return new RegExp(`\\b${typeName}Tokens\\b`);
-  if (base === 'SpinaTokens.generated.ets') return new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|Font|Motion)Tokens\\b`);
-  if (base === 'SpinaTokens.generated.xaml') return new RegExp(`(?:SpinaTokens\\.generated\\.xaml|\\b${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs))`);
-  if (base === 'spina-tokens.generated.css') return new RegExp(`(?:spina-tokens\\.generated\\.css|--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-|@${gtkPrefix}_)`);
-  if (base === 'spina-adaptive.generated.css') return new RegExp(`(?:spina-adaptive\\.generated\\.css|--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)|spina-size-)`);
-  if (base === 'Localizable.xcstrings') return /\b(?:String\s*\(\s*localized:|NSLocalizedString\s*\(|LocalizedStringKey\s*\(|LocalizedStringResource\s*\()/;
-  if (base === 'strings.xml') return /\b(?:R\.string\.|R\.plurals\.|stringResource\s*\(|pluralStringResource\s*\(|getString\s*\()/;
-  if (base === 'color.json') return /\$r\s*\(\s*['"]app\.color\./;
-  if (base === 'string.json') return /\$r\s*\(\s*['"]app\.string\./;
-  if (base === 'Resources.resw') return /\b(?:ResourceLoader|x:Uid\s*=)/;
-  if (base.endsWith('.po')) return /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(/;
-  if (base === 'i18n.generated.json') return /i18n\.generated\.json/;
-  if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.generated.ets' || base === 'SpinaDefaults.g.cs') return /\bSpinaDefaults\b/;
-  if (base === 'spina_defaults.rs') return /\bspina_defaults\b/;
-  if (base === 'spina-defaults.generated.ts') return /\b(?:SPINA_DEFAULTS|spina-defaults\.generated)\b/;
-  if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.generated.ets' || base === 'SpinaKernelBridge.g.cs') return /\bSpinaKernelBridge\b/;
-  if (base === 'SpinaKernelBridge.props') return /SpinaKernelBridge\.props/;
-  if (base === 'spina-kernel-bridge.generated.ts') return /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelClient|spina-kernel-bridge\.generated)\b/;
-  if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') return /\bSpinaAdaptive\b|\bclassifyAdaptive\b/;
-  if (base === 'spina_adaptive.rs') return /\bspina_adaptive\b/;
-  if (base === 'spina-adaptive.generated.ts') return /\b(?:classifyAdaptive|SpinaAdaptive|spina-adaptive\.generated)\b/;
-  return new RegExp(escapeRe(base));
+  const isCss = rel.endsWith('.css');
+  const isHtml = rel.endsWith('.html');
+  const isXml = XML_EXT_RE.test(rel);
+  const isJs = JS_MODULE_EXT_RE.test(rel);
+
+  if (base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt') {
+    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`)) : 0;
+  }
+  if (base === 'SpinaTokens.generated.ets') {
+    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|Font|Motion)Tokens\\b`)) : 0;
+  }
+  if (base === 'SpinaTokens.generated.xaml') {
+    if (isXml) {
+      return countRegex(stripped, /Source\s*=\s*["'][^"']*SpinaTokens\.generated\.xaml["']/)
+        + countRegex(stripped, new RegExp(`\\{(?:StaticResource|ThemeResource)\\s+${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs)[A-Za-z0-9_]*\\}`));
+    }
+    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs)[A-Za-z0-9_]*\\b`)) : 0;
+  }
+  if (base === 'spina-tokens.generated.css') {
+    if (isHtml) return countRegex(stripped, /<link\b[^>]*\bhref\s*=\s*["'][^"']*spina-tokens\.generated\.css["']/i);
+    if (isCss) {
+      return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-tokens\.generated\.css["']?/i)
+        + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-tokens\.generated\.css["']?/i)
+        + countRegex(stripped, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
+        + countRegex(stripped, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
+    }
+    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-tokens\.generated\.css$/)).length;
+    if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
+    return 0;
+  }
+  if (base === 'spina-adaptive.generated.css') {
+    if (isHtml) return countRegex(stripped, /<link\b[^>]*\bhref\s*=\s*["'][^"']*spina-adaptive\.generated\.css["']/i);
+    if (isCss) {
+      return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-adaptive\.generated\.css["']?/i)
+        + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-adaptive\.generated\.css["']?/i)
+        + countRegex(stripped, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)`))
+        + countRegex(stripped, /\.spina-size-(?:cover|compact|medium-fold|expanded|wide)\b/);
+    }
+    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated\.css$/)).length;
+    if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
+    return 0;
+  }
+  if (base === 'Localizable.xcstrings') {
+    if (!APPLE_CODE_EXT_RE.test(rel) || !artKeys?.keys?.length) return 0;
+    const keySet = new Set(artKeys.keys);
+    return lits.filter((h) => (
+      /(?:^|[^A-Za-z0-9_$])(?:String\s*\(\s*localized:\s*|NSLocalizedString\s*\(\s*@?|LocalizedStringKey\s*\(\s*|LocalizedStringResource\s*\(\s*)$/.test(h.before)
+      && /^\s*[,)]/.test(h.after)
+      && keySet.has(h.value)
+    )).length;
+  }
+  if (base === 'strings.xml') {
+    const sKeys = artKeys?.strings ?? [];
+    const pKeys = artKeys?.plurals ?? [];
+    if (sKeys.length === 0 && pKeys.length === 0) return 0;
+    let total = 0;
+    if (isXml) {
+      if (sKeys.length > 0) total += countRegex(stripped, new RegExp(`@string/(?:${sKeys.map(escapeRe).join('|')})(?![A-Za-z0-9_])`));
+      if (pKeys.length > 0) total += countRegex(stripped, new RegExp(`@plurals/(?:${pKeys.map(escapeRe).join('|')})(?![A-Za-z0-9_])`));
+      return total;
+    }
+    if (codeOnly && (rel.endsWith('.kt') || rel.endsWith('.java') || rel.endsWith('.kts') || rel.endsWith('.gradle'))) {
+      if (sKeys.length > 0) total += countRegex(codeOnly, new RegExp(`\\bR\\.string\\.(?:${sKeys.map(escapeRe).join('|')})\\b`));
+      if (pKeys.length > 0) total += countRegex(codeOnly, new RegExp(`\\bR\\.plurals\\.(?:${pKeys.map(escapeRe).join('|')})\\b`));
+    }
+    return total;
+  }
+  if (base === 'color.json' || base === 'string.json') {
+    if (!artKeys?.keys?.length || (!rel.endsWith('.ets') && !isJs)) return 0;
+    const prefix = base === 'color.json' ? 'app.color.' : 'app.string.';
+    const keySet = new Set(artKeys.keys);
+    return lits.filter((h) => (
+      /(?:^|[^A-Za-z0-9_$])\$r\s*\(\s*$/.test(h.before)
+      && /^\s*[,)]/.test(h.after)
+      && h.value.startsWith(prefix)
+      && keySet.has(h.value.slice(prefix.length))
+    )).length;
+  }
+  if (base === 'Resources.resw') {
+    if (!artKeys?.keys?.length) return 0;
+    const keySet = new Set(artKeys.keys);
+    if (rel.endsWith('.xaml')) {
+      let c = 0;
+      for (const m of stripped.matchAll(/\bx:Uid\s*=\s*["']([^"']+)["']/g)) {
+        if (keySet.has(m[1])) c++;
+      }
+      return c;
+    }
+    if (rel.endsWith('.cs')) {
+      return lits.filter((h) => (
+        /(?:^|[^A-Za-z0-9_$])GetString\s*\(\s*$/.test(h.before)
+        && /^\s*[,)]/.test(h.after)
+        && keySet.has(h.value)
+      )).length;
+    }
+    return 0;
+  }
+  if (base.endsWith('.po')) {
+    return codeOnly && /\.(?:c|cpp|cc|h|hpp|rs)$/.test(rel)
+      ? countRegex(codeOnly, /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(/)
+      : 0;
+  }
+  if (base === 'i18n.generated.json') {
+    return isJs ? lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)i18n\.generated\.json$/)).length : 0;
+  }
+  if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.generated.ets' || base === 'SpinaDefaults.g.cs') {
+    return codeOnly ? countRegex(codeOnly, /\bSpinaDefaults\b/) : 0;
+  }
+  if (base === 'spina_defaults.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_defaults\b/) : 0;
+  if (base === 'spina-defaults.generated.ts') {
+    if (!isJs) return 0;
+    return countRegex(codeOnly, /\bSPINA_DEFAULTS\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/)).length;
+  }
+  if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.generated.ets' || base === 'SpinaKernelBridge.g.cs') {
+    return codeOnly ? countRegex(codeOnly, /\bSpinaKernelBridge\b/) : 0;
+  }
+  if (base === 'SpinaKernelBridge.props') {
+    return isXml ? countRegex(stripped, /<Import\b[^>]*\bProject\s*=\s*["'][^"']*SpinaKernelBridge\.props["']/i) : 0;
+  }
+  if (base === 'spina-kernel-bridge.generated.ts') {
+    if (!isJs) return 0;
+    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelClient)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/)).length;
+  }
+  if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') {
+    return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
+  }
+  if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
+  if (base === 'spina-adaptive.generated.ts') {
+    if (!isJs) return 0;
+    return countRegex(codeOnly, /\b(?:classifyAdaptive|SpinaAdaptive)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/)).length;
+  }
+  return lang === 'toml' || lang === 'data' || lang === 'po' ? 0 : countRegex(codeOnly || stripped, new RegExp(escapeRe(base)));
 }
 
 function artifactPlatforms(rel, p) {
@@ -537,13 +974,29 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
   const p = resolvePaths(config);
   const inv = inventory ?? inventoryRepo(repoRoot);
   const genSet = new Set(Object.keys(lock.generated));
-  const corpusByRoot = new Map();
-  const readErrors = [];
+  const filesByPlatform = new Map();
+  const readErrors = (inv.readErrors ?? []).map((e) => `INV_CONTRACT_CONSUMPTION: ${e}`);
+  const rawCache = new Map();
 
-  function getCorpus(rootKey) {
-    if (corpusByRoot.has(rootKey)) return corpusByRoot.get(rootKey);
+  function readSourceRaw(abs, rel) {
+    if (rawCache.has(rel)) return rawCache.get(rel);
+    try {
+      const raw = fs.readFileSync(abs, 'utf8');
+      rawCache.set(rel, raw);
+      return raw;
+    } catch (err) {
+      readErrors.push(`INV_CONTRACT_CONSUMPTION: failed reading ${rel}: ${err.message}`);
+      rawCache.set(rel, null);
+      return null;
+    }
+  }
+
+  function getPlatformFiles(rootKey, platform) {
+    const cacheKey = `${rootKey}:${platform}`;
+    if (filesByPlatform.has(cacheKey)) return filesByPlatform.get(cacheKey);
     const prefix = `${p[rootKey]}/`;
-    const chunks = [];
+    const otherAppleSeg = platform === 'macos' ? 'ios' : platform === 'ios' ? 'macos' : null;
+    const records = [];
     for (const abs of inv.files) {
       const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
       if (!rel.startsWith(prefix)) continue;
@@ -551,24 +1004,30 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       const subRel = rel.slice(prefix.length);
       if (GENERATED_DIR_RE.test(subRel) || TEST_DIR_RE.test(subRel) || TEST_FILE_RE.test(rel)) continue;
       if (!SCANNABLE_EXT_RE.test(rel)) continue;
-      try {
-        chunks.push(stripForConsumption(rel, fs.readFileSync(abs, 'utf8')));
-      } catch (err) {
-        readErrors.push(`INV_CONTRACT_CONSUMPTION: failed reading ${rel}: ${err.message}`);
+      if (otherAppleSeg && subRel.split('/').slice(0, -1).some((s) => s.toLowerCase() === otherAppleSeg)) continue;
+      const raw = readSourceRaw(abs, rel);
+      if (raw === null) continue;
+      let { stripped, codeOnly, lang } = stripForConsumption(rel, raw);
+      if ((platform === 'macos' || platform === 'ios') && APPLE_CODE_EXT_RE.test(rel)) {
+        stripped = filterApplePlatformDirectives(stripped, platform);
+        codeOnly = maskStrings(stripped, { lang });
       }
+      const lits = (lang !== 'toml' && lang !== 'data' && lang !== 'po' && lang !== 'xml' && lang !== 'css')
+        ? scanCodeStringLiterals(stripped, lang)
+        : [];
+      records.push({ rel, stripped, codeOnly, lang, lits });
     }
-    const text = chunks.join('\n');
-    corpusByRoot.set(rootKey, text);
-    return text;
+    filesByPlatform.set(cacheKey, records);
+    return records;
   }
 
   const configuredSet = new Set(configured);
   const checks = [];
   const warnings = [];
-  const errors = [...readErrors];
+  const errors = [];
   const unprovisionedChecks = [];
   const coveredPlatforms = new Set();
-  let sawFail = readErrors.length > 0;
+  let sawFail = false;
   let sawUnprov = false;
   let sawWarn = false;
 
@@ -577,14 +1036,15 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
     if (Array.isArray(target)) continue;
     const active = target.platforms.filter((pl) => configuredSet.has(pl));
     if (active.length === 0) continue;
-    const corpus = getCorpus(target.rootKey);
-    const rx = consumptionPatternFor(rel, config);
-    const globalRx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
-    let refCount = 0;
-    for (const _ of corpus.matchAll(globalRx)) refCount++;
+    const artKeys = extractArtifactKeys(repoRoot, rel, readErrors);
 
     for (const pl of active) {
       coveredPlatforms.add(pl);
+      const records = getPlatformFiles(target.rootKey, pl);
+      let refCount = 0;
+      for (const rec of records) {
+        refCount += countArtifactRefsInFile(rec, rel, artKeys, config);
+      }
       const policyName = config.renderers[pl].consumption_check;
       const policyNum = POLICY_MAP[policyName];
       const vCode = consumptionVerdict(modeNum, policyNum, refCount);
@@ -622,6 +1082,11 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       sawWarn = true;
       warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/warn]: no generated artifacts present for renderer (dev warning)`);
     }
+  }
+
+  if (readErrors.length > 0) {
+    sawFail = true;
+    errors.push(...readErrors);
   }
 
   const verdict = sawFail ? 'FAIL' : sawUnprov ? 'UNPROVISIONED' : sawWarn ? 'WARN' : 'PASS';
@@ -711,6 +1176,32 @@ function resolveCommit(repoRoot, ref, label, env) {
   }
 }
 
+function stripGitPrefix(repoRel, gitPrefix) {
+  if (!gitPrefix) return repoRel;
+  if (repoRel.startsWith(gitPrefix)) return repoRel.slice(gitPrefix.length);
+  return null;
+}
+
+function loadConfigAtRef(repoRoot, ref, env, { required = false } = {}) {
+  const info = isRegularGitBlob(repoRoot, ref, 'spina.toml', env);
+  if (!info.exists) {
+    return required
+      ? { ok: false, missing: true, config: null, errors: [`Missing or invalid spina.toml at ${ref.slice(0, 12)}`] }
+      : { ok: true, missing: true, config: null, errors: [] };
+  }
+  if (!info.regular) {
+    return { ok: false, missing: false, config: null, errors: [`Missing or invalid spina.toml at ${ref.slice(0, 12)}`] };
+  }
+  try {
+    const parsedToml = parseToml(readGitBlobText(repoRoot, ref, 'spina.toml', env));
+    const cfgRes = validateAndExpandConfig(parsedToml);
+    if (!cfgRes.ok) return { ok: false, missing: false, config: null, errors: cfgRes.errors };
+    return { ok: true, missing: false, config: cfgRes.config, errors: [] };
+  } catch (err) {
+    return { ok: false, missing: false, config: null, errors: [`Failed parsing spina.toml at ${ref.slice(0, 12)}: ${err.message}`] };
+  }
+}
+
 /** `spina gate diff --base <ref> [--head <ref>] [--mode dev|release]`. */
 export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today = null } = {}) {
   const warnings = [];
@@ -727,6 +1218,15 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
   const baseSha = baseRes.sha;
   const headSha = headRes.sha;
 
+  let gitPrefix = '';
+  try {
+    gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).replace(/\r?\n$/, '');
+  } catch (err) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: [`git rev-parse --show-prefix failed: ${err.message}`] };
+  }
+
   if (mode === 'release') {
     let curHead = null;
     try {
@@ -737,7 +1237,7 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     if (head === 'HEAD' || (curHead && headSha === curHead)) {
       let dirty = true;
       try {
-        dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain'], {
+        dirty = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', '.'], {
           env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
         }).trim().length > 0;
       } catch {}
@@ -762,39 +1262,28 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     }
   }
 
-  const tomlInfo = isRegularGitBlob(repoRoot, headSha, 'spina.toml', env);
-  if (!tomlInfo.exists || !tomlInfo.regular) {
-    return {
-      ok: false,
-      verdict: 'FAIL_UNCONTRACTED_UI_DIFF',
-      verdict_code: 4,
-      base: baseSha,
-      head: headSha,
-      mode,
-      touched_ui_files: [],
-      semantic_contract_changed: false,
-      semantic_contract_files: [],
-      lock_updated: false,
-      variance_covers_all: false,
-      audit_trailers: [],
-      warnings,
-      errors: [`Missing or invalid spina.toml at ${headSha.slice(0, 12)}`],
-    };
+  const headCfgRes = loadConfigAtRef(repoRoot, headSha, env, { required: true });
+  if (!headCfgRes.ok) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: headCfgRes.errors };
   }
-  let config;
-  try {
-    const parsedToml = parseToml(readGitBlobText(repoRoot, headSha, 'spina.toml', env));
-    const cfgRes = validateAndExpandConfig(parsedToml);
-    if (!cfgRes.ok) {
-      return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: cfgRes.errors };
-    }
-    config = cfgRes.config;
-  } catch (err) {
-    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: [`Failed parsing spina.toml at ${headSha.slice(0, 12)}: ${err.message}`] };
+  const baseCfgRes = loadConfigAtRef(repoRoot, baseSha, env, { required: false });
+  if (!baseCfgRes.ok) {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: baseCfgRes.errors };
   }
+  const config = headCfgRes.config;
+  const baseConfig = baseCfgRes.config;
 
-  const uiGlobs = Object.values(config.ui_surfaces ?? {}).flat().map(globToRegExp);
-  if (uiGlobs.length === 0) {
+  // Union base + head [ui_surfaces] per platform so removing/narrowing globs in the same diff cannot bypass enforcement.
+  const uiMatchers = [];
+  for (const cfg of [baseConfig, config]) {
+    if (!cfg?.ui_surfaces) continue;
+    for (const [plat, globs] of Object.entries(cfg.ui_surfaces)) {
+      for (const g of globs ?? []) {
+        uiMatchers.push({ platform: plat, rx: globToRegExp(g) });
+      }
+    }
+  }
+  if (uiMatchers.length === 0) {
     const note = 'no [ui_surfaces] declared in spina.toml — diff-aware UI gate skipped';
     return {
       ok: true,
@@ -817,15 +1306,29 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
 
   let changedRaw;
   try {
-    changedRaw = execFileSync('git', ['-C', repoRoot, 'diff', '--no-renames', '--name-only', '-z', baseSha, headSha], {
+    changedRaw = execFileSync('git', ['-C', repoRoot, 'diff', '--no-renames', '--name-only', '-z', baseSha, headSha, '--', '.'], {
       env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (err) {
     return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: [`git diff failed: ${err.message}`] };
   }
 
-  const changedFiles = [...new Set(changedRaw.split('\0').filter(Boolean))].sort(cmpCodeUnit);
-  const touchedUiFiles = changedFiles.filter((rel) => !isManagedOutputPath(rel, config) && uiGlobs.some((rx) => rx.test(rel)));
+  const changedFiles = [...new Set(
+    changedRaw.split('\0').filter(Boolean).map((f) => stripGitPrefix(f, gitPrefix)).filter((f) => f !== null && f.length > 0),
+  )].sort(cmpCodeUnit);
+  const touchedUiPlatforms = new Map();
+  const touchedUiFiles = [];
+  for (const rel of changedFiles) {
+    if (isManagedOutputPath(rel, config) || (baseConfig && isManagedOutputPath(rel, baseConfig))) continue;
+    const plats = new Set();
+    for (const m of uiMatchers) {
+      if (m.rx.test(rel)) plats.add(m.platform);
+    }
+    if (plats.size > 0) {
+      touchedUiFiles.push(rel);
+      touchedUiPlatforms.set(rel, plats);
+    }
+  }
   if (touchedUiFiles.length === 0) {
     const code = contractGateDiffVerdict(0, 0, 0, 0, 0);
     return {
@@ -904,29 +1407,73 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     }
   }
 
-  // Exemption 2: valid contracts/variances.json at <head> covering ALL touched UI files.
+  // Exemption 2: valid contracts/variances.json at <head> covering ALL touched UI files for EVERY matched platform.
   const varRes = checkVariances(repoRoot, config, { today, gitRef: headSha });
-  const coveredSet = new Set(varRes.covered_files);
-  const varianceCoversAll = (varRes.ok && varRes.verdict !== 'NOT_APPLICABLE' && touchedUiFiles.every((f) => coveredSet.has(f))) ? 1 : 0;
+  const coveredByPlat = varRes.covered_files_by_platform ?? {};
+  const varianceCoversAll = (
+    varRes.ok
+    && varRes.verdict !== 'NOT_APPLICABLE'
+    && touchedUiFiles.every((f) => {
+      const plats = touchedUiPlatforms.get(f);
+      return plats && plats.size > 0 && [...plats].every((pl) => Array.isArray(coveredByPlat[pl]) && coveredByPlat[pl].includes(f));
+    })
+  ) ? 1 : 0;
 
-  // Exemption 3: explicit audit-logged Spina-Scope commit trailer.
+  // Exemption 3: real Git Spina-Scope trailer on EVERY UI-touching commit in base..head.
   const auditTrailers = [];
+  const touchedUiSet = new Set(touchedUiFiles);
+  let uiTouchingCommits = 0;
+  let allUiCommitsHaveTrailer = true;
   try {
-    const logBody = execFileSync('git', ['-C', repoRoot, 'log', '--format=%B', `${baseSha}..${headSha}`], {
+    const revOut = execFileSync('git', ['-C', repoRoot, 'rev-list', `${baseSha}..${headSha}`], {
       env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    for (const m of logBody.matchAll(TRAILER_RE)) {
-      const reason = m[1].trim();
-      const alnumCount = (reason.match(/[\p{L}\p{N}]/gu) ?? []).length;
-      if (reason.length >= 12 && alnumCount >= 3) {
-        auditTrailers.push(reason);
+    }).trim();
+    const commitShas = revOut ? revOut.split(/\r?\n/).filter(Boolean) : [];
+    for (const sha of commitShas) {
+      const parentLine = execFileSync('git', ['-C', repoRoot, 'rev-list', '--parents', '-n', '1', sha], {
+        env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      const isMerge = parentLine.split(/\s+/).filter(Boolean).length > 2;
+      const diffTreeArgs = isMerge
+        ? ['-C', repoRoot, 'diff-tree', '--cc', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.']
+        : ['-C', repoRoot, 'diff-tree', '--root', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.'];
+      const commitFilesRaw = execFileSync('git', diffTreeArgs, {
+        env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const touchesUi = commitFilesRaw
+        .split('\0')
+        .filter(Boolean)
+        .map((f) => stripGitPrefix(f, gitPrefix))
+        .some((f) => f !== null && touchedUiSet.has(f));
+      if (!touchesUi) continue;
+      uiTouchingCommits++;
+      const trailerOut = execFileSync('git', ['-C', repoRoot, 'show', '-s', '--format=%(trailers:key=Spina-Scope,valueonly,unfold)', sha], {
+        env, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const commitReasons = [];
+      for (const rawLine of trailerOut.split(/\r?\n/)) {
+        const val = rawLine.trim();
+        if (!val) continue;
+        const m = TRAILER_VALUE_RE.exec(val);
+        if (!m) continue;
+        const reason = m[1].trim();
+        const alnumCount = (reason.match(/[\p{L}\p{N}]/gu) ?? []).length;
+        if (reason.length >= 12 && alnumCount >= 3) {
+          commitReasons.push(reason);
+        }
+      }
+      if (commitReasons.length === 0) {
+        allUiCommitsHaveTrailer = false;
+      } else {
+        auditTrailers.push(...commitReasons);
       }
     }
   } catch (err) {
+    allUiCommitsHaveTrailer = false;
     errors.push(`git log failed reading commit trailers: ${err.message}`);
   }
-  const validTrailer = auditTrailers.length > 0 ? 1 : 0;
-  if (auditTrailers.length > 0) {
+  const validTrailer = (uiTouchingCommits > 0 && allUiCommitsHaveTrailer) ? 1 : 0;
+  if (validTrailer === 1) {
     warnings.push(`AUDIT: UI change(s) allowed via Spina-Scope trailer: ${auditTrailers.join(' | ')}`);
   }
 

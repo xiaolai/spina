@@ -37,6 +37,7 @@ verifiers:
     command: "node verification/harness/run.mjs --layers 1,2,3,4 --seed 0x5F3759DF --fuzz-cases 1250 --verify-determinism"
     timeout_sec: 2400
     nightly: true
+    tier: nightly
     spec_version: "1"
   # spina is local-only (not cloned on remote hosts); invoke locally with --remote-linux
   # --require-gtk4 so l1-compilers fails closed unless ssh:linux_avx2 GTK4 parses & passes.

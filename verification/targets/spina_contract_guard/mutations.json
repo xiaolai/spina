@@ -55,14 +55,20 @@
   },
   {
     "id": "m10_domain_md_churns_contract",
-    "file": "src/contract-guard.mjs",
-    "old": "  if (fileCat === 0) return targetDomain === 7 ? 1 : 0;",
-    "new": "  if (fileCat === 0) return targetDomain === 0 || targetDomain === 7 ? 1 : 0;"
+    "file": "src/hash.mjs",
+    "old": "  if (norm.toLowerCase().endsWith('.md')) return 0;",
+    "new": "  if (norm.toLowerCase().endsWith('.md')) return 7;"
   },
   {
     "id": "m11_domain_other_churns_tokens",
-    "file": "src/contract-guard.mjs",
-    "old": "  if (fileCat <= 6 && fileCat === targetDomain) return 1;",
-    "new": "  if (targetDomain === 1 || (fileCat <= 6 && fileCat === targetDomain)) return 1;"
+    "file": "src/hash.mjs",
+    "old": "  return 7;\n}",
+    "new": "  return 1;\n}"
+  },
+  {
+    "id": "m12_custom_adaptive_overridden_by_tokens",
+    "file": "src/hash.mjs",
+    "old": "  if (norm === adaptiveContractRel) return 3;\n  if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;\n  if (norm.startsWith('contracts/i18n/')) return 2;",
+    "new": "  if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;\n  if (norm.startsWith('contracts/i18n/')) return 2;\n  if (norm === adaptiveContractRel) return 3;"
   }
 ]

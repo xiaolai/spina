@@ -1,9 +1,9 @@
 # Spina Contract Guard Atlas (spina_contract_guard)
 
-- Functions proved: **4** (`55` ensures clauses, **0** escapes)
-- Oracle scenarios passed BEFORE freeze: **158/158**
+- Functions proved: **4** (`56` ensures clauses, **0** escapes)
+- Oracle scenarios passed BEFORE freeze: **188/188**
 - AnTT negative controls caught: **8/8**
-- Canonical vectors frozen: **184** (`832a85fefa23f8c4...`)
+- Canonical vectors frozen: **187** (`aa1eea20e66254a2...`)
 
 ## Escalation Matrix & Invariants
 

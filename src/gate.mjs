@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { ALL_PLATFORMS, SPINA_VERSION } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
@@ -77,7 +77,21 @@ function loadRendererReceipts(filePath) {
   let doc;
   try { doc = JSON.parse(fs.readFileSync(abs, 'utf8')); } catch (err) { return { ok: false, error: `Invalid JSON in --renderer-receipts "${filePath}": ${err.message}`, entries: [] }; }
   if (Array.isArray(doc)) return { ok: true, error: null, entries: doc };
-  if (isPlainObject(doc) && Array.isArray(doc.renderer_tests)) return { ok: true, error: null, entries: doc.renderer_tests };
+  if (isPlainObject(doc) && Array.isArray(doc.renderer_tests)) {
+    const looksLikeEnvelope = REQUIRED_RECEIPT_KEYS.some((k) => Object.hasOwn(doc, k));
+    if (looksLikeEnvelope) {
+      if (!isExistingSpinaReceipt(abs)) {
+        return { ok: false, error: `--renderer-receipts "${filePath}" is not a valid integrity-checked Spina receipt`, entries: [] };
+      }
+      if (doc.dirty !== false) {
+        return { ok: false, error: `--renderer-receipts "${filePath}" was produced on a dirty working tree (fail closed)`, entries: [] };
+      }
+      if (doc.verdict === 'FAIL') {
+        return { ok: false, error: `--renderer-receipts "${filePath}" enclosing receipt verdict is FAIL (fail closed)`, entries: [] };
+      }
+    }
+    return { ok: true, error: null, entries: doc.renderer_tests };
+  }
   return { ok: false, error: `--renderer-receipts "${filePath}" must be a JSON array or receipt object with renderer_tests[]`, entries: [] };
 }
 
@@ -86,6 +100,7 @@ function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, 
   for (const e of entries) {
     if (!isPlainObject(e)) continue;
     if (e.platform !== platform || e.repo_sha !== repoSha || e.contract_sha256 !== contractSha || e.command_sha256 !== commandSha) continue;
+    if (e.dirty !== false) continue;
     if (e.ok !== true || e.exit_code !== 0) continue;
     if (typeof e.digest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.digest_sha256)) continue;
     const { digest_sha256, ...body } = e;
@@ -125,7 +140,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
     checkResult: check,
   });
 
-  const warnings = [...(check.cell_matrix?.warnings ?? []), ...(check.invariants?.INV_CONTRACT_CONSUMPTION?.warnings ?? [])];
+  const warnings = [...(check.cell_matrix?.warnings ?? [])];
   const errors = [...(check.errors ?? [])];
   if (mode === 'release' && gs.dirty) {
     errors.push('spina gate run --mode release: working tree is dirty or outside git (fail closed)');
@@ -140,7 +155,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
     const rendererTests = [];
     let rendererFail = false;
     let rendererUnprov = false;
-    let executedAny = false;
+    let anyPostDirty = false;
     if (rendererReceiptsPath) {
       const imp = loadRendererReceipts(rendererReceiptsPath);
       if (!imp.ok) {
@@ -151,48 +166,71 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
       }
     }
 
+    const shellPath = process.platform === 'win32'
+      ? (process.env.ComSpec || process.env.COMSPEC || 'cmd.exe')
+      : '/bin/sh';
+
     if (!rendererFail) {
       for (const pl of configuredRenderers) {
         const cmd = config.renderers[pl].test_cmd;
         const cmdSha = sha256String(cmd);
-        const matched = findMatchingRendererReceipt(importedEntries, {
+        const matched = !gs.dirty ? findMatchingRendererReceipt(importedEntries, {
           platform: pl,
           repoSha: gs.repoSha,
           contractSha,
           commandSha: cmdSha,
-        });
+        }) : null;
         if (matched) {
           rendererTests.push(matched);
           continue;
         }
         if (mode === 'release' || runRenderers) {
-          executedAny = true;
           let exitCode = 0;
           let runErr = null;
-          try {
-            execFileSync('/bin/sh', ['-c', cmd], {
-              cwd: repoRoot,
-              env: cleanGitEnv(),
-              timeout: 300000,
-              stdio: ['ignore', 'pipe', 'pipe'],
-            });
-          } catch (err) {
-            exitCode = Number.isInteger(err?.status) ? err.status : 1;
-            runErr = (err?.stderr || err?.message || `exit ${exitCode}`).toString().trim();
+          const execRes = spawnSync(cmd, {
+            shell: shellPath,
+            cwd: repoRoot,
+            env: cleanGitEnv(),
+            timeout: 300000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            encoding: 'utf8',
+          });
+          if (execRes.error) {
+            exitCode = 1;
+            runErr = execRes.error.message;
+          } else if (execRes.status !== 0) {
+            exitCode = Number.isInteger(execRes.status) ? execRes.status : 1;
+            runErr = (execRes.stderr || execRes.stdout || `exit ${exitCode}`).toString().trim();
           }
+          const postGs = gitState(repoRoot);
+          const headChanged = postGs.inGit !== gs.inGit || postGs.repoSha !== gs.repoSha;
+          const becameDirty = !gs.dirty && postGs.dirty;
+          const entryDirty = Boolean(gs.dirty || postGs.dirty);
+          if (postGs.dirty) anyPostDirty = true;
+          const entryOk = exitCode === 0 && !headChanged && !(mode === 'release' && becameDirty);
           const entryBody = {
             platform: pl,
             command_sha256: cmdSha,
             repo_sha: gs.repoSha,
             contract_sha256: contractSha,
+            dirty: entryDirty,
             exit_code: exitCode,
-            ok: exitCode === 0,
+            ok: entryOk,
             ran_at: new Date().toISOString(),
           };
           rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
           if (exitCode !== 0) {
             rendererFail = true;
             errors.push(`renderer test_cmd failed for ${pl} (exit ${exitCode})${runErr ? `: ${runErr.slice(0, 200)}` : ''}`);
+          }
+          if (headChanged) {
+            rendererFail = true;
+            errors.push(`renderer test_cmd for ${pl} changed HEAD (${gs.repoSha?.slice(0, 12) ?? 'none'} -> ${postGs.repoSha?.slice(0, 12) ?? 'none'}) (fail closed)`);
+            break;
+          }
+          if (mode === 'release' && becameDirty) {
+            rendererFail = true;
+            errors.push('spina gate run --mode release: renderer test_cmd dirtied working tree (fail closed)');
           }
         } else {
           rendererUnprov = true;
@@ -202,6 +240,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
             command_sha256: cmdSha,
             repo_sha: gs.repoSha,
             contract_sha256: contractSha,
+            dirty: Boolean(gs.dirty),
             exit_code: null,
             ok: null,
             status: 'UNPROVISIONED',
@@ -212,18 +251,14 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
       }
     }
 
-    if (mode === 'release' && executedAny && !gs.dirty && gitState(repoRoot).dirty) {
-      rendererFail = true;
-      errors.push('spina gate run --mode release: renderer test_cmd dirtied working tree (fail closed)');
-    }
-
     const { digest_sha256: _oldDigest, ...baseBody } = receipt;
-    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || (mode === 'release' && (gs.dirty || rendererUnprov)))
+    const finalDirty = Boolean(baseBody.dirty || anyPostDirty);
+    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || (mode === 'release' && (finalDirty || rendererUnprov)))
       ? 'FAIL'
       : (baseBody.verdict === 'PASS_WITH_UNPROVISIONED' || rendererUnprov)
         ? 'PASS_WITH_UNPROVISIONED'
         : 'PASS';
-    const nextBody = { ...baseBody, verdict: nextVerdict, renderer_tests: rendererTests };
+    const nextBody = { ...baseBody, dirty: finalDirty, verdict: nextVerdict, renderer_tests: rendererTests };
     receipt = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
   }
 

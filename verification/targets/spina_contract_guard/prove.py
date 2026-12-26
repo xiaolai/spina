@@ -225,6 +225,9 @@ def build_vectors(binary: Path) -> list[dict[str, Any]]:
         [1, 1, 2, 0, 0],
         [1, 0, 0, 2, 0],
         [1, 0, 0, 0, 2],
+        [1, 1, 2, 2, 0],
+        [1, 2, 1, 0, 2],
+        [1, 2, 2, 2, 2],
     ):
         add(2, "contract_gate_diff_verdict", extra)
 
@@ -246,7 +249,23 @@ def build_vectors(binary: Path) -> list[dict[str, Any]]:
     outs = [int(ln.strip()) for ln in proc.stdout.splitlines() if ln.strip()]
     if len(outs) != len(vectors):
         raise RuntimeError(f"Output count mismatch: {len(outs)} vs {len(vectors)}")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("spina_cg_oracle", HERE / "oracle.py")
+    assert spec is not None and spec.loader is not None
+    oracle_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oracle_mod)
+    oracle_fns = {
+        1: oracle_mod.expected_variance_entry_verdict,
+        2: oracle_mod.expected_contract_gate_diff_verdict,
+        3: oracle_mod.expected_consumption_verdict,
+        4: oracle_mod.expected_domain_hash_affected,
+    }
     for v, out in zip(vectors, outs):
+        exp = oracle_fns[v["tag"]](*v["inputs"])
+        if type(out) is not int or type(exp) is not int or out != exp:
+            raise RuntimeError(
+                f"Independent oracle rejected frozen vector {v['id']} (tag={v['tag']}, inputs={v['inputs']}): binary={out}, oracle={exp}"
+            )
         v["expected"] = out
     return vectors
 
@@ -255,7 +274,7 @@ def verify_per_function_contracts(main_rt: Path) -> tuple[int, int]:
     text = main_rt.read_text(encoding="utf-8")
     expected_min = {
         "variance_entry_verdict": 15,
-        "contract_gate_diff_verdict": 12,
+        "contract_gate_diff_verdict": 16,
         "consumption_verdict": 11,
         "domain_hash_affected": 10,
     }
