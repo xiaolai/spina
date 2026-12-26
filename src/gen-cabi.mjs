@@ -149,9 +149,9 @@ function renderWebStub(banner) {
   ].join('\n');
 }
 
-export function generateCabi(config, contractSha256) {
+export function generateCabi(config, abiSha256) {
   if (config.archetype !== 'inproc') return [];
-  const banner = generatedBanner(contractSha256, 'slash');
+  const banner = generatedBanner(abiSha256, 'slash', 'abi');
   if (config.core.bridge === 'uniffi') {
     return [
       {
@@ -161,7 +161,7 @@ export function generateCabi(config, contractSha256) {
           mutually_exclusive_with: 'cabi-bytes',
           windows_bindgen: 'uniffi-bindgen-cs',
           harmony_binding: 'ohos-rs (napi-ohos)',
-          contract_sha256: contractSha256,
+          abi_sha256: abiSha256,
         }, null, 2) + '\n',
       },
     ];
@@ -179,7 +179,7 @@ export function generateCabi(config, contractSha256) {
         abi_version: CABI_BYTES_ABI_VERSION,
         symbols: [...CABI_BYTES_SYMBOLS],
         platforms: config.platforms,
-        contract_sha256: contractSha256,
+        abi_sha256: abiSha256,
       }, null, 2) + '\n',
     },
   ];
@@ -195,7 +195,7 @@ export function generateCabi(config, contractSha256) {
   if (platforms.has('windows')) {
     outputs.push(
       { relPath: `${p.windows}/Generated/SpinaKernelBridge.g.cs`, content: renderCSharpStub(banner) },
-      { relPath: `${p.windows}/Generated/SpinaKernelBridge.props`, content: `${generatedBanner(contractSha256, 'xml')}\n<Project>\n  <PropertyGroup>\n    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n  </PropertyGroup>\n</Project>\n` },
+      { relPath: `${p.windows}/Generated/SpinaKernelBridge.props`, content: `${generatedBanner(abiSha256, 'xml', 'abi')}\n<Project>\n  <PropertyGroup>\n    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n  </PropertyGroup>\n</Project>\n` },
     );
   }
   if (platforms.has('web')) {

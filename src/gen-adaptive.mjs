@@ -42,7 +42,7 @@ function emitSwift(spec, sha) {
     `        case .${SWIFT_TIER[t.id]}: return SpinaAdaptiveTierSpec(sizeClass: .${SWIFT_TIER[t.id]}, minWidthPt: ${t.min_width}, paneCount: ${t.pane_count}, density: .${t.density}, gutterPt: ${t.gutter}, minTouchTargetPt: ${t.min_touch_target}, navPattern: .${SWIFT_NAV[t.nav_pattern]})`
   ).join('\n');
   return [
-    generatedBanner(sha, 'slash'),
+    generatedBanner(sha, 'slash', 'adaptive'),
     'import CoreGraphics',
     '',
     'public enum SpinaSizeClass: Int, Sendable, CaseIterable, Comparable {',
@@ -147,7 +147,7 @@ function emitKotlin(config, spec, sha) {
     `        SpinaSizeClass.${UPPER_TIER[t.id]} -> SpinaAdaptiveTierSpec(SpinaSizeClass.${UPPER_TIER[t.id]}, ${t.min_width}, ${t.pane_count}, SpinaDensity.${t.density.toUpperCase()}, ${t.gutter}, ${t.min_touch_target}, SpinaNavPattern.${UPPER_NAV[t.nav_pattern]})`
   ).join('\n');
   return [
-    generatedBanner(sha, 'slash'),
+    generatedBanner(sha, 'slash', 'adaptive'),
     `package com.spina.${pkg}.generated`,
     '',
     '/** Maps WindowSizeClass & FoldingFeature states to canonical Spina adaptive tiers. */',
@@ -198,7 +198,7 @@ function emitHarmony(spec, sha) {
     `    case SpinaSizeClass.${UPPER_TIER[t.id]}: return new SpinaAdaptiveTierSpec(SpinaSizeClass.${UPPER_TIER[t.id]}, ${t.min_width}, ${t.pane_count}, SpinaDensity.${t.density.toUpperCase()}, ${t.gutter}, ${t.min_touch_target}, SpinaNavPattern.${UPPER_NAV[t.nav_pattern]});`
   ).join('\n');
   return [
-    generatedBanner(sha, 'slash'),
+    generatedBanner(sha, 'slash', 'adaptive'),
     'export enum SpinaSizeClass { COVER = 0, COMPACT = 1, MEDIUM_FOLD = 2, EXPANDED = 3, WIDE = 4 }',
     'export enum SpinaPosture { FLAT = 0, TABLETOP = 1, BOOK = 2 }',
     'export enum SpinaDensity { COMPACT = 0, REGULAR = 1, COMFORTABLE = 2 }',
@@ -281,7 +281,7 @@ function emitCSharp(spec, sha) {
     `        SpinaSizeClass.${PASCAL_TIER[t.id]} => new SpinaAdaptiveTierSpec(SpinaSizeClass.${PASCAL_TIER[t.id]}, ${t.min_width}, ${t.pane_count}, SpinaDensity.${PASCAL_DENSITY[t.density]}, ${t.gutter}, ${t.min_touch_target}, SpinaNavPattern.${PASCAL_NAV[t.nav_pattern]}),`
   ).join('\n');
   return [
-    generatedBanner(sha, 'slash'),
+    generatedBanner(sha, 'slash', 'adaptive'),
     'using System;',
     '',
     'namespace Spina.Generated;',
@@ -327,7 +327,7 @@ function emitRust(spec, sha) {
     `        SpinaSizeClass::${PASCAL_TIER[t.id]} => SpinaAdaptiveTierSpec { size_class: SpinaSizeClass::${PASCAL_TIER[t.id]}, min_width_px: ${t.min_width}, pane_count: ${t.pane_count}, density: SpinaDensity::${PASCAL_DENSITY[t.density]}, gutter_px: ${t.gutter}, min_touch_target_px: ${t.min_touch_target}, nav_pattern: SpinaNavPattern::${PASCAL_NAV[t.nav_pattern]} },`
   ).join('\n');
   return [
-    generatedBanner(sha, 'slash'),
+    generatedBanner(sha, 'slash', 'adaptive'),
     '#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]',
     'pub enum SpinaSizeClass { Cover = 0, Compact = 1, MediumFold = 2, Expanded = 3, Wide = 4 }',
     '#[derive(Debug, Clone, Copy, PartialEq, Eq)]',
@@ -369,7 +369,7 @@ function emitRust(spec, sha) {
 function emitGtkCss(prefix, spec, sha) {
   // GTK4 4.24.1 rejects @media (min-width: ...); emit :root vars + window class selectors ONLY.
   const lines = [
-    generatedBanner(sha, 'css'),
+    generatedBanner(sha, 'css', 'adaptive'),
     ':root {',
     ...spec.tiers.map((t) => `  --${prefix}-bp-${KEBAB_TIER[t.id]}-px: ${t.min_width}px;`),
     `  --${prefix}-compact-height-max-px: ${spec.compact_height_max}px;`,
@@ -395,7 +395,7 @@ function emitWebTs(spec, sha) {
     `  ${t.id}: { sizeClass: '${t.id}', minWidthPx: ${t.min_width}, paneCount: ${t.pane_count}, density: '${t.density}', gutterPx: ${t.gutter}, minTouchTargetPx: ${t.min_touch_target}, navPattern: '${t.nav_pattern}' },`
   ).join('\n');
   return [
-    generatedBanner(sha, 'slash'),
+    generatedBanner(sha, 'slash', 'adaptive'),
     "export type SpinaSizeClass = 'cover' | 'compact' | 'medium_fold' | 'expanded' | 'wide';",
     "export type SpinaPosture = 'flat' | 'tabletop' | 'book';",
     "export type SpinaDensity = 'compact' | 'regular' | 'comfortable';",
@@ -438,7 +438,7 @@ function emitWebTs(spec, sha) {
 
 function emitWebCss(prefix, spec, sha) {
   const lines = [
-    generatedBanner(sha, 'css'),
+    generatedBanner(sha, 'css', 'adaptive'),
     ':root {',
     ...spec.tiers.map((t) => `  --${prefix}-bp-${KEBAB_TIER[t.id]}-px: ${t.min_width}px;`),
     `  --${prefix}-compact-height-max-px: ${spec.compact_height_max}px;`,
@@ -462,23 +462,23 @@ function emitWebCss(prefix, spec, sha) {
   return lines.join('\n');
 }
 
-export function generateAdaptive(config, adaptiveDoc, contractSha256) {
+export function generateAdaptive(config, adaptiveDoc, adaptiveSha256) {
   const spec = validateAdaptiveContract(adaptiveDoc, config);
   const platforms = new Set(config.platforms);
   const p = resolvePaths(config);
   const prefix = safeAppPrefix(config.app_name);
   const out = [];
-  if (platforms.has('macos') || platforms.has('ios')) out.push({ relPath: `${p.apple}/Generated/SpinaAdaptive.generated.swift`, content: emitSwift(spec, contractSha256) });
-  if (platforms.has('android')) out.push({ relPath: `${p.android}/generated/SpinaAdaptive.generated.kt`, content: emitKotlin(config, spec, contractSha256) });
-  if (platforms.has('harmony')) out.push({ relPath: `${p.harmony}/generated/SpinaAdaptive.generated.ets`, content: emitHarmony(spec, contractSha256) });
-  if (platforms.has('windows')) out.push({ relPath: `${p.windows}/Generated/SpinaAdaptive.generated.cs`, content: emitCSharp(spec, contractSha256) });
+  if (platforms.has('macos') || platforms.has('ios')) out.push({ relPath: `${p.apple}/Generated/SpinaAdaptive.generated.swift`, content: emitSwift(spec, adaptiveSha256) });
+  if (platforms.has('android')) out.push({ relPath: `${p.android}/generated/SpinaAdaptive.generated.kt`, content: emitKotlin(config, spec, adaptiveSha256) });
+  if (platforms.has('harmony')) out.push({ relPath: `${p.harmony}/generated/SpinaAdaptive.generated.ets`, content: emitHarmony(spec, adaptiveSha256) });
+  if (platforms.has('windows')) out.push({ relPath: `${p.windows}/Generated/SpinaAdaptive.generated.cs`, content: emitCSharp(spec, adaptiveSha256) });
   if (platforms.has('linux')) {
-    out.push({ relPath: `${p.linux}/generated/spina-adaptive.generated.css`, content: emitGtkCss(prefix, spec, contractSha256) });
-    out.push({ relPath: `${p.linux}/generated/spina_adaptive.rs`, content: emitRust(spec, contractSha256) });
+    out.push({ relPath: `${p.linux}/generated/spina-adaptive.generated.css`, content: emitGtkCss(prefix, spec, adaptiveSha256) });
+    out.push({ relPath: `${p.linux}/generated/spina_adaptive.rs`, content: emitRust(spec, adaptiveSha256) });
   }
   if (platforms.has('web')) {
-    out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.ts`, content: emitWebTs(spec, contractSha256) });
-    out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.css`, content: emitWebCss(prefix, spec, contractSha256) });
+    out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.ts`, content: emitWebTs(spec, adaptiveSha256) });
+    out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.css`, content: emitWebCss(prefix, spec, adaptiveSha256) });
   }
   return out;
 }

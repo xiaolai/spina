@@ -437,7 +437,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
     let contractSha = '';
     let coreSha = '';
-    try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot, config); } catch (err) {
+    try { contractSha = hashContractsDir(repoRoot, config).contractSha256; coreSha = hashCoreSources(repoRoot, config); } catch (err) {
       abiHashFailed = true;
       errors.push(`INV_NO_SILENT_SKIP: failed hashing contract/core inputs for ABI verification: ${err.message}`);
     }

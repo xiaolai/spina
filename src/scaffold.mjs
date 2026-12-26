@@ -514,8 +514,14 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   let hasLocalEdits = 0;
   const localEditFiles = [];
   const nextViewports = { ...(config.viewports ?? {}) };
-  for (const pl of removeSet) delete nextViewports[pl];
-  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports };
+  const nextUiSurfaces = { ...(config.ui_surfaces ?? {}) };
+  const nextRenderers = { ...(config.renderers ?? {}) };
+  for (const pl of removeSet) {
+    delete nextViewports[pl];
+    delete nextUiSurfaces[pl];
+    delete nextRenderers[pl];
+  }
+  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports, ui_surfaces: nextUiSurfaces, renderers: nextRenderers };
   Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
   Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
   Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });

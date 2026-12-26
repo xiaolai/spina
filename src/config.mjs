@@ -9,6 +9,7 @@ import {
   ALL_PLATFORMS,
   ALLOWED_ARCHETYPES,
   ALLOWED_BRIDGES,
+  ALLOWED_CONSUMPTION_POLICIES,
   ALLOWED_I18N,
   ALLOWED_SCHEMAS,
   ALLOWED_TIMELINE_DIFFS,
@@ -37,6 +38,8 @@ const TOP_LEVEL_KEYS = new Set([
   'guards',
   'adaptive',
   'viewports',
+  'ui_surfaces',
+  'renderers',
   'paths',
 ]);
 
@@ -53,6 +56,7 @@ const CORE_KEYS = new Set([
 const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema']);
 const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
+const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
 const PATH_KEYS_SET = new Set(PATH_KEYS);
 const SAFE_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
 const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
@@ -150,6 +154,37 @@ function collectUnknownKeys(raw) {
       }
     }
   }
+  if (Object.hasOwn(raw, 'ui_surfaces')) {
+    const us = raw.ui_surfaces;
+    if (!us || typeof us !== 'object' || Array.isArray(us)) {
+      unknown.push('ui_surfaces (must be table)');
+    } else {
+      for (const k of Object.keys(us)) {
+        if (!ALL_PLATFORMS.includes(k)) unknown.push(`ui_surfaces.${k}`);
+      }
+    }
+  }
+  if (Object.hasOwn(raw, 'renderers')) {
+    const rn = raw.renderers;
+    if (!rn || typeof rn !== 'object' || Array.isArray(rn)) {
+      unknown.push('renderers (must be table)');
+    } else {
+      for (const plat of Object.keys(rn)) {
+        if (!ALL_PLATFORMS.includes(plat)) {
+          unknown.push(`renderers.${plat}`);
+          continue;
+        }
+        const entry = rn[plat];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          unknown.push(`renderers.${plat} (must be table)`);
+          continue;
+        }
+        for (const k of Object.keys(entry)) {
+          if (!RENDERER_KEYS.has(k)) unknown.push(`renderers.${plat}.${k}`);
+        }
+      }
+    }
+  }
   return unknown;
 }
 
@@ -174,7 +209,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   let spinaVersionPin = null;
   if (Object.hasOwn(raw, 'spina_version')) {
     if (typeof raw.spina_version !== 'string' || !SEMVER_RE.test(raw.spina_version)) {
-      errors.push(`Invalid spina_version pin: ${JSON.stringify(raw.spina_version)} (expected semver like "0.3.0")`);
+      errors.push(`Invalid spina_version pin: ${JSON.stringify(raw.spina_version)} (expected semver like "0.3.1")`);
     } else {
       spinaVersionPin = raw.spina_version;
     }
@@ -207,6 +242,10 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const adaptiveRaw = hasAdaptiveSec ? raw.adaptive : {};
   const hasViewportsSec = Object.hasOwn(raw, 'viewports') && raw.viewports && typeof raw.viewports === 'object' && !Array.isArray(raw.viewports);
   const viewportsRaw = hasViewportsSec ? raw.viewports : {};
+  const hasUiSurfacesSec = Object.hasOwn(raw, 'ui_surfaces') && raw.ui_surfaces && typeof raw.ui_surfaces === 'object' && !Array.isArray(raw.ui_surfaces);
+  const uiSurfacesRaw = hasUiSurfacesSec ? raw.ui_surfaces : {};
+  const hasRenderersSec = Object.hasOwn(raw, 'renderers') && raw.renderers && typeof raw.renderers === 'object' && !Array.isArray(raw.renderers);
+  const renderersRaw = hasRenderersSec ? raw.renderers : {};
   const hasPathsSec = Object.hasOwn(raw, 'paths') && raw.paths && typeof raw.paths === 'object' && !Array.isArray(raw.paths);
   const pathsRaw = hasPathsSec ? raw.paths : {};
   const resolvedPaths = { ...DEFAULT_PATHS };
@@ -294,6 +333,65 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         seen.add(s);
       }
       if (valid) viewports[plat] = [...list];
+    }
+  }
+
+  const uiSurfaces = {};
+  if (hasUiSurfacesSec) {
+    for (const plat of ALL_PLATFORMS) {
+      if (!Object.hasOwn(uiSurfacesRaw, plat)) continue;
+      const list = uiSurfacesRaw[plat];
+      if (!platforms.includes(plat)) {
+        errors.push(`ui_surfaces.${plat} targets platform "${plat}" which is not enabled in platforms`);
+        continue;
+      }
+      if (!Array.isArray(list) || list.length === 0) {
+        errors.push(`ui_surfaces.${plat} must be a non-empty array of repo-relative globs`);
+        continue;
+      }
+      let valid = true;
+      for (const g of list) {
+        if (
+          typeof g !== 'string' || g.trim() === '' || g !== g.trim()
+          || g.includes('\0') || g.includes('\\') || g.startsWith('/') || g.startsWith('-')
+          || g.endsWith('/') || path.isAbsolute(g) || path.win32.isAbsolute(g)
+          || /^[a-zA-Z]:/.test(g)
+          || g.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+        ) {
+          errors.push(`Invalid glob ${JSON.stringify(g)} in ui_surfaces.${plat} (must be a safe repo-relative glob)`);
+          valid = false;
+        }
+      }
+      if (valid) uiSurfaces[plat] = [...list];
+    }
+  }
+
+  const renderers = {};
+  if (hasRenderersSec) {
+    for (const plat of ALL_PLATFORMS) {
+      if (!Object.hasOwn(renderersRaw, plat)) continue;
+      const entry = renderersRaw[plat];
+      if (!platforms.includes(plat)) {
+        errors.push(`renderers.${plat} targets platform "${plat}" which is not enabled in platforms`);
+        continue;
+      }
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const norm = {};
+      if (Object.hasOwn(entry, 'consumption_check')) {
+        if (typeof entry.consumption_check !== 'string' || !ALLOWED_CONSUMPTION_POLICIES.includes(entry.consumption_check)) {
+          errors.push(`Invalid renderers.${plat}.consumption_check: ${JSON.stringify(entry.consumption_check)} (allowed: ${ALLOWED_CONSUMPTION_POLICIES.join(', ')})`);
+        } else {
+          norm.consumption_check = entry.consumption_check;
+        }
+      }
+      if (Object.hasOwn(entry, 'test_cmd')) {
+        if (typeof entry.test_cmd !== 'string' || entry.test_cmd.trim() === '' || entry.test_cmd.includes('\0')) {
+          errors.push(`renderers.${plat}.test_cmd must be a non-empty string with no NUL bytes`);
+        } else {
+          norm.test_cmd = entry.test_cmd.trim();
+        }
+      }
+      if (Object.keys(norm).length > 0) renderers[plat] = norm;
     }
   }
 
@@ -413,6 +511,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       compact_height_max: compactHeightMax,
     },
     viewports,
+    ui_surfaces: uiSurfaces,
+    renderers,
     paths: resolvedPaths,
   };
 
