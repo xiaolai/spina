@@ -1,0 +1,68 @@
+[
+  {
+    "id": "m01_variance_masks_missing_file",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (fileExists !== 1) return 3;",
+    "new": "  if (fileExists > 1) return 3;"
+  },
+  {
+    "id": "m02_variance_allows_wildcard_path",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (pathScoped !== 1) return 2;",
+    "new": "  if (pathScoped > 1) return 2;"
+  },
+  {
+    "id": "m03_variance_allows_expired",
+    "file": "src/contract-guard.mjs",
+    "old": "    if (notExpired !== 1) return 5;",
+    "new": "    if (notExpired !== 1) return 0;"
+  },
+  {
+    "id": "m04_variance_allows_dup_id",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (schemaOk !== 1 || dupId > 0 || permanent > 1) return 1;",
+    "new": "  if (schemaOk !== 1 || permanent > 1) return 1;"
+  },
+  {
+    "id": "m05_gate_semantic_without_lock",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (semanticContractChanged === 1 && lockUpdated === 1) return 1;",
+    "new": "  if (semanticContractChanged === 1) return 1;"
+  },
+  {
+    "id": "m06_gate_lock_without_semantic",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (semanticContractChanged === 1 && lockUpdated === 1) return 1;",
+    "new": "  if (lockUpdated === 1) return 1;"
+  },
+  {
+    "id": "m07_gate_silent_auto_pass",
+    "file": "src/contract-guard.mjs",
+    "old": "  return 4;\n}",
+    "new": "  return 3;\n}"
+  },
+  {
+    "id": "m08_consumption_release_allows_unprov",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (policy === 0) return mode === 1 ? 1 : 2;",
+    "new": "  if (policy === 0) return 2;"
+  },
+  {
+    "id": "m09_consumption_release_allows_zero_warn",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (policy === 1 && mode === 0) return 3;",
+    "new": "  if (policy === 1) return 3;"
+  },
+  {
+    "id": "m10_domain_md_churns_contract",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (fileCat === 0) return targetDomain === 7 ? 1 : 0;",
+    "new": "  if (fileCat === 0) return targetDomain === 0 || targetDomain === 7 ? 1 : 0;"
+  },
+  {
+    "id": "m11_domain_other_churns_tokens",
+    "file": "src/contract-guard.mjs",
+    "old": "  if (fileCat <= 6 && fileCat === targetDomain) return 1;",
+    "new": "  if (targetDomain === 1 || (fileCat <= 6 && fileCat === targetDomain)) return 1;"
+  }
+]
