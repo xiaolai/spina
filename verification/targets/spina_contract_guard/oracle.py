@@ -132,7 +132,7 @@ IMPL_JS = r"""
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict } from './src/contract-guard.mjs';
+import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/contract-guard.mjs';
 import { classifyContractDomain, hashContractsDir } from './src/hash.mjs';
 
 const CAT_FILES = [
@@ -206,7 +206,7 @@ const out = cases.map(([tag, a]) => {
     case 3: return consumptionVerdict(a[0], a[1], a[2]);
     case 4: {
       const [fc, td] = a;
-      if (fc < 0 || fc > 7 || td < 0 || td > 7) return 0;
+      if (fc < 0 || fc > 7 || td < 0 || td > 7) return domainHashAffected(fc, td);
       return domMatrix[fc][td];
     }
     default: throw new Error(`Unknown tag ${tag}`);

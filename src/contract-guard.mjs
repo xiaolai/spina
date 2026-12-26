@@ -155,8 +155,8 @@ const CONTRACT_KEY_RE = /^[a-zA-Z0-9_.-]+$/;
 const GLOB_META_RE = /[*?[\]{}]/;
 const POLICY_MAP = Object.freeze({ unprovisioned: 0, warn: 1, enforce: 2 });
 const GENERATED_DIR_RE = /(?:^|\/)[Gg]enerated\//;
-const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
-const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|androidTest|cypress|e2e|integrationTest|uiTest|ohosTest)\//i;
+const TEST_FILE_RE = /(?:\.(?:test|spec|cy|e2e)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
 const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
 const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|kts|java|gradle|ets|ts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
 const JS_MODULE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -517,10 +517,131 @@ function langForConsumption(rel) {
   return langForPath(rel);
 }
 
+function maskCssStrings(src) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      const start = i;
+      const before = src.slice(Math.max(0, start - 32), start);
+      const keep = /@import\s+$/.test(before) || /(?:@import\s+)?url\s*\(\s*$/i.test(before);
+      let j = i + 1;
+      while (j < n) {
+        if (src[j] === '\\' && j + 1 < n) { j += 2; continue; }
+        if (src[j++] === q) break;
+      }
+      out += keep ? src.slice(start, j) : `${q}${q}`;
+      i = j;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+/**
+ * Remove erased TypeScript/ArkTS `import type` / `export type` clauses (and `type`-only named
+ * specifiers) at code level so type-only references never satisfy runtime consumption.
+ */
+function stripTypeOnlyImports(src) {
+  const rangesToBlank = [];
+  const n = src.length;
+  let i = 0;
+  const readStr = (pos) => {
+    const q = src[pos];
+    let j = pos + 1;
+    while (j < n) {
+      if (src[j] === '\\' && j + 1 < n) { j += 2; continue; }
+      if (q !== '`' && src[j] === '\n') return j;
+      if (src[j++] === q) return j;
+    }
+    return n;
+  };
+  const skipWs = (pos) => { while (pos < n && /\s/.test(src[pos])) pos++; return pos; };
+  const readModuleFrom = (pos) => {
+    let p = skipWs(pos);
+    if (!src.startsWith('from', p) || /[A-Za-z0-9_$]/.test(src[p + 4] ?? '')) return null;
+    p = skipWs(p + 4);
+    if (src[p] !== '"' && src[p] !== "'") return null;
+    let end = readStr(p);
+    while (end < n && (src[end] === ' ' || src[end] === '\t')) end++;
+    if (src[end] === ';') end++;
+    return end;
+  };
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === '`') { i = readStr(i); continue; }
+    const isKw = (kw) => src.startsWith(kw, i)
+      && (i === 0 || !/[A-Za-z0-9_$]/.test(src[i - 1]))
+      && !/[A-Za-z0-9_$]/.test(src[i + kw.length] ?? '');
+    if (isKw('import') || isKw('export')) {
+      const kwEnd = i + 6;
+      const afterKw = skipWs(kwEnd);
+      // Case 1: `import type ... from '...'` / `export type { ... } from '...'`
+      if (src.startsWith('type', afterKw) && /[\s{*'"`]/.test(src[afterKw + 4] ?? '')) {
+        let j = afterKw + 4;
+        while (j < n) {
+          if (src[j] === '"' || src[j] === "'" || src[j] === '`') { j = readStr(j); continue; }
+          if (src[j] === ';') { j++; break; }
+          if (src[j] === '\n') {
+            const look = skipWs(j + 1);
+            if (!src.startsWith('from', look) && src[look] !== '{' && src[look] !== '}') break;
+          }
+          j++;
+        }
+        rangesToBlank.push([i, j]);
+        i = j;
+        continue;
+      }
+      // Case 2: `import { ... } from '...'` / `export { ... } from '...'` with inline `type Foo` specifiers
+      if (src[afterKw] === '{') {
+        const closeBrace = src.indexOf('}', afterKw + 1);
+        if (closeBrace !== -1) {
+          const end = readModuleFrom(closeBrace + 1);
+          if (end !== null) {
+            const inner = src.slice(afterKw + 1, closeBrace);
+            const parts = inner.split(',').map((s) => s.trim()).filter(Boolean);
+            const valueParts = parts.filter((s) => !/^type\s+/.test(s));
+            if (parts.length > 0 && valueParts.length === 0) {
+              rangesToBlank.push([i, end]);
+            } else if (valueParts.length < parts.length) {
+              // Blank only the `type ...` specifiers in place.
+              let cursor = afterKw + 1;
+              for (const seg of inner.split(',')) {
+                const segStart = cursor;
+                const segEnd = cursor + seg.length;
+                if (/^\s*type\s+/.test(seg)) rangesToBlank.push([segStart, segEnd]);
+                cursor = segEnd + 1;
+              }
+            }
+            i = end;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+  if (rangesToBlank.length === 0) return src;
+  let out = '';
+  let last = 0;
+  for (const [s, e] of rangesToBlank) {
+    if (s < last) continue;
+    out += src.slice(last, s);
+    out += src.slice(s, e).replace(/[^\n]/g, ' ');
+    last = e;
+  }
+  return out + src.slice(last);
+}
+
 function stripForConsumption(rel, raw) {
   if (CODE_LANG_EXT_RE.test(rel)) {
     const lang = langForConsumption(rel);
-    const stripped = stripComments(raw, { lang });
+    let stripped = stripComments(raw, { lang });
+    if (/\.(?:ts|tsx|ets)$/.test(rel)) stripped = stripTypeOnlyImports(stripped);
     return { stripped, codeOnly: maskStrings(stripped, { lang }), lang };
   }
   if (rel.endsWith('.json5')) {
@@ -533,7 +654,7 @@ function stripForConsumption(rel, raw) {
     return { stripped: stripPoComments(raw), codeOnly: '', lang: 'po' };
   }
   if (rel.endsWith('.css')) {
-    const stripped = stripCssComments(raw);
+    const stripped = maskCssStrings(stripCssComments(raw));
     return { stripped, codeOnly: stripped, lang: 'css' };
   }
   if (XML_EXT_RE.test(rel)) {
@@ -766,9 +887,10 @@ function isJsImportOrRequire(hit, targetRe) {
   if (/(?:^|[^A-Za-z0-9_$])(?:import|require)\s*\(\s*$/.test(hit.before)) {
     return /^\s*[,)]/.test(hit.after);
   }
-  if (/(?:^|[^A-Za-z0-9_$])import\s+(?:type\s+)?$/.test(hit.before)) return true;
+  if (/(?:^|[^A-Za-z0-9_$])import\s+$/.test(hit.before)) return true;
   if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
-    return /(?:^|[\n;{}])\s*(?:import|export)\b/.test(hit.before) || /\b(?:import|export)\b/.test(hit.before);
+    if (/\b(?:import|export)\s+type\b/.test(hit.before)) return false;
+    return /\b(?:import|export)\b/.test(hit.before);
   }
   return false;
 }
@@ -893,7 +1015,12 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return countRegex(codeOnly, /\bSPINA_DEFAULTS\b/)
       + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/)).length;
   }
-  if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.generated.ets' || base === 'SpinaKernelBridge.g.cs') {
+  if (base === 'SpinaKernelBridge.generated.ets') {
+    if (!rel.endsWith('.ets') && !isJs) return 0;
+    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelBridge)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/)).length;
+  }
+  if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaKernelBridge\b/) : 0;
   }
   if (base === 'SpinaKernelBridge.props') {
@@ -1101,31 +1228,81 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
   };
 }
 
-function globToRegExp(glob) {
-  let out = '^';
-  for (let i = 0; i < glob.length; i++) {
+function compileGlobPart(glob, startIdx = 0, stopAtBrace = false) {
+  let out = '';
+  let i = startIdx;
+  while (i < glob.length) {
     const ch = glob[i];
+    if (stopAtBrace && (ch === ',' || ch === '}')) return { out, next: i, delim: ch };
     if (ch === '*') {
       if (glob[i + 1] === '*') {
         if (glob[i + 2] === '/') {
           out += '(?:.*/)?';
-          i += 2;
-        } else {
-          out += '.*';
-          i += 1;
+          i += 3;
+          continue;
         }
-      } else {
-        out += '[^/]*';
+        out += '.*';
+        i += 2;
+        continue;
       }
-    } else if (ch === '?') {
-      out += '[^/]';
-    } else if ('.+^$()|[]{}\\'.includes(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
+      out += '[^/]*';
+      i += 1;
+      continue;
     }
+    if (ch === '?') {
+      out += '[^/]';
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      let j = i + 1;
+      let neg = false;
+      if (glob[j] === '!' || glob[j] === '^') { neg = true; j++; }
+      let cls = '';
+      if (glob[j] === ']') { cls += '\\]'; j++; }
+      while (j < glob.length && glob[j] !== ']') {
+        if (glob[j] === '\\') cls += '\\\\';
+        else cls += glob[j];
+        j++;
+      }
+      if (j < glob.length && glob[j] === ']' && cls.length > 0) {
+        out += neg ? `[^${cls}/]` : `[${cls}]`;
+        i = j + 1;
+        continue;
+      }
+      out += '\\[';
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      const alts = [];
+      let j = i + 1;
+      let closed = false;
+      while (j <= glob.length) {
+        const sub = compileGlobPart(glob, j, true);
+        alts.push(sub.out);
+        if (sub.delim === '}') { j = sub.next + 1; closed = true; break; }
+        if (sub.delim === ',') { j = sub.next + 1; continue; }
+        break;
+      }
+      if (closed && alts.length > 0) {
+        out += `(?:${alts.join('|')})`;
+        i = j;
+        continue;
+      }
+      out += '\\{';
+      i += 1;
+      continue;
+    }
+    if ('.+^$()|[]\\{}'.includes(ch)) out += `\\${ch}`;
+    else out += ch;
+    i += 1;
   }
-  return new RegExp(`${out}$`);
+  return { out, next: i, delim: '' };
+}
+
+function globToRegExp(glob) {
+  return new RegExp(`^${compileGlobPart(glob).out}$`);
 }
 
 function hashContractsAtGitRef(repoRoot, ref, env) {
@@ -1306,7 +1483,7 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
 
   let changedRaw;
   try {
-    changedRaw = execFileSync('git', ['-C', repoRoot, 'diff', '--no-renames', '--name-only', '-z', baseSha, headSha, '--', '.'], {
+    changedRaw = execFileSync('git', ['-C', repoRoot, '-c', 'diff.relative=false', 'diff', '--no-relative', '--no-renames', '--name-only', '-z', baseSha, headSha, '--', '.'], {
       env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (err) {
@@ -1435,8 +1612,8 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
       }).trim();
       const isMerge = parentLine.split(/\s+/).filter(Boolean).length > 2;
       const diffTreeArgs = isMerge
-        ? ['-C', repoRoot, 'diff-tree', '--cc', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.']
-        : ['-C', repoRoot, 'diff-tree', '--root', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.'];
+        ? ['-C', repoRoot, '-c', 'diff.relative=false', 'diff-tree', '--cc', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.']
+        : ['-C', repoRoot, '-c', 'diff.relative=false', 'diff-tree', '--root', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', sha, '--', '.'];
       const commitFilesRaw = execFileSync('git', diffTreeArgs, {
         env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
       });

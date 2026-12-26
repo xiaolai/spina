@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 
 REPLAY_JS = r"""
-import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict } from './src/contract-guard.mjs';
+import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/contract-guard.mjs';
 import { classifyContractDomain, hashContractsDir } from './src/hash.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -98,7 +98,7 @@ for (const v of doc.vectors) {
     case 1: got = varianceEntryVerdict(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;
     case 2: got = contractGateDiffVerdict(a[0], a[1], a[2], a[3], a[4]); break;
     case 3: got = consumptionVerdict(a[0], a[1], a[2]); break;
-    case 4: got = (a[0] < 0 || a[0] > 7 || a[1] < 0 || a[1] > 7) ? 0 : domMatrix[a[0]][a[1]]; break;
+    case 4: got = (a[0] < 0 || a[0] > 7 || a[1] < 0 || a[1] > 7) ? domainHashAffected(a[0], a[1]) : domMatrix[a[0]][a[1]]; break;
     default: throw new Error(`Unknown tag ${v.tag}`);
   }
   if (typeof got !== 'number' || !Number.isInteger(got) || got !== v.expected) {

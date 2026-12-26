@@ -24,9 +24,9 @@ export function gitState(repoRoot) {
     const inside = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (inside !== 'true') return { inGit: false, repoSha: null, dirty: true };
+    if (inside !== 'true') return { inGit: false, repoSha: null, dirty: true, projectRoot: null };
   } catch {
-    return { inGit: false, repoSha: null, dirty: true };
+    return { inGit: false, repoSha: null, dirty: true, projectRoot: null };
   }
   let repoSha = null;
   try {
@@ -41,7 +41,14 @@ export function gitState(repoRoot) {
     }).trim();
     dirty = status.length > 0;
   } catch {}
-  return { inGit: true, repoSha, dirty };
+  let gitPrefix = '';
+  try {
+    gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).replace(/\r?\n$/, '');
+  } catch {}
+  const projectRoot = gitPrefix.replace(/\/+$/, '') || '.';
+  return { inGit: true, repoSha, dirty, projectRoot };
 }
 
 const REQUIRED_RECEIPT_KEYS = [
@@ -95,11 +102,12 @@ function loadRendererReceipts(filePath) {
   return { ok: false, error: `--renderer-receipts "${filePath}" must be a JSON array or receipt object with renderer_tests[]`, entries: [] };
 }
 
-function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, commandSha }) {
-  if (!repoSha || !contractSha) return null;
+function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, commandSha, projectRoot }) {
+  if (!repoSha || !contractSha || !projectRoot) return null;
   for (const e of entries) {
     if (!isPlainObject(e)) continue;
     if (e.platform !== platform || e.repo_sha !== repoSha || e.contract_sha256 !== contractSha || e.command_sha256 !== commandSha) continue;
+    if (typeof e.project_root !== 'string' || e.project_root !== projectRoot) continue;
     if (e.dirty !== false) continue;
     if (e.ok !== true || e.exit_code !== 0) continue;
     if (typeof e.digest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.digest_sha256)) continue;
@@ -179,6 +187,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
           repoSha: gs.repoSha,
           contractSha,
           commandSha: cmdSha,
+          projectRoot: gs.projectRoot,
         }) : null;
         if (matched) {
           rendererTests.push(matched);
@@ -203,13 +212,14 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
             runErr = (execRes.stderr || execRes.stdout || `exit ${exitCode}`).toString().trim();
           }
           const postGs = gitState(repoRoot);
-          const headChanged = postGs.inGit !== gs.inGit || postGs.repoSha !== gs.repoSha;
+          const headChanged = postGs.inGit !== gs.inGit || postGs.repoSha !== gs.repoSha || postGs.projectRoot !== gs.projectRoot;
           const becameDirty = !gs.dirty && postGs.dirty;
           const entryDirty = Boolean(gs.dirty || postGs.dirty);
           if (postGs.dirty) anyPostDirty = true;
           const entryOk = exitCode === 0 && !headChanged && !(mode === 'release' && becameDirty);
           const entryBody = {
             platform: pl,
+            project_root: gs.projectRoot,
             command_sha256: cmdSha,
             repo_sha: gs.repoSha,
             contract_sha256: contractSha,
@@ -237,6 +247,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
           warnings.push(`renderer test UNPROVISIONED for ${pl} (pass --run-renderers or --renderer-receipts)`);
           const entryBody = {
             platform: pl,
+            project_root: gs.projectRoot,
             command_sha256: cmdSha,
             repo_sha: gs.repoSha,
             contract_sha256: contractSha,

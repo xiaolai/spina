@@ -37,6 +37,7 @@ verifiers:
     command: "node verification/harness/run.mjs --layers 1,2,3,4 --seed 0x5F3759DF --fuzz-cases 1250 --verify-determinism"
     timeout_sec: 2400
     nightly: true
+    # Explicitly authorized nightly-only tier per Decision #424 (4e4d0c6); PR/merge passes --allow-tier-change (#3237).
     tier: nightly
     spec_version: "1"
   # spina is local-only (not cloned on remote hosts); invoke locally with --remote-linux

@@ -711,6 +711,7 @@ test('[renderers.<platform>] test_cmd executes in spina gate run, verifies SHA-b
     // Isolated checks on same HEAD/badCmd: wrong command_sha256, wrong contract_sha256, tampered digest, dirty entry, dirty envelope
     const validBaseEntry = {
       platform: 'web',
+      project_root: '.',
       command_sha256: sha256String(badCmd),
       repo_sha: badHeadSha,
       contract_sha256: contractSha,
@@ -723,6 +724,8 @@ test('[renderers.<platform>] test_cmd executes in spina gate run, verifies SHA-b
     for (const [label, arr] of [
       ['wrong command_sha256', [signEntry({ ...validBaseEntry, command_sha256: '1'.repeat(64) })]],
       ['wrong contract_sha256', [signEntry({ ...validBaseEntry, contract_sha256: '2'.repeat(64) })]],
+      ['wrong project_root', [signEntry({ ...validBaseEntry, project_root: 'apps/sibling' })]],
+      ['missing project_root', [signEntry((() => { const { project_root: _p, ...rest } = validBaseEntry; return rest; })())]],
       ['tampered digest_sha256', [{ ...signEntry(validBaseEntry), digest_sha256: '3'.repeat(64) }]],
       ['dirty entry', [signEntry({ ...validBaseEntry, dirty: true })]],
       ['missing dirty field', [(() => { const { dirty: _d, ...rest } = validBaseEntry; return signEntry(rest); })()]],
@@ -968,25 +971,76 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
     const consWarnings = gateWarn.warnings.filter((w) => w.startsWith('INV_CONTRACT_CONSUMPTION [web/warn]:'));
     assert.equal(consWarnings.length, new Set(consWarnings).size, 'consumption warnings must not be duplicated');
 
-    // 6. Nested Spina project inside parent git repo
+    // 6. Nested Spina project inside parent git repo (including diff.relative=true & sibling receipt isolation)
     const mono = path.join(root, 'mono');
     const nested = path.join(mono, 'apps', 'demo');
     fs.mkdirSync(path.dirname(nested), { recursive: true });
     git(mono, ['init', '-b', 'main']);
     const initNested = runCli(['init', 'demo', '--dir', nested, '--archetype', 'daemon', '--platforms', 'web']);
     assert.equal(initNested.status, 0, initNested.stderr + initNested.stdout);
-    fs.appendFileSync(path.join(nested, 'spina.toml'), '\n[ui_surfaces]\nweb = ["web/src/**/*.ts"]\n');
+    fs.appendFileSync(path.join(nested, 'spina.toml'), '\n[ui_surfaces]\nweb = ["web/src/**/*.{ts,tsx}", "web/src/[co]*.mjs"]\n');
     wf(nested, 'web/src/app.ts', 'export const v = 1;\n');
+    wf(nested, 'web/src/core.mjs', 'export const c = 1;\n');
     git(mono, ['add', '-A']);
     git(mono, ['commit', '-m', 'chore: nested demo baseline']);
     const monoBase = git(mono, ['rev-parse', 'HEAD']);
     wf(nested, 'web/src/app.ts', 'export const v = 2;\n');
+    wf(nested, 'web/src/core.mjs', 'export const c = 2;\n');
     git(mono, ['add', '-A']);
     git(mono, ['commit', '-m', 'ui: nested uncontracted edit']);
+    git(mono, ['config', 'diff.relative', 'true']);
     const nestedRes = runGateDiff(nested, { base: monoBase, head: 'HEAD' });
     assert.equal(nestedRes.ok, false);
     assert.equal(nestedRes.verdict, 'FAIL_UNCONTRACTED_UI_DIFF');
-    assert.deepEqual(nestedRes.touched_ui_files, ['web/src/app.ts']);
+    assert.deepEqual(nestedRes.touched_ui_files, ['web/src/app.ts', 'web/src/core.mjs']);
+
+    // 7. R2 regressions: type-only TS imports, inert CSS strings, androidTest/Cypress exclusions, HarmonyOS bridge exports
+    const r2Web = initGitApp(root, 'r2-web', ['--archetype', 'daemon', '--platforms', 'web']);
+    const r2BaseToml = fs.readFileSync(path.join(r2Web, 'spina.toml'), 'utf8');
+    wf(r2Web, 'spina.toml', `${r2BaseToml}\n[renderers.web]\nconsumption_check = "enforce"\n`);
+    const r2WebCfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(r2Web, 'spina.toml'), 'utf8'))).config;
+    wf(r2Web, 'web/src/app.ts', [
+      "import type { SPINA_DEFAULTS } from '../generated/spina-defaults.generated';",
+      "import { type classifyAdaptive } from '../generated/spina-adaptive.generated';",
+      "import type i18n from '../generated/i18n.generated.json';",
+      'export type T = typeof SPINA_DEFAULTS | typeof classifyAdaptive | typeof i18n;',
+    ].join('\n'));
+    wf(r2Web, 'web/src/style.css', 'a::before { content: "var(--r2-web-color-primary) var(--r2-web-active-gutter)"; }\n');
+    wf(r2Web, 'web/cypress/e2e/app.cy.ts', [
+      "import { SPINA_DEFAULTS } from '../../generated/spina-defaults.generated';",
+      "import { classifyAdaptive } from '../../generated/spina-adaptive.generated';",
+      "import i18n from '../../generated/i18n.generated.json';",
+      "import '../../generated/spina-tokens.generated.css';",
+      "import '../../generated/spina-adaptive.generated.css';",
+      'console.log(SPINA_DEFAULTS, classifyAdaptive, i18n);',
+    ].join('\n'));
+    const r2WebRes = checkConsumption(r2Web, r2WebCfg, { mode: 'release' });
+    assert.equal(r2WebRes.ok, false);
+    for (const art of [
+      'web/generated/spina-tokens.generated.css',
+      'web/generated/spina-adaptive.generated.css',
+      'web/generated/spina-defaults.generated.ts',
+      'web/generated/spina-adaptive.generated.ts',
+      'web/generated/i18n.generated.json',
+    ]) {
+      assert.ok(r2WebRes.errors.some((e) => e.includes(art)), `R2 web must reject erased/CSS-string/cypress ref for ${art}: ${r2WebRes.errors.join('; ')}`);
+    }
+
+    const r2Mob = initGitApp(root, 'r2-mob', ['--archetype', 'inproc', '--platforms', 'android,harmony']);
+    fs.appendFileSync(path.join(r2Mob, 'spina.toml'), '\n[renderers.android]\nconsumption_check = "enforce"\n\n[renderers.harmony]\nconsumption_check = "enforce"\n');
+    const r2MobCfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(r2Mob, 'spina.toml'), 'utf8'))).config;
+    wf(r2Mob, 'android/app/src/androidTest/java/com/demo/Smoke.kt', 'fun s() { val x = R2MobTokens.Space.md }\n');
+    wf(r2Mob, 'harmony/entry/src/main/ets/pages/Index.ets', "import { SPINA_KERNEL_ABI_VERSION, SPINA_KERNEL_SYMBOLS } from '../../../../generated/SpinaKernelBridge.generated';\nconst v = SPINA_KERNEL_ABI_VERSION + SPINA_KERNEL_SYMBOLS.length;\n");
+    const r2MobRes = checkConsumption(r2Mob, r2MobCfg, { mode: 'release' });
+    assert.equal(r2MobRes.ok, false);
+    assert.ok(r2MobRes.errors.some((e) => e.includes('[android/enforce]') && e.includes('SpinaTokens.generated.kt')), 'androidTest must not count as production consumption');
+    assert.ok(!r2MobRes.errors.some((e) => e.includes('SpinaKernelBridge.generated.ets')), `HarmonyOS named bridge exports must pass: ${r2MobRes.errors.join('; ')}`);
+
+    // Config rejects unbalanced [ / { / [] in ui_surfaces
+    for (const badGlob of ['web/src/[abc.ts', 'web/src/{ts,tsx', 'web/src/[].ts', 'web/src/[!].ts']) {
+      const badR = validateAndExpandConfig(parseToml(`schema_version = 1\napp_name = "g"\narchetype = "daemon"\nplatforms = ["web"]\n[ui_surfaces]\nweb = [${JSON.stringify(badGlob)}]\n`));
+      assert.equal(badR.ok, false, `unbalanced glob ${badGlob} must be rejected`);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

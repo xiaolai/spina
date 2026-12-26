@@ -351,12 +351,33 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       }
       let valid = true;
       for (const g of list) {
+        const isBalancedGlob = (s) => {
+          let braceDepth = 0;
+          let inBracket = false;
+          let bracketLen = 0;
+          let sawNeg = false;
+          for (let i = 0; i < s.length; i++) {
+            const c = s[i];
+            if (inBracket) {
+              if (c === ']' && bracketLen > 0) { inBracket = false; bracketLen = 0; }
+              else if (bracketLen === 0 && !sawNeg && (c === '!' || c === '^')) { sawNeg = true; }
+              else bracketLen++;
+              continue;
+            }
+            if (c === '[') { inBracket = true; bracketLen = 0; sawNeg = false; }
+            else if (c === ']') return false;
+            else if (c === '{') braceDepth++;
+            else if (c === '}') { if (braceDepth === 0) return false; braceDepth--; }
+          }
+          return !inBracket && braceDepth === 0;
+        };
         if (
           typeof g !== 'string' || g.trim() === '' || g !== g.trim()
           || g.includes('\0') || g.includes('\\') || g.startsWith('/') || g.startsWith('-')
           || g.endsWith('/') || path.isAbsolute(g) || path.win32.isAbsolute(g)
           || /^[a-zA-Z]:/.test(g)
           || g.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+          || !isBalancedGlob(g)
         ) {
           errors.push(`Invalid glob ${JSON.stringify(g)} in ui_surfaces.${plat} (must be a safe repo-relative glob)`);
           valid = false;
