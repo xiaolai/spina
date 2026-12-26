@@ -18,7 +18,7 @@ verifiers:
     repo: "."
     runner: "local"
     replay_target: "REAL_IMPL"
-    command: "node --test test/*.test.mjs verification/harness/test/*.mjs"
+    command: "node --test test/*.test.mjs integrations/faber-blade/*.test.mjs verification/harness/test/*.mjs"
     timeout_sec: 300
     nightly: true
     spec_version: "1"
@@ -194,3 +194,8 @@ rules:
     verifiers:
       - spina_harness_pr_fast
       - spina_harness_linux_gtk4
+  - name: spina-faber-blade
+    match:
+      - "integrations/**"
+    verifiers:
+      - spina_unit_and_negative_controls

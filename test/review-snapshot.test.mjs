@@ -16,7 +16,7 @@ function makeTempDir(prefix = 'spina-review-snap-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('spina review-snapshot emits canonical-digest-signed immutable envelope for clean scaffold', () => {
+test('spina review-snapshot emits canonical-digest-consistent envelope for clean scaffold', () => {
   const dir = makeTempDir();
   try {
     const repo = path.join(dir, 'demo-app');
@@ -59,14 +59,14 @@ test('spina review-snapshot emits canonical-digest-signed immutable envelope for
   }
 });
 
-test('spina review-snapshot writes atomically with --out, rejects symlink target, and reports missing faber honestly on --open', () => {
+test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite and symlinks, emits JSON error envelope on failure, and reports missing faber honestly', () => {
   const dir = makeTempDir();
   try {
     const repo = path.join(dir, 'app');
     const init = initProject(repo, { name: 'app', archetype: 'inproc', platforms: ['web'] });
     assert.equal(init.ok, true);
 
-    // --out via CLI writes exact signed snapshot envelope
+    // --out via CLI writes canonical-digest-consistent snapshot envelope and allows replacing an existing valid snapshot
     const outFile = path.join(dir, 'nested', 'out.spina-review.json');
     const stdout = execFileSync(process.execPath, [BIN, 'review-snapshot', '--dir', repo, '--out', outFile, '--json'], {
       encoding: 'utf8',
@@ -80,7 +80,30 @@ test('spina review-snapshot writes atomically with --out, rejects symlink target
     assert.equal(canonicalJsonDigest(body), digest_sha256);
     assert.equal(summary.digest_sha256, digest_sha256);
 
-    // --json without --out streams the exact signed snapshot envelope
+    const overwriteValid = runReviewSnapshot(repo, { mode: 'dev', outPath: outFile, open: false });
+    assert.equal(overwriteValid.ok, true);
+
+    // Existing non-snapshot file (e.g. spina.toml) is refused and preserved untouched
+    const tomlPath = path.join(repo, 'spina.toml');
+    const tomlBefore = fs.readFileSync(tomlPath, 'utf8');
+    const clobberRes = runReviewSnapshot(repo, { mode: 'dev', outPath: tomlPath, open: false });
+    assert.equal(clobberRes.ok, false);
+    assert.match(clobberRes.errors.join(' '), /non-snapshot/i);
+    assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
+
+    // CLI --out failure with --json returns failure envelope (never hides errors behind raw snapshot)
+    const cliFail = execFileSync(
+      process.execPath,
+      ['-e', `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(BIN)}, 'review-snapshot', '--dir', ${JSON.stringify(repo)}, '--out', ${JSON.stringify(tomlPath)}, '--json'], { encoding: 'utf8' }); console.log(JSON.stringify({ status: r.status, body: JSON.parse(r.stdout) }));`],
+      { encoding: 'utf8' },
+    );
+    const parsedFail = JSON.parse(cliFail);
+    assert.equal(parsedFail.status, 1);
+    assert.equal(parsedFail.body.ok, false);
+    assert.ok(Array.isArray(parsedFail.body.errors) && parsedFail.body.errors.length > 0);
+    assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
+
+    // --json without --out streams the exact snapshot envelope
     const rawSnapOut = execFileSync(process.execPath, [BIN, 'review-snapshot', '--dir', repo, '--json'], {
       encoding: 'utf8',
     });
@@ -95,6 +118,20 @@ test('spina review-snapshot writes atomically with --out, rejects symlink target
     const symRes = runReviewSnapshot(repo, { mode: 'dev', outPath: sym, open: false });
     assert.equal(symRes.ok, false);
     assert.match(symRes.errors.join(' '), /symlink/i);
+
+    // Symlinked default .spina directory inside repo is refused before writing outside repo
+    const outsideDir = makeTempDir('spina-outside-');
+    try {
+      const symSpina = path.join(repo, '.spina');
+      fs.symlinkSync(outsideDir, symSpina);
+      const escapeRes = runReviewSnapshot(repo, { mode: 'dev', open: true });
+      assert.equal(escapeRes.ok, false);
+      assert.match(escapeRes.errors.join(' '), /symlink/i);
+      assert.equal(fs.existsSync(path.join(outsideDir, 'review-snapshot.spina-review.json')), false);
+      fs.unlinkSync(symSpina);
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
 
     // Missing faber on PATH reports honest error while still writing default .spina snapshot
     const oldPath = process.env.PATH;
@@ -112,6 +149,25 @@ test('spina review-snapshot writes atomically with --out, rejects symlink target
     // --help advertises review-snapshot
     const help = execFileSync(process.execPath, [BIN, '--help'], { encoding: 'utf8' });
     assert.match(help, /review-snapshot/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('spina review-snapshot reports FAIL verdict when INV_VARIANCE_HONESTY fails even if cell matrix passes', () => {
+  const dir = makeTempDir();
+  try {
+    const repo = path.join(dir, 'var-fail');
+    const init = initProject(repo, { name: 'var-fail', archetype: 'inproc', platforms: ['web'] });
+    assert.equal(init.ok, true);
+    fs.writeFileSync(path.join(repo, 'contracts', 'variances.json'), JSON.stringify({
+      schema_version: 1,
+      variances: [{ id: 'bad-var', platform: 'web', files: ['web/nonexistent.html'], contract_key: 'space.md', reason: 'test', permanent: false, review_by: '2020-01-01' }],
+    }));
+    const res = runReviewSnapshot(repo, { mode: 'dev' });
+    assert.equal(res.ok, true);
+    assert.equal(res.snapshot.check.ok, false);
+    assert.equal(res.verdict, 'FAIL');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

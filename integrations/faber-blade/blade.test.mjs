@@ -255,37 +255,209 @@ test('tampered snapshot, duplicate-key snapshot, and tampered gate receipt fail 
   }
 });
 
-test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json (including expired waiver)', () => {
+test('deterministic local snapshot exercises render IR, adaptive/variances items, UNPROVISIONED warning status, and >64KB shutdown flush', () => {
   const dir = makeTempDir();
   try {
-    const tomlPath = path.join(dir, 'spina.toml');
-    fs.writeFileSync(tomlPath, 'schema_version = 1\napp_name = "demo"\narchetype = "inproc"\nplatforms = ["macos", "web"]\n\n[core]\nbridge = "cabi-bytes"\n');
-    assert.equal(rpcCall('match', { path: tomlPath }).result.matches, true);
-    const tomlInsp = rpcCall('inspect', { sourcePath: tomlPath }).result;
-    assert.equal(tomlInsp.status, 'PASS');
-    assert.ok(tomlInsp.findings.some((f) => f.id === 'SPINA-STATIC-ONLY' && f.severity === 'advisory'));
-
-    const lockPath = path.join(dir, 'spina.lock');
-    fs.writeFileSync(lockPath, JSON.stringify({
-      spina_version: '0.3.1',
-      contract_sha256: 'e'.repeat(64),
-      generated: { 'web/generated/spina-tokens.generated.css': 'f'.repeat(64) },
-    }));
-    assert.equal(rpcCall('match', { path: lockPath }).result.matches, true);
-    assert.equal(rpcCall('inspect', { sourcePath: lockPath }).result.status, 'PASS');
-
-    const ratchetPath = path.join(dir, 'spina.ratchet.json');
-    fs.writeFileSync(ratchetPath, JSON.stringify({
+    const body = cleanSnapshotBody();
+    const drifted = [];
+    const errors = [];
+    for (let i = 0; i < 160; i++) {
+      const rel = `apps/web/generated/artifact-${String(i).padStart(3, '0')}-very-long-generated-contract-output.ts`;
+      drifted.push({ path: rel, status: 'CONTRACT_DRIFT' });
+      errors.push(`Byte-diff drift in generated artifact: ${rel}`);
+    }
+    body.check.ok = false;
+    body.check.invariants.INV_SPINA_CLEAN_GEN = { invariant: 'INV_SPINA_CLEAN_GEN', ok: false, errors, drifted: drifted.map((d) => d.path) };
+    body.check.invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP = {
+      invariant: 'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
+      ok: false,
+      errors: ['INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "account_id" matched in apps/web/local.js'],
+    };
+    body.diff.entries = drifted;
+    body.diff.summary.CONTRACT_DRIFT = drifted.length;
+    body.status.versions.lock = '0.3.0';
+    body.adaptive = { ok: true, enabled: true, contract: 'contracts/adaptive.json', hardcode_findings: 0 };
+    body.variances = {
       schema_version: 1,
-      store_files: { 'apple/Store.swift': 420, 'apple/BigStore.swift': 620 },
+      variances: [{ id: 'web-spacing', platform: 'web', files: ['web/styles.css'], contract_key: 'space.md', reason: 'note', permanent: true }],
+    };
+
+    const snapPath = path.join(dir, 'large.spina-review.json');
+    fs.writeFileSync(snapPath, JSON.stringify(signSnapshot(body), null, 2));
+
+    const multi = rpcSession([
+      { jsonrpc: '2.0', id: 1, method: 'render', params: { sourcePath: snapPath, packet: { packetId: 'pkt_flush', revisionId: 'rev_1' } } },
+      { jsonrpc: '2.0', id: 2, method: 'shutdown', params: {} },
+    ]);
+    assert.equal(multi.length, 2);
+    assert.ok(Buffer.byteLength(JSON.stringify(multi[0]), 'utf8') > 65536, 'expected render response > 64 KiB');
+    const view = multi[0].result;
+    assert.equal(view.schema, 'review-view.v1');
+    assert.equal(view.surface, 'document');
+    assert.equal(view.compareMode, 'structural');
+    assert.ok(view.items.some((it) => it.kind === 'adaptive'));
+    assert.ok(view.items.some((it) => it.kind === 'variance' && it.title === 'web-spacing'));
+    assert.ok(view.overlays.some((o) => o.anchor === 'code:apps/web/local.js:1-1'));
+
+    // Dev-mode UNPROVISIONED verdict must render with status=warn (never pass)
+    const unprovBody = cleanSnapshotBody();
+    unprovBody.check.invariants.INV_NO_SILENT_SKIP = { invariant: 'INV_NO_SILENT_SKIP', ok: true, verdict: 'UNPROVISIONED', errors: [] };
+    unprovBody.check.cell_matrix.verdict = 'UNPROVISIONED';
+    unprovBody.check.cell_matrix.counts.unprovisioned = 1;
+    unprovBody.check.cell_matrix.cells = [{ axis: 'toolchain', row: 'harmony', col: 'hvigorw', status: 'UNPROVISIONED', missing_toolchain: 'hvigorw' }];
+    const unprovPath = path.join(dir, 'unprov.spina-review.json');
+    fs.writeFileSync(unprovPath, JSON.stringify(signSnapshot(unprovBody), null, 2));
+    const unprovView = rpcCall('render', { sourcePath: unprovPath, packet: { packetId: 'pkt_u', revisionId: 'rev_1' } }).result;
+    const verdictMetric = unprovView.metrics.find((m) => m.id === 'verdict');
+    assert.equal(verdictMetric.value, 'UNPROVISIONED');
+    assert.equal(verdictMetric.status, 'warn');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('incomplete or explicitly failed snapshots and contradictory gate receipts fail closed', () => {
+  const dir = makeTempDir();
+  try {
+    // Digest-valid snapshot with check.ok=false and missing invariants -> MUST FAIL
+    const incomplete = cleanSnapshotBody();
+    incomplete.check = { ok: false, mode: 'release', invariants: {}, cell_matrix: { counts: { total: 0, pass: 0, fail: 0, not_applicable: 0, unprovisioned: 0 }, cells: [] }, errors: ['boom'] };
+    const incPath = path.join(dir, 'incomplete.spina-review.json');
+    fs.writeFileSync(incPath, JSON.stringify(signSnapshot(incomplete), null, 2));
+    const incInsp = rpcCall('inspect', { sourcePath: incPath }).result;
+    assert.equal(incInsp.status, 'FAIL');
+    assert.ok(incInsp.findings.some((f) => f.id === 'SPINA-INVARIANT-MISSING' && f.severity === 'blocking'));
+
+    // Digest-valid snapshot with non-boolean invariant ok -> MUST FAIL
+    const nonBool = cleanSnapshotBody();
+    nonBool.check.invariants.INV_SPINA_CLEAN_GEN.ok = 'false';
+    const nbPath = path.join(dir, 'nonbool.spina-review.json');
+    fs.writeFileSync(nbPath, JSON.stringify(signSnapshot(nonBool), null, 2));
+    assert.equal(rpcCall('inspect', { sourcePath: nbPath }).result.status, 'FAIL');
+
+    // Digest-valid FAIL gate receipt produced by buildGateReceipt
+    const validFailRec = buildGateReceipt({
+      repoSha: 'c'.repeat(40),
+      dirty: false,
+      contractSha256: 'd'.repeat(64),
+      mode: 'dev',
+      checkResult: {
+        ok: false,
+        invariants: { INV_SPINA_CLEAN_GEN: { ok: false }, INV_VARIANCE_HONESTY: { ok: false } },
+        cell_matrix: { counts: { total: 2, pass: 1, fail: 1, not_applicable: 0, unprovisioned: 0 }, cells: [] },
+      },
+    });
+    const vfPath = path.join(dir, 'valid-fail-receipt.json');
+    fs.writeFileSync(vfPath, JSON.stringify(validFailRec, null, 2));
+    const vfInsp = rpcCall('inspect', { sourcePath: vfPath }).result;
+    assert.equal(vfInsp.status, 'FAIL');
+    assert.equal(vfInsp.exitCode, 1);
+    assert.ok(vfInsp.findings.some((f) => f.id === 'SPINA-GATE-FAIL' && f.severity === 'blocking'));
+    const vfView = rpcCall('render', { sourcePath: vfPath, packet: { packetId: 'pkt_vf', revisionId: 'rev_1' } }).result;
+    assert.equal(vfView.metrics.find((m) => m.id === 'invariants_failed').value, '>=1 (boolean)');
+
+    // Digest-valid dev receipt with dirty=true surfaces dirty metric + advisory
+    const dirtyDev = buildGateReceipt({
+      repoSha: 'c'.repeat(40),
+      dirty: true,
+      contractSha256: 'd'.repeat(64),
+      mode: 'dev',
+      checkResult: {
+        ok: true,
+        invariants: { INV_SPINA_CLEAN_GEN: { ok: true } },
+        cell_matrix: { counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 }, cells: [] },
+      },
+    });
+    const ddPath = path.join(dir, 'dirty-dev-receipt.json');
+    fs.writeFileSync(ddPath, JSON.stringify(dirtyDev, null, 2));
+    const ddInsp = rpcCall('inspect', { sourcePath: ddPath }).result;
+    assert.equal(ddInsp.status, 'PASS');
+    assert.ok(ddInsp.findings.some((f) => f.id === 'SPINA-DIRTY-TREE' && f.severity === 'advisory'));
+    const ddView = rpcCall('render', { sourcePath: ddPath, packet: { packetId: 'pkt_dd', revisionId: 'rev_1' } }).result;
+    assert.equal(ddView.metrics.find((m) => m.id === 'dirty').value, 'true');
+
+    // Correctly digested contradictory gate receipt (verdict=PASS with cell_counts.fail=1) -> MUST FAIL
+    const contraBody = {
+      schema_version: 1,
+      repo_sha: 'c'.repeat(40),
+      dirty: false,
+      spina_version: '0.3.1',
+      contract_sha256: 'd'.repeat(64),
+      mode: 'release',
+      verdict: 'PASS',
+      invariant_fail: false,
+      cell_counts: { total: 2, pass: 1, fail: 1, not_applicable: 0, unprovisioned: 0 },
+      unprovisioned_cells: [],
+    };
+    const contraPath = path.join(dir, 'contra-receipt.json');
+    fs.writeFileSync(contraPath, JSON.stringify({ ...contraBody, digest_sha256: canonicalJsonDigest(contraBody) }, null, 2));
+    const contraInsp = rpcCall('inspect', { sourcePath: contraPath }).result;
+    assert.equal(contraInsp.status, 'FAIL');
+    assert.ok(contraInsp.findings.some((f) => f.id === 'SPINA-CELL-FAIL' && f.severity === 'blocking'));
+
+    // Correctly digested receipt with numeric repo_sha -> validation finding (NOT RPC crash)
+    const badShaBody = { ...contraBody, repo_sha: 12345, cell_counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 } };
+    const badShaPath = path.join(dir, 'bad-sha-receipt.json');
+    fs.writeFileSync(badShaPath, JSON.stringify({ ...badShaBody, digest_sha256: canonicalJsonDigest(badShaBody) }, null, 2));
+    const badShaRpc = rpcCall('inspect', { sourcePath: badShaPath });
+    assert.ok(badShaRpc.result && !badShaRpc.error);
+    assert.equal(badShaRpc.result.status, 'FAIL');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json match Spina v0.3.1 rules', () => {
+  const dir = makeTempDir();
+  try {
+    // Minimal spina.toml using defaults (archetype=inproc, platforms=DEFAULT_PLATFORMS)
+    const minToml = path.join(dir, 'spina.toml');
+    fs.writeFileSync(minToml, 'app_name = "demo"\n');
+    assert.equal(rpcCall('match', { path: minToml }).result.matches, true);
+    const minInsp = rpcCall('inspect', { sourcePath: minToml }).result;
+    assert.equal(minInsp.status, 'PASS');
+    assert.ok(minInsp.findings.some((f) => f.id === 'SPINA-STATIC-ONLY' && f.severity === 'advisory'));
+
+    // inproc with core.macos_unified_tcc=true -> FAIL
+    const badInproc = path.join(dir, 'bad-inproc.toml');
+    fs.writeFileSync(badInproc, 'app_name = "demo"\narchetype = "inproc"\nplatforms = ["macos"]\n\n[core]\nmacos_unified_tcc = true\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badInproc }).result.status, 'FAIL');
+
+    // daemon with core.audio_rt=false (present!) -> FAIL
+    const badDaemon = path.join(dir, 'bad-daemon.toml');
+    fs.writeFileSync(badDaemon, 'app_name = "demo"\narchetype = "daemon"\nplatforms = ["macos"]\n\n[core]\naudio_rt = false\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badDaemon }).result.status, 'FAIL');
+
+    // spina.lock validates ALL entries past 120 and rejects missing generated map
+    const lockGenerated = {};
+    for (let i = 0; i < 120; i++) lockGenerated[`web/generated/f${i}.ts`] = 'f'.repeat(64);
+    lockGenerated['web/generated/f120.ts'] = 'NOT_A_HASH';
+    const bigLock = path.join(dir, 'spina.lock');
+    fs.writeFileSync(bigLock, JSON.stringify({ spina_version: '0.3.1', contract_sha256: 'e'.repeat(64), generated: lockGenerated }));
+    assert.equal(rpcCall('inspect', { sourcePath: bigLock }).result.status, 'FAIL');
+
+    // spina.ratchet.json accepts 0, rejects ../ escape & duplicate normalized keys, does NOT claim TIGHTENABLE without LOC measurement
+    const zeroRatchet = path.join(dir, 'spina.ratchet.json');
+    fs.writeFileSync(zeroRatchet, JSON.stringify({
+      schema_version: 1,
+      store_files: { 'apple/Store.swift': 0, 'apple/BigStore.swift': 620 },
       store_aggregates: {},
       go_files: {},
     }));
-    assert.equal(rpcCall('match', { path: ratchetPath }).result.matches, true);
-    const ratchetInsp = rpcCall('inspect', { sourcePath: ratchetPath }).result;
-    assert.equal(ratchetInsp.status, 'PASS');
-    assert.ok(ratchetInsp.findings.some((f) => f.id === 'SPINA-RATCHET-TIGHTENABLE'));
+    const zeroInsp = rpcCall('inspect', { sourcePath: zeroRatchet }).result;
+    assert.equal(zeroInsp.status, 'PASS');
+    assert.ok(!zeroInsp.findings.some((f) => f.id === 'SPINA-RATCHET-TIGHTENABLE'));
+    assert.ok(zeroInsp.findings.some((f) => f.id === 'SPINA-RATCHET-CHECK-CEILING'));
 
+    const escRatchet = path.join(dir, 'esc-ratchet.json');
+    fs.writeFileSync(escRatchet, JSON.stringify({ schema_version: 1, go_files: { '../other.go': 1200 } }));
+    assert.equal(rpcCall('inspect', { sourcePath: escRatchet }).result.status, 'FAIL');
+
+    const dupRatchet = path.join(dir, 'dup-ratchet.json');
+    fs.writeFileSync(dupRatchet, JSON.stringify({ schema_version: 1, go_files: { 'daemon/a.go': 100, 'daemon/./a.go': 100 } }));
+    assert.equal(rpcCall('inspect', { sourcePath: dupRatchet }).result.status, 'FAIL');
+
+    // variances.json rejects expired temp waiver AND permanent=true with review_by
     const expiredVarPath = path.join(dir, 'variances.json');
     fs.writeFileSync(expiredVarPath, JSON.stringify({
       schema_version: 1,
@@ -304,20 +476,20 @@ test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json (inc
     assert.equal(expInsp.status, 'FAIL');
     assert.ok(expInsp.findings.some((f) => f.id === 'SPINA-VARIANCE-EXPIRED' && f.severity === 'blocking' && f.anchor === 'code:apple/ios/View.swift:1-1'));
 
-    const validVarPath = path.join(dir, 'valid-variances.json');
-    fs.writeFileSync(validVarPath, JSON.stringify({
+    const permWithDate = path.join(dir, 'perm-date-variances.json');
+    fs.writeFileSync(permWithDate, JSON.stringify({
       schema_version: 1,
       variances: [{
-        id: 'active-web-override',
+        id: 'perm-with-date',
         platform: 'web',
         files: ['web/styles.css'],
         contract_key: 'space.md',
-        reason: 'Approved temporary exception',
-        permanent: false,
-        review_by: '2099-12-31',
+        reason: 'Permanent override',
+        permanent: true,
+        review_by: '2020-01-01',
       }],
     }));
-    assert.equal(rpcCall('inspect', { sourcePath: validVarPath }).result.status, 'PASS');
+    assert.equal(rpcCall('inspect', { sourcePath: permWithDate }).result.status, 'FAIL');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -388,6 +560,18 @@ test('edit fails closed with editUnsupported, scar implements Stage B, malformed
     const symRes = rpcCall('scar', { fixtureBundle: { mode: 'check', badPath: symBad, goodPath: good, cleanPath: clean, rule: { detect: 'SCAR_FAIL' } } }).result;
     assert.equal(symRes.ok, false);
     assert.equal(symRes.status, 'REJECTED');
+
+    // Empty dir and /dev/null clean corpus MUST be rejected (cannot certify 0 FP without scanning eligible fixtures)
+    const emptyDir = path.join(dir, 'empty-corpus');
+    fs.mkdirSync(emptyDir);
+    const emptyRes = rpcCall('scar', { fixtureBundle: { mode: 'check', badPath: bad, goodPath: good, cleanPath: emptyDir, rule: { detect: 'SCAR_FAIL' } } }).result;
+    assert.equal(emptyRes.ok, false);
+    assert.equal(emptyRes.status, 'REJECTED');
+    if (fs.existsSync('/dev/null')) {
+      const devNullRes = rpcCall('scar', { fixtureBundle: { mode: 'check', badPath: bad, goodPath: good, cleanPath: '/dev/null', rule: { detect: 'SCAR_FAIL' } } }).result;
+      assert.equal(devNullRes.ok, false);
+      assert.equal(devNullRes.status, 'REJECTED');
+    }
 
     const scaffold = rpcCall('scar', { issue: { id: 'abc-123', detect: 'FOO' }, fixtureBundle: { mode: 'scaffold' } }).result;
     assert.equal(scaffold.ok, true);

@@ -57,8 +57,28 @@ function attachExplanations(checkResult) {
   return { ...checkResult, explanations };
 }
 
-function writeSnapshotAtomic(outPath, content) {
+function isExistingSnapshotFile(abs) {
+  try {
+    const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
+    if (doc.schema !== REVIEW_SNAPSHOT_SCHEMA || doc.schema_version !== REVIEW_SNAPSHOT_SCHEMA_VERSION) return false;
+    if (typeof doc.digest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(doc.digest_sha256)) return false;
+    const { digest_sha256, ...body } = doc;
+    return canonicalJsonDigest(body) === digest_sha256;
+  } catch {
+    return false;
+  }
+}
+
+function writeSnapshotAtomic(outPath, content, { repoRoot = null, requireInsideRepo = false } = {}) {
   const abs = path.resolve(outPath);
+  if (repoRoot) {
+    const rootResolved = path.resolve(repoRoot);
+    const insideRepo = abs === rootResolved || abs.startsWith(rootResolved + path.sep);
+    if (requireInsideRepo || insideRepo) {
+      assertNoSymlinkEscape(rootResolved, abs);
+    }
+  }
   let st = null;
   try {
     st = fs.lstatSync(abs);
@@ -68,6 +88,7 @@ function writeSnapshotAtomic(outPath, content) {
   if (st !== null) {
     if (st.isSymbolicLink()) throw new Error(`Refusing to overwrite symlink snapshot path: ${abs}`);
     if (!st.isFile()) throw new Error(`Refusing to overwrite non-file snapshot path: ${abs}`);
+    if (!isExistingSnapshotFile(abs)) throw new Error(`Refusing to overwrite existing non-snapshot file: ${abs}`);
   }
   writeFileAtomicExcl(abs, content);
   return abs;
@@ -140,12 +161,16 @@ export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open
   }
   const snapshot = built.snapshot;
   const errors = [];
+  const isDefaultOut = !outPath && open;
   const targetOut = outPath ? path.resolve(outPath) : (open ? path.resolve(repoRoot, DEFAULT_SNAPSHOT_REL_PATH) : null);
   let writtenPath = null;
 
   if (targetOut) {
     try {
-      writtenPath = writeSnapshotAtomic(targetOut, JSON.stringify(snapshot, null, 2) + '\n');
+      writtenPath = writeSnapshotAtomic(targetOut, JSON.stringify(snapshot, null, 2) + '\n', {
+        repoRoot,
+        requireInsideRepo: isDefaultOut,
+      });
     } catch (err) {
       errors.push(`Failed writing snapshot: ${err.message}`);
       return {
@@ -190,8 +215,11 @@ export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open
     }
   }
 
-  const verdict = snapshot.check?.invariants?.INV_NO_SILENT_SKIP?.verdict
-    ?? (snapshot.check?.ok ? 'PASS' : 'FAIL');
+  const anyInvariantFailed = Object.values(snapshot.check?.invariants ?? {}).some((v) => v?.ok !== true);
+  const matrixVerdict = snapshot.check?.invariants?.INV_NO_SILENT_SKIP?.verdict;
+  const verdict = (snapshot.check?.ok !== true || anyInvariantFailed || matrixVerdict === 'FAIL')
+    ? 'FAIL'
+    : (matrixVerdict ?? 'PASS');
 
   return {
     ok: errors.length === 0,

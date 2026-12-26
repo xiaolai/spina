@@ -106,9 +106,15 @@
             "readOnly": true
           },
           {
+            "key": "dirty",
+            "label": "Dirty Working Tree",
+            "kind": "boolean",
+            "readOnly": true
+          },
+          {
             "key": "invariants_failed",
             "label": "Failed Invariants",
-            "kind": "number",
+            "kind": "text",
             "readOnly": true
           },
           {

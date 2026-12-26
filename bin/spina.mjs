@@ -334,7 +334,7 @@ function main() {
     if (opts.json) {
       if (!res.snapshot) {
         console.log(JSON.stringify(jsonEnvelope(fullCmd, false, { errors: res.errors }), null, 2));
-      } else if (res.out_path || opts.open) {
+      } else if (!res.ok || opts.out || opts.open) {
         const { snapshot: _snap, ...summary } = res;
         console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, summary), null, 2));
       } else {
