@@ -1042,24 +1042,25 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
       assert.equal(badR.ok, false, `unbalanced glob ${badGlob} must be rejected`);
     }
 
-    // 8. R2/2 regressions: literal [id] paths, [!a-] / [!#-] classes, multiline import type, typeof import(),
-    //    url("var(...)"), uppercase @IMPORT, and unrelated 'import type' string before genuine import.
+    // 8. R2/2 & R3 regressions: literal [id] paths, [!a-] / [!#-] classes (distinct .fig.mjs),
+    //    multiline import type + standalone type typeof, import('...').Type, tuple [from: number],
+    //    uppercase @IMPORT, url("var(...)"), named import/from newline, .mjs typeof import(), and non-Git dev renderer.
     const r3Web = initGitApp(root, 'r3-web', ['--archetype', 'daemon', '--platforms', 'web']);
-    fs.appendFileSync(path.join(r3Web, 'spina.toml'), '\n[ui_surfaces]\nweb = ["web/app/[id]/page.tsx", "web/src/[!a-]*.mjs", "web/src/[!#-]fig.mjs"]\n');
+    fs.appendFileSync(path.join(r3Web, 'spina.toml'), '\n[ui_surfaces]\nweb = ["web/app/[id]/page.tsx", "web/src/[!a-]bar.mjs", "web/src/[!#-]fig.mjs"]\n');
     wf(r3Web, 'web/app/[id]/page.tsx', 'export const p = 1;\n');
-    wf(r3Web, 'web/src/config.mjs', 'export const cfg = 1;\n');
-    wf(r3Web, 'web/src/xfig.mjs', 'export const xf = 1;\n');
+    wf(r3Web, 'web/src/cbar.mjs', 'export const cfg = 1;\n');
+    wf(r3Web, 'web/src/.fig.mjs', 'export const df = 1;\n');
     git(r3Web, ['add', '-A']);
     git(r3Web, ['commit', '-m', 'chore: r3 glob baseline']);
     const r3Base = git(r3Web, ['rev-parse', 'HEAD']);
     wf(r3Web, 'web/app/[id]/page.tsx', 'export const p = 2;\n');
-    wf(r3Web, 'web/src/config.mjs', 'export const cfg = 2;\n');
-    wf(r3Web, 'web/src/xfig.mjs', 'export const xf = 2;\n');
+    wf(r3Web, 'web/src/cbar.mjs', 'export const cfg = 2;\n');
+    wf(r3Web, 'web/src/.fig.mjs', 'export const df = 2;\n');
     git(r3Web, ['add', '-A']);
     git(r3Web, ['commit', '-m', 'ui: edit literal bracket and negated class files']);
     const r3GlobRes = runGateDiff(r3Web, { base: r3Base, head: 'HEAD' });
     assert.equal(r3GlobRes.ok, false);
-    assert.deepEqual(r3GlobRes.touched_ui_files, ['web/app/[id]/page.tsx', 'web/src/config.mjs', 'web/src/xfig.mjs']);
+    assert.deepEqual(r3GlobRes.touched_ui_files, ['web/app/[id]/page.tsx', 'web/src/.fig.mjs', 'web/src/cbar.mjs']);
 
     const r3BaseToml = fs.readFileSync(path.join(r3Web, 'spina.toml'), 'utf8');
     wf(r3Web, 'spina.toml', `${r3BaseToml}\n[renderers.web]\nconsumption_check = "enforce"\n`);
@@ -1071,7 +1072,11 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
       'import type {',
       '  classifyAdaptive,',
       "} from '../generated/spina-adaptive.generated';",
-      "export type Messages = typeof import('../generated/i18n.generated.json');",
+      'type Defaults = typeof SPINA_DEFAULTS;',
+      'type Classifier = typeof classifyAdaptive;',
+      "type Layout = import('../generated/spina-adaptive.generated').SpinaAdaptiveLayout;",
+      "type Messages = typeof import('../generated/i18n.generated.json');",
+      'export type { Defaults, Classifier, Layout, Messages };',
     ].join('\n'));
     wf(r3Web, 'web/src/style.css', 'div { background: url("var(--r3-web-color-primary) var(--r3-web-active-gutter)"); }\n');
     const r3BadCons = checkConsumption(r3Web, r3Cfg, { mode: 'release' });
@@ -1086,17 +1091,37 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
       assert.ok(r3BadCons.errors.some((e) => e.includes(art)), `R3 must reject ${art}: ${r3BadCons.errors.join('; ')}`);
     }
 
-    // Valid uppercase @IMPORT and real import after unrelated 'import type' string must PASS
+    // Valid uppercase @IMPORT, tuple [from: number] before import, named import/from newline, and .mjs typeof import() must PASS
     wf(r3Web, 'web/src/app.ts', [
+      'export type Range = [from: number, to: number]',
+      "import '../generated/spina-tokens.generated.css';",
+      "import { default as messages }",
+      "from '../generated/i18n.generated.json' with { type: 'json' };",
       "const msg = 'import type';",
-      "import i18n from '../generated/i18n.generated.json' with { type: 'json' };",
       "import { SPINA_DEFAULTS } from '../generated/spina-defaults.generated';",
-      "import { classifyAdaptive } from '../generated/spina-adaptive.generated';",
-      'console.log(msg, i18n, SPINA_DEFAULTS, classifyAdaptive(800, 600));',
+      "import { SPINA_ADAPTIVE_BREAKPOINTS_PX } from '../generated/spina-adaptive.generated';",
+      'console.log(msg, messages, SPINA_DEFAULTS, SPINA_ADAPTIVE_BREAKPOINTS_PX);',
     ].join('\n'));
-    wf(r3Web, 'web/src/style.css', '@IMPORT "../generated/spina-tokens.generated.css";\n@IMPORT "../generated/spina-adaptive.generated.css";\n');
+    wf(r3Web, 'web/src/style.css', '@IMPORT "../generated/spina-adaptive.generated.css";\n');
     const r3GoodCons = checkConsumption(r3Web, r3Cfg, { mode: 'release' });
     assert.equal(r3GoodCons.ok, true, JSON.stringify(r3GoodCons.errors));
+
+    // Runtime .mjs typeof import(...) counts as real runtime consumption
+    const r3Mjs = initGitApp(root, 'r3-mjs', ['--archetype', 'daemon', '--platforms', 'web']);
+    fs.appendFileSync(path.join(r3Mjs, 'spina.toml'), '\n[renderers.web]\nconsumption_check = "enforce"\n');
+    const r3MjsCfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(r3Mjs, 'spina.toml'), 'utf8'))).config;
+    wf(r3Mjs, 'web/src/rt.mjs', "export const t = typeof import('../generated/i18n.generated.json', { with: { type: 'json' } });\n");
+    const r3MjsCons = checkConsumption(r3Mjs, r3MjsCfg, { mode: 'release' });
+    assert.ok(!r3MjsCons.errors.some((e) => e.includes('i18n.generated.json')), `.mjs typeof import() must count as runtime consumption: ${r3MjsCons.errors.join('; ')}`);
+
+    // Non-Git directory dev run with --run-renderers & exit 0 stays PASS
+    const nonGit = path.join(root, 'non-git-dev');
+    assert.equal(runCli(['init', 'ng', '--dir', nonGit, '--archetype', 'daemon', '--platforms', 'web']).status, 0);
+    fs.appendFileSync(path.join(nonGit, 'spina.toml'), '\n[renderers.web]\ntest_cmd = "node -e \\"process.exit(0)\\""\n');
+    const ngGate = runGate(nonGit, { mode: 'dev', runRenderers: true });
+    assert.equal(ngGate.ok, true, JSON.stringify(ngGate.errors));
+    assert.equal(ngGate.receipt.renderer_tests[0].ok, true);
+    assert.equal(ngGate.receipt.renderer_tests[0].dirty, true);
 
     // Multiline import type on HarmonyOS .ets must FAIL
     const r3Har = initGitApp(root, 'r3-har', ['--archetype', 'inproc', '--platforms', 'harmony']);

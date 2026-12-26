@@ -550,6 +550,7 @@ function stripTypeOnlyImports(src) {
   const rangesToBlank = [];
   const n = src.length;
   let i = 0;
+  let atStmtStart = true;
   const readStr = (pos) => {
     const q = src[pos];
     let j = pos + 1;
@@ -561,35 +562,94 @@ function stripTypeOnlyImports(src) {
     return n;
   };
   const skipWs = (pos) => { while (pos < n && /\s/.test(src[pos])) pos++; return pos; };
+  const skipInlineWs = (pos) => { while (pos < n && (src[pos] === ' ' || src[pos] === '\t')) pos++; return pos; };
   const readModuleFrom = (pos) => {
     let p = skipWs(pos);
     if (!src.startsWith('from', p) || /[A-Za-z0-9_$]/.test(src[p + 4] ?? '')) return null;
     p = skipWs(p + 4);
     if (src[p] !== '"' && src[p] !== "'") return null;
     let end = readStr(p);
-    while (end < n && (src[end] === ' ' || src[end] === '\t')) end++;
+    end = skipInlineWs(end);
     if (src[end] === ';') end++;
     return end;
   };
+  const scanTypeAliasEnd = (pos) => {
+    let j = pos;
+    let braceD = 0;
+    let brackD = 0;
+    let parenD = 0;
+    let angleD = 0;
+    let lastSig = '';
+    while (j < n) {
+      const c = src[j];
+      if (c === '"' || c === "'" || c === '`') { j = readStr(j); lastSig = '"'; continue; }
+      if (c === '{') { braceD++; j++; lastSig = c; continue; }
+      if (c === '}') { if (braceD > 0) braceD--; j++; lastSig = c; continue; }
+      if (c === '[') { brackD++; j++; lastSig = c; continue; }
+      if (c === ']') { if (brackD > 0) brackD--; j++; lastSig = c; continue; }
+      if (c === '(') { parenD++; j++; lastSig = c; continue; }
+      if (c === ')') { if (parenD > 0) parenD--; j++; lastSig = c; continue; }
+      if (c === '<') { angleD++; j++; lastSig = c; continue; }
+      if (c === '>' && angleD > 0 && lastSig !== '=') { angleD--; j++; lastSig = c; continue; }
+      if (braceD === 0 && brackD === 0 && parenD === 0 && angleD === 0) {
+        if (c === ';') return j + 1;
+        if (c === '\n') {
+          const prevSlice = src.slice(Math.max(0, j - 16), j).trimEnd();
+          const contPrev = /[=|&,:?]$/.test(prevSlice) || /\b(?:extends|typeof|keyof|readonly|is|in|infer)$/.test(prevSlice);
+          const nextIdx = skipWs(j + 1);
+          const contNext = /^[|&?:]/.test(src.slice(nextIdx, nextIdx + 1));
+          if (!contPrev && !contNext) return j;
+        }
+      }
+      if (!/\s/.test(c)) lastSig = c;
+      j++;
+    }
+    return j;
+  };
   while (i < n) {
     const ch = src[i];
-    if (ch === '"' || ch === "'" || ch === '`') { i = readStr(i); continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { i = readStr(i); atStmtStart = false; continue; }
+    if (ch === ';' || ch === '\n' || ch === '{' || ch === '}') { atStmtStart = true; i++; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
     const isKw = (kw) => src.startsWith(kw, i)
       && (i === 0 || !/[A-Za-z0-9_$]/.test(src[i - 1]))
       && !/[A-Za-z0-9_$]/.test(src[i + kw.length] ?? '');
+    // Case 0: standalone `type Name<T> = ...` (non-exported TS/ArkTS type alias)
+    if (atStmtStart && isKw('type')) {
+      const m = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*<[^=\n]*>)?\s*=(?!=)/.exec(src.slice(i));
+      if (m) {
+        const end = scanTypeAliasEnd(i + m[0].length);
+        rangesToBlank.push([i, end]);
+        i = end;
+        atStmtStart = true;
+        continue;
+      }
+    }
     if (isKw('import') || isKw('export')) {
       const kwEnd = i + 6;
       const afterKw = skipWs(kwEnd);
-      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` (including multiline braces)
+      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` / `export type Name = ...`
       if (src.startsWith('type', afterKw) && /[\s{*'"`]/.test(src[afterKw + 4] ?? '')) {
+        if (src.startsWith('export', i)) {
+          const aliasM = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*<[^=\n]*>)?\s*=(?!=)/.exec(src.slice(afterKw));
+          if (aliasM) {
+            const end = scanTypeAliasEnd(afterKw + aliasM[0].length);
+            rangesToBlank.push([i, end]);
+            i = end;
+            atStmtStart = true;
+            continue;
+          }
+        }
         let j = afterKw + 4;
         let braceDepth = 0;
+        let brackDepth = 0;
+        let parenDepth = 0;
         let sawFrom = false;
         while (j < n) {
           if (src[j] === '"' || src[j] === "'" || src[j] === '`') {
             j = readStr(j);
-            if (sawFrom && braceDepth === 0) {
-              while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
+            if (sawFrom && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) {
+              j = skipInlineWs(j);
               if (src[j] === ';') j++;
               break;
             }
@@ -597,20 +657,25 @@ function stripTypeOnlyImports(src) {
           }
           if (src[j] === '{') { braceDepth++; j++; continue; }
           if (src[j] === '}') { if (braceDepth > 0) braceDepth--; j++; continue; }
-          if (braceDepth === 0 && src.startsWith('from', j) && (j === 0 || !/[A-Za-z0-9_$]/.test(src[j - 1])) && !/[A-Za-z0-9_$]/.test(src[j + 4] ?? '')) {
+          if (src[j] === '[') { brackDepth++; j++; continue; }
+          if (src[j] === ']') { if (brackDepth > 0) brackDepth--; j++; continue; }
+          if (src[j] === '(') { parenDepth++; j++; continue; }
+          if (src[j] === ')') { if (parenDepth > 0) parenDepth--; j++; continue; }
+          if (braceDepth === 0 && brackDepth === 0 && parenDepth === 0 && /^from\s+["']/.test(src.slice(j, j + 16)) && (j === 0 || !/[A-Za-z0-9_$]/.test(src[j - 1]))) {
             sawFrom = true;
             j += 4;
             continue;
           }
-          if (src[j] === ';' && braceDepth === 0) { j++; break; }
-          if (src[j] === '\n' && braceDepth === 0) {
+          if (src[j] === ';' && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) { j++; break; }
+          if (src[j] === '\n' && braceDepth === 0 && brackDepth === 0 && parenDepth === 0) {
             const look = skipWs(j + 1);
-            if (!src.startsWith('from', look) && src[look] !== '{' && src[look] !== '}' && !sawFrom) break;
+            if (!/^from\s+["']/.test(src.slice(look, look + 16)) && src[look] !== '{' && !sawFrom) break;
           }
           j++;
         }
         rangesToBlank.push([i, j]);
         i = j;
+        atStmtStart = true;
         continue;
       }
       // Case 2: `import { ... } from '...'` / `export { ... } from '...'` with inline `type Foo` specifiers
@@ -625,7 +690,6 @@ function stripTypeOnlyImports(src) {
             if (parts.length > 0 && valueParts.length === 0) {
               rangesToBlank.push([i, end]);
             } else if (valueParts.length < parts.length) {
-              // Blank only the `type ...` specifiers in place.
               let cursor = afterKw + 1;
               for (const seg of inner.split(',')) {
                 const segStart = cursor;
@@ -635,11 +699,13 @@ function stripTypeOnlyImports(src) {
               }
             }
             i = end;
+            atStmtStart = true;
             continue;
           }
         }
       }
     }
+    atStmtStart = false;
     i++;
   }
   if (rangesToBlank.length === 0) return src;
@@ -812,16 +878,24 @@ function scanCodeStringLiterals(src, lang) {
   while (i < n) {
     const ch = src[i];
     if (ch === ';' || ((ch === '{' || ch === '}') && lang !== 'swift')) {
-      if (ch === '{') braceDepth++;
-      else if (ch === '}' && braceDepth > 0) braceDepth--;
-      stmtStart = i + 1;
+      if (ch === '{') {
+        const prevStmt = src.slice(stmtStart, i).trimStart();
+        braceDepth++;
+        if (!/^(?:import|export)\b/.test(prevStmt)) stmtStart = i + 1;
+      } else if (ch === '}') {
+        if (braceDepth > 0) braceDepth--;
+        if (!/^\s*from\b/.test(src.slice(i + 1, i + 24))) stmtStart = i + 1;
+      } else {
+        stmtStart = i + 1;
+      }
       i++;
       continue;
     }
     if (ch === '\n' && braceDepth === 0) {
-      // Advance statement boundary only when the line does not end mid-import/export continuation.
+      // Advance statement boundary unless line ends mid-import/export or next line begins with `from`.
       const tail = src.slice(stmtStart, i).trim();
-      if (tail && !/\b(?:import|export|from)\s*$/.test(tail) && !/[{,]$/.test(tail)) {
+      const nextLineStartsFrom = /^\s*from\b/.test(src.slice(i + 1, i + 24));
+      if (tail && !nextLineStartsFrom && !/\b(?:import|export|from)\s*$/.test(tail) && !/[{,]$/.test(tail)) {
         stmtStart = i + 1;
       }
       i++;
@@ -864,7 +938,7 @@ function scanCodeStringLiterals(src, lang) {
       }
       const before = src.slice(Math.max(0, start - 256), start);
       const stmtBefore = src.slice(stmtStart, start);
-      const after = src.slice(i, Math.min(n, i + 16));
+      const after = src.slice(i, Math.min(n, i + 32));
       hits.push({ before, stmtBefore, value: unescapeLiteral(raw), after, quote: q });
       continue;
     }
@@ -918,12 +992,15 @@ function extractArtifactKeys(repoRoot, rel, readErrors) {
   return null;
 }
 
-function isJsImportOrRequire(hit, targetRe) {
+function isJsImportOrRequire(hit, targetRe, { isTs = false } = {}) {
   if (!targetRe.test(hit.value)) return false;
   const stmt = (hit.stmtBefore ?? hit.before).trimStart();
-  if (/(?:^|[^A-Za-z0-9_$])typeof\s+import\s*\(\s*$/.test(hit.before)) return false;
+  if (isTs && /(?:^|[^A-Za-z0-9_$])typeof\s+import\s*\(\s*$/.test(hit.before)) return false;
   if (/(?:^|[^A-Za-z0-9_$])(?:import|require)\s*\(\s*$/.test(hit.before)) {
-    return /^\s*[,)]/.test(hit.after);
+    if (!/^\s*[,)]/.test(hit.after)) return false;
+    // Reject TS type queries like `import('./mod').SpinaAdaptiveLayout` (runtime Promise has only .then/.catch/.finally).
+    if (isTs && /^\s*\)\s*\.\s*(?!then\b|catch\b|finally\b)[A-Za-z_$]/.test(hit.after)) return false;
+    return true;
   }
   if (/^import\s+$/.test(stmt)) return true;
   if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
@@ -943,6 +1020,8 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   const isHtml = rel.endsWith('.html');
   const isXml = XML_EXT_RE.test(rel);
   const isJs = JS_MODULE_EXT_RE.test(rel);
+  const isTs = /\.(?:ts|tsx|ets)$/.test(rel);
+  const jsOpts = { isTs };
 
   if (base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt') {
     return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`)) : 0;
@@ -965,7 +1044,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
         + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
         + countRegex(codeOnly, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
     }
-    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-tokens\.generated\.css$/)).length;
+    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-tokens\.generated\.css$/, jsOpts)).length;
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
     return 0;
   }
@@ -977,7 +1056,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
         + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:active-gutter|active-touch-min|active-panes|compact-height|hinge-avoidance)`))
         + countRegex(codeOnly, /\.spina-size-(?:cover|compact|medium-fold|expanded|wide)\b/);
     }
-    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated\.css$/)).length;
+    if (isJs) return lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated\.css$/, jsOpts)).length;
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
     return 0;
   }
@@ -1042,7 +1121,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
       : 0;
   }
   if (base === 'i18n.generated.json') {
-    return isJs ? lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)i18n\.generated\.json$/)).length : 0;
+    return isJs ? lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)i18n\.generated\.json$/, jsOpts)).length : 0;
   }
   if (base === 'SpinaDefaults.generated.swift' || base === 'SpinaDefaults.generated.kt' || base === 'SpinaDefaults.generated.ets' || base === 'SpinaDefaults.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaDefaults\b/) : 0;
@@ -1051,12 +1130,12 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   if (base === 'spina-defaults.generated.ts') {
     if (!isJs) return 0;
     return countRegex(codeOnly, /\bSPINA_DEFAULTS\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/)).length;
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/, jsOpts)).length;
   }
   if (base === 'SpinaKernelBridge.generated.ets') {
     if (!rel.endsWith('.ets') && !isJs) return 0;
     return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelBridge)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/)).length;
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/, jsOpts)).length;
   }
   if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaKernelBridge\b/) : 0;
@@ -1067,7 +1146,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   if (base === 'spina-kernel-bridge.generated.ts') {
     if (!isJs) return 0;
     return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelClient)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/)).length;
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, jsOpts)).length;
   }
   if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
@@ -1076,7 +1155,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   if (base === 'spina-adaptive.generated.ts') {
     if (!isJs) return 0;
     return countRegex(codeOnly, /\b(?:classifyAdaptive|SpinaAdaptive)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/)).length;
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/, jsOpts)).length;
   }
   return lang === 'toml' || lang === 'data' || lang === 'po' ? 0 : countRegex(codeOnly || stripped, new RegExp(escapeRe(base)));
 }

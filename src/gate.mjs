@@ -216,7 +216,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
           const becameDirty = !gs.dirty && postGs.dirty;
           const entryDirty = Boolean(gs.dirty || postGs.dirty);
           if (postGs.dirty) anyPostDirty = true;
-          const entryOk = exitCode === 0 && !headChanged && gs.projectRoot !== null && !(mode === 'release' && becameDirty);
+          const entryOk = exitCode === 0 && !headChanged && !(gs.inGit && gs.projectRoot === null) && !(mode === 'release' && becameDirty);
           const entryBody = {
             platform: pl,
             project_root: gs.projectRoot,
@@ -229,7 +229,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
             ran_at: new Date().toISOString(),
           };
           rendererTests.push({ ...entryBody, digest_sha256: canonicalJsonDigest(entryBody) });
-          if (gs.projectRoot === null) {
+          if (gs.inGit && gs.projectRoot === null) {
             rendererFail = true;
             errors.push(`git rev-parse --show-prefix unavailable for ${pl}; refusing reusable renderer receipt (fail closed)`);
           }
