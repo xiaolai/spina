@@ -1072,8 +1072,10 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
       'import type {',
       '  classifyAdaptive,',
       "} from '../generated/spina-adaptive.generated';",
-      'type Defaults = typeof SPINA_DEFAULTS;',
-      'type Classifier = typeof classifyAdaptive;',
+      'type Defaults<T = typeof SPINA_DEFAULTS> = T;',
+      'type Classifier<T = typeof classifyAdaptive> = T;',
+      "import { SpinaAdaptiveLayout } from '../generated/spina-adaptive.generated';",
+      'export type LayoutAlias = SpinaAdaptiveLayout;',
       "type Layout = import('../generated/spina-adaptive.generated').SpinaAdaptiveLayout;",
       "type Messages = typeof import('../generated/i18n.generated.json');",
       'export type { Defaults, Classifier, Layout, Messages };',
@@ -1091,12 +1093,13 @@ test('Regression [R1-AUDIT]: Apple variance/consumption isolation, real git trai
       assert.ok(r3BadCons.errors.some((e) => e.includes(art)), `R3 must reject ${art}: ${r3BadCons.errors.join('; ')}`);
     }
 
-    // Valid uppercase @IMPORT, tuple [from: number] before import, named import/from newline, and .mjs typeof import() must PASS
+    // Valid uppercase @IMPORT, tuple [from: number], Object.is, require().messages, named import/from newline, and .mjs typeof import() must PASS
     wf(r3Web, 'web/src/app.ts', [
       'export type Range = [from: number, to: number]',
       "import '../generated/spina-tokens.generated.css';",
-      "import { default as messages }",
-      "from '../generated/i18n.generated.json' with { type: 'json' };",
+      'type Is = typeof Object.is',
+      "import '../generated/spina-adaptive.generated.css';",
+      "const messages = require('../generated/i18n.generated.json').messages;",
       "const msg = 'import type';",
       "import { SPINA_DEFAULTS } from '../generated/spina-defaults.generated';",
       "import { SPINA_ADAPTIVE_BREAKPOINTS_PX } from '../generated/spina-adaptive.generated';",

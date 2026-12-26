@@ -573,6 +573,31 @@ function stripTypeOnlyImports(src) {
     if (src[end] === ';') end++;
     return end;
   };
+  const skipAngleGroup = (pos) => {
+    if (src[pos] !== '<') return pos;
+    let j = pos + 1;
+    let d = 1;
+    while (j < n && d > 0) {
+      const c = src[j];
+      if (c === '"' || c === "'" || c === '`') { j = readStr(j); continue; }
+      if (c === '<') d++;
+      else if (c === '>') d--;
+      j++;
+    }
+    return d === 0 ? j : pos;
+  };
+  const matchTypeAliasHeader = (pos) => {
+    const m = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(pos));
+    if (!m) return null;
+    let p = skipWs(pos + m[0].length);
+    if (src[p] === '<') {
+      const afterAngle = skipAngleGroup(p);
+      if (afterAngle === p) return null;
+      p = skipWs(afterAngle);
+    }
+    if (src[p] === '=' && src[p + 1] !== '=') return p + 1;
+    return null;
+  };
   const scanTypeAliasEnd = (pos) => {
     let j = pos;
     let braceD = 0;
@@ -595,7 +620,7 @@ function stripTypeOnlyImports(src) {
         if (c === ';') return j + 1;
         if (c === '\n') {
           const prevSlice = src.slice(Math.max(0, j - 16), j).trimEnd();
-          const contPrev = /[=|&,:?]$/.test(prevSlice) || /\b(?:extends|typeof|keyof|readonly|is|in|infer)$/.test(prevSlice);
+          const contPrev = /[=|&,:?]$/.test(prevSlice) || /(?<![A-Za-z0-9_$.])(?:extends|typeof|keyof|readonly|is|in|infer)$/.test(prevSlice);
           const nextIdx = skipWs(j + 1);
           const contNext = /^[|&?:]/.test(src.slice(nextIdx, nextIdx + 1));
           if (!contPrev && !contNext) return j;
@@ -614,11 +639,11 @@ function stripTypeOnlyImports(src) {
     const isKw = (kw) => src.startsWith(kw, i)
       && (i === 0 || !/[A-Za-z0-9_$]/.test(src[i - 1]))
       && !/[A-Za-z0-9_$]/.test(src[i + kw.length] ?? '');
-    // Case 0: standalone `type Name<T> = ...` (non-exported TS/ArkTS type alias)
+    // Case 0: standalone `type Name<T = ...> = ...` (non-exported TS/ArkTS type alias)
     if (atStmtStart && isKw('type')) {
-      const m = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*<[^=\n]*>)?\s*=(?!=)/.exec(src.slice(i));
-      if (m) {
-        const end = scanTypeAliasEnd(i + m[0].length);
+      const rhs = matchTypeAliasHeader(i);
+      if (rhs !== null) {
+        const end = scanTypeAliasEnd(rhs);
         rangesToBlank.push([i, end]);
         i = end;
         atStmtStart = true;
@@ -628,12 +653,12 @@ function stripTypeOnlyImports(src) {
     if (isKw('import') || isKw('export')) {
       const kwEnd = i + 6;
       const afterKw = skipWs(kwEnd);
-      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` / `export type Name = ...`
+      // Case 1: `import type ... from '...'` / `export type { ... } from '...'` / `export type Name<T = ...> = ...`
       if (src.startsWith('type', afterKw) && /[\s{*'"`]/.test(src[afterKw + 4] ?? '')) {
         if (src.startsWith('export', i)) {
-          const aliasM = /^type\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*<[^=\n]*>)?\s*=(?!=)/.exec(src.slice(afterKw));
-          if (aliasM) {
-            const end = scanTypeAliasEnd(afterKw + aliasM[0].length);
+          const rhs = matchTypeAliasHeader(afterKw);
+          if (rhs !== null) {
+            const end = scanTypeAliasEnd(rhs);
             rangesToBlank.push([i, end]);
             i = end;
             atStmtStart = true;
@@ -992,20 +1017,32 @@ function extractArtifactKeys(repoRoot, rel, readErrors) {
   return null;
 }
 
-function isJsImportOrRequire(hit, targetRe, { isTs = false } = {}) {
+function isJsImportOrRequire(hit, targetRe, { isTs = false, runtimeExports = null } = {}) {
   if (!targetRe.test(hit.value)) return false;
   const stmt = (hit.stmtBefore ?? hit.before).trimStart();
   if (isTs && /(?:^|[^A-Za-z0-9_$])typeof\s+import\s*\(\s*$/.test(hit.before)) return false;
-  if (/(?:^|[^A-Za-z0-9_$])(?:import|require)\s*\(\s*$/.test(hit.before)) {
+  const isDynImport = /(?:^|[^A-Za-z0-9_$])import\s*\(\s*$/.test(hit.before);
+  const isRequire = /(?:^|[^A-Za-z0-9_$])require\s*\(\s*$/.test(hit.before);
+  if (isDynImport || isRequire) {
     if (!/^\s*[,)]/.test(hit.after)) return false;
-    // Reject TS type queries like `import('./mod').SpinaAdaptiveLayout` (runtime Promise has only .then/.catch/.finally).
-    if (isTs && /^\s*\)\s*\.\s*(?!then\b|catch\b|finally\b)[A-Za-z_$]/.test(hit.after)) return false;
+    // Reject TS type queries like `import('./mod').SpinaAdaptiveLayout` (dynamic import returns a Promise, not require()).
+    if (isTs && isDynImport && /^\s*\)\s*\.\s*(?!then\b|catch\b|finally\b)[A-Za-z_$]/.test(hit.after)) return false;
     return true;
   }
   if (/^import\s+$/.test(stmt)) return true;
   if (/(?:^|[^A-Za-z0-9_$])from\s+$/.test(hit.before)) {
     if (/^(?:import|export)\s+type\b/.test(stmt)) return false;
-    return /^(?:import|export)\b/.test(stmt);
+    if (!/^(?:import|export)\b/.test(stmt)) return false;
+    // For typed generated TS/ETS modules, ignore named-only imports that contain zero runtime value exports
+    // (e.g. `import { SpinaAdaptiveLayout } from '...'; export type Layout = SpinaAdaptiveLayout;`).
+    if (isTs && runtimeExports) {
+      const namedM = /^(?:import|export)\s*\{([^}]*)\}\s*from\s+$/.exec(stmt);
+      if (namedM) {
+        const names = namedM[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean);
+        return names.some((nm) => runtimeExports.has(nm));
+      }
+    }
+    return true;
   }
   return false;
 }
@@ -1129,13 +1166,15 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   if (base === 'spina_defaults.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_defaults\b/) : 0;
   if (base === 'spina-defaults.generated.ts') {
     if (!isJs) return 0;
+    const rt = new Set(['SPINA_DEFAULTS']);
     return countRegex(codeOnly, /\bSPINA_DEFAULTS\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/, jsOpts)).length;
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-defaults\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
   }
   if (base === 'SpinaKernelBridge.generated.ets') {
     if (!rel.endsWith('.ets') && !isJs) return 0;
+    const rt = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS', 'SpinaKernelBridge']);
     return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelBridge)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/, jsOpts)).length;
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)SpinaKernelBridge\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { ...jsOpts, runtimeExports: rt })).length;
   }
   if (base === 'SpinaKernelBridge.generated.swift' || base === 'SpinaKernelBridge.generated.kt' || base === 'SpinaKernelBridge.g.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaKernelBridge\b/) : 0;
@@ -1145,8 +1184,9 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   }
   if (base === 'spina-kernel-bridge.generated.ts') {
     if (!isJs) return 0;
-    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS|SpinaKernelClient)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, jsOpts)).length;
+    const rt = new Set(['SPINA_KERNEL_ABI_VERSION', 'SPINA_KERNEL_SYMBOLS']);
+    return countRegex(codeOnly, /\b(?:SPINA_KERNEL_ABI_VERSION|SPINA_KERNEL_SYMBOLS)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
   }
   if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.ets' || base === 'SpinaAdaptive.generated.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
@@ -1154,8 +1194,9 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
   if (base === 'spina-adaptive.generated.ts') {
     if (!isJs) return 0;
-    return countRegex(codeOnly, /\b(?:classifyAdaptive|SpinaAdaptive)\b/)
-      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/, jsOpts)).length;
+    const rt = new Set(['SPINA_ADAPTIVE_BREAKPOINTS_PX', 'SPINA_COMPACT_HEIGHT_MAX_PX', 'tierSpecFor', 'classifyAdaptive', 'SpinaAdaptive']);
+    return countRegex(codeOnly, /\b(?:classifyAdaptive|tierSpecFor|SPINA_ADAPTIVE_BREAKPOINTS_PX|SPINA_COMPACT_HEIGHT_MAX_PX|SpinaAdaptive)\b/)
+      + lits.filter((h) => isJsImportOrRequire(h, /(?:^|\/)spina-adaptive\.generated(?:\.[cm]?[jt]s)?$/, { ...jsOpts, runtimeExports: rt })).length;
   }
   return lang === 'toml' || lang === 'data' || lang === 'po' ? 0 : countRegex(codeOnly || stripped, new RegExp(escapeRe(base)));
 }
