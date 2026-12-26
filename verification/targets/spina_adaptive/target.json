@@ -6,17 +6,17 @@
   "ensures_clauses": 56,
   "zero_proof_escapes": true,
   "oracle_passed": true,
-  "oracle_sha256": "f945d006d151abf0d16a2716a76eb4923312b724f29ebcf932760c0b969beac8",
-  "oracle_completed_at": "2026-12-25T08:43:11.885122Z",
-  "vectors_frozen_at": "2026-12-25T08:43:23.707406Z",
-  "oracle_scenarios_total": 86,
-  "oracle_scenarios_passed": 86,
-  "binary_sha256": "70fe697ab54dd50af327e18383d768f02ae7b0f9e9afce8e4c474011f5837b3a",
-  "vectors_sha256": "40d575ae7b893bf47d40a4c7d7ce9579fc16624c46513919ee90c68cae2ee63e",
+  "oracle_sha256": "738e28ae34b2ce812d43221b422585ac105351248691a3f674ab8a4db0db0301",
+  "oracle_completed_at": "2026-12-26T01:25:16.188757Z",
+  "vectors_frozen_at": "2026-12-26T01:25:29.663170Z",
+  "oracle_scenarios_total": 90,
+  "oracle_scenarios_passed": 90,
+  "binary_sha256": "6edb5c781aed9abd9712f9b11c315925749f7c77d7b96f529ff589173702acb4",
+  "vectors_sha256": "c3162ca8fec4f2a708e4925929656112f80a8b51e5311e535326d7e8da6201af",
   "vector_count": 135,
   "inputs": {
     "BUILD.bazel": "ae813d2267e2e5079d439daef2e9294803ebfbb49166cb032cb1d1b45b0506a0",
-    "src/main.rt": "613284b3b6d14a2c33320d41c1476ab054a9ee62f52473bff10032ec84ebdeb8",
+    "src/main.rt": "73fea319a23988423bb808c6d2d03d86a8055eac9b4c6a8993dd840c0a687dd2",
     "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
   },
   "negative_controls": [
@@ -99,6 +99,16 @@
       "title": "Same-line adaptive API masks device hardcode",
       "caught_by_antt": true,
       "diagnostic": "error: `adaptive_guard_decision` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc09_book_compact_allows_single_pane",
+      "invariant": "SPINA_ADAPTIVE_POSTURE",
+      "fn": "adaptive_effective_panes",
+      "old": "(posture == 2) & (1 <= tier) & (base_panes < 2)",
+      "new": "(posture == 2) & (2 <= tier) & (base_panes < 2)",
+      "title": "Book posture on compact tier (>=375) drops to 1 pane instead of BookDual 2-pane",
+      "caught_by_antt": true,
+      "diagnostic": "error: `adaptive_effective_panes` has goals that its tactic doesn't prove"
     }
   ]
 }

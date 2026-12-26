@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prove verification/targets/spina_adaptive Rattle/AnTT contracts on Linux x86-64,
-execute all 8 AnTT negative controls, run independent oracle.py --binary BEFORE
+execute all 9 AnTT negative controls, run independent oracle.py --binary BEFORE
 freezing vectors (INV_ORACLE_BEFORE_FREEZE), and emit vectors.json,
 vectors.json.sha256, target.json, proof_receipt.json, and atlas/loop_map.md.
 """
@@ -92,6 +92,14 @@ NEGATIVE_CONTROLS = [
         "old": "} else if is_hardcode == 1 {\n        1\n    } else if is_adaptive_api == 1 {\n        4",
         "new": "} else if is_adaptive_api == 1 {\n        4\n    } else if is_hardcode == 1 {\n        1",
         "title": "Same-line adaptive API masks device hardcode",
+    },
+    {
+        "id": "nc09_book_compact_allows_single_pane",
+        "invariant": "SPINA_ADAPTIVE_POSTURE",
+        "fn": "adaptive_effective_panes",
+        "old": "(posture == 2) & (1 <= tier) & (base_panes < 2)",
+        "new": "(posture == 2) & (2 <= tier) & (base_panes < 2)",
+        "title": "Book posture on compact tier (>=375) drops to 1 pane instead of BookDual 2-pane",
     },
 ]
 

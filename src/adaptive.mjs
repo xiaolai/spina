@@ -50,7 +50,7 @@ export function adaptiveValidateTierSpec(tier, paneCount, density, gutter, minTo
 export function adaptiveEffectivePanes(tier, posture, basePanes) {
   if (tier === 0) return 1;
   if (posture === 1) return 2;
-  if (posture === 2 && tier >= 2 && basePanes < 2) return 2;
+  if (posture === 2 && tier >= 1 && basePanes < 2) return 2;
   if (basePanes < 1) return 1;
   if (basePanes > 3) return 3;
   return basePanes;

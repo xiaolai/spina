@@ -54,7 +54,7 @@ def expected_effective_panes(tier: int, posture: int, base: int) -> int:
         return 1
     if posture == 1:
         return 2
-    if posture == 2 and tier >= 2 and base < 2:
+    if posture == 2 and tier >= 1 and base < 2:
         return 2
     return max(1, min(3, base))
 
@@ -130,7 +130,11 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
     ("panes_wide_tabletop", 4, [4, 1, 3], expected_effective_panes(4, 1, 3)),
     ("panes_medium_book_1", 4, [2, 2, 1], expected_effective_panes(2, 2, 1)),
     ("panes_wide_book_3", 4, [4, 2, 3], expected_effective_panes(4, 2, 3)),
+    ("panes_cover_book_1", 4, [0, 2, 1], expected_effective_panes(0, 2, 1)),
+    ("panes_cover_book_2", 4, [0, 2, 2], expected_effective_panes(0, 2, 2)),
     ("panes_compact_book_1", 4, [1, 2, 1], expected_effective_panes(1, 2, 1)),
+    ("panes_compact_book_2", 4, [1, 2, 2], expected_effective_panes(1, 2, 2)),
+    ("panes_compact_book_3", 4, [1, 2, 3], expected_effective_panes(1, 2, 3)),
     ("panes_expanded_flat_2", 4, [3, 0, 2], expected_effective_panes(3, 0, 2)),
     # Tag 5: hinge avoidance
     ("hinge_flat", 5, [0], expected_hinge_avoidance(0)),

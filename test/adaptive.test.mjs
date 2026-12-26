@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
-import { defaultAdaptiveDoc, validateAdaptiveContract } from '../src/adaptive.mjs';
+import { adaptiveEffectivePanes, defaultAdaptiveDoc, validateAdaptiveContract } from '../src/adaptive.mjs';
 import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 import { runGen } from '../src/gen.mjs';
@@ -219,6 +219,46 @@ test('INV_ADAPTIVE_NO_DEVICE_HARDCODE catches all 6 surfaces (incl. obfuscated &
     assert.ok(!badFiles.has('apple/Sources/RawLiteral.swift'), 'Swift raw literal \\( must not false-positive');
     const surfaces = new Set(badRes.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings.map((f) => f.surface));
     assert.deepEqual([...surfaces].sort(), ['android', 'apple', 'harmony', 'linux', 'web', 'windows']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('BookDual (#3214 / Decision #410): book posture && sizeClass >= compact (375+) resolves to 2-pane across model and all 8 codegen outputs', () => {
+  // Model behavior across tiers (0=cover, 1=compact, 2=medium_fold, 3=expanded, 4=wide; posture 2=book)
+  assert.equal(adaptiveEffectivePanes(0, 2, 1), 1, 'cover (<375) stays 1-pane in book posture');
+  assert.equal(adaptiveEffectivePanes(0, 2, 2), 1, 'cover (<375) clamps to 1-pane even with base=2');
+  assert.equal(adaptiveEffectivePanes(1, 2, 1), 2, 'compact (375+) + book -> 2-pane BookDual');
+  assert.equal(adaptiveEffectivePanes(1, 2, 0), 2, 'compact + book with base=0 -> 2-pane BookDual');
+  assert.equal(adaptiveEffectivePanes(1, 2, 2), 2, 'compact + book with base=2 stays 2');
+  assert.equal(adaptiveEffectivePanes(1, 2, 3), 3, 'compact + book with base=3 stays 3');
+  assert.equal(adaptiveEffectivePanes(2, 2, 1), 2, 'medium_fold + book with base=1 -> 2-pane');
+  assert.equal(adaptiveEffectivePanes(3, 2, 2), 2, 'expanded + book stays 2-pane');
+  assert.equal(adaptiveEffectivePanes(4, 2, 3), 3, 'wide (>=1200) + book preserves 3-pane');
+  assert.equal(adaptiveEffectivePanes(1, 0, 1), 1, 'compact + flat stays 1-pane');
+
+  const root = mkTmp();
+  const appDir = path.join(root, 'bookdual-adp');
+  try {
+    assert.equal(runCli(['init', 'bookdual-adp', '--dir', appDir, '--all', '--adaptive']).status, 0);
+    const rf = (rel) => fs.readFileSync(path.join(appDir, rel), 'utf8');
+
+    assert.match(rf('apple/Generated/SpinaAdaptive.generated.swift'), /else if posture == \.book && sizeClass >= \.compact && spec\.paneCount < 2 \{ panes = 2 \}/);
+    assert.match(rf('android/generated/SpinaAdaptive.generated.kt'), /posture == SpinaPosture\.BOOK && sizeClass\.tierIndex >= 1 && spec\.paneCount < 2 -> 2/);
+    assert.match(rf('harmony/generated/SpinaAdaptive.generated.ets'), /else if \(posture === SpinaPosture\.BOOK && sizeClass >= SpinaSizeClass\.COMPACT && tier\.paneCount < 2\) \{ panes = 2; \}/);
+    assert.match(rf('windows/Generated/SpinaAdaptive.generated.cs'), /posture == SpinaPosture\.Book && \(int\)sizeClass >= 1 && tier\.PaneCount < 2/);
+    assert.match(rf('linux/generated/spina_adaptive.rs'), /posture == SpinaPosture::Book && size_class >= SpinaSizeClass::Compact && spec\.pane_count < 2 \{ 2 \}/);
+    assert.match(rf('web/generated/spina-adaptive.generated.ts'), /posture === 'book' && rank >= 1 && tier\.paneCount < 2 \? 2/);
+
+    const gtkCss = rf('linux/generated/spina-adaptive.generated.css');
+    assert.doesNotMatch(gtkCss, /@media\b/);
+    assert.match(gtkCss, /window\.spina-posture-book\.spina-size-compact \{ --[^}]+-active-panes: 2; \}/);
+    assert.doesNotMatch(gtkCss, /window\.spina-posture-book\.spina-size-cover/);
+
+    const webCss = rf('web/generated/spina-adaptive.generated.css');
+    assert.match(webCss, /\[data-spina-posture="book"\]\[data-spina-size-class="compact"\] \{ --[^}]+-active-panes: 2; \}/);
+    assert.match(webCss, /@media \(min-width: 375px\) and \(width < 600px\) \{ \[data-spina-posture="book"\]:not\(\[data-spina-size-class\]\) \{ --[^}]+-active-panes: 2; \} \}/);
+    assert.doesNotMatch(webCss, /\[data-spina-posture="book"\]\[data-spina-size-class="cover"\]/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

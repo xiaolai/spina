@@ -51,13 +51,25 @@
   {
     "id": "m09_book_min_one_pane",
     "file": "src/adaptive.mjs",
-    "old": "if (posture === 2 && tier >= 2 && basePanes < 2) return 2;",
-    "new": "if (posture === 2 && tier >= 2 && basePanes < 1) return 2;"
+    "old": "if (posture === 2 && tier >= 1 && basePanes < 2) return 2;",
+    "new": "if (posture === 2 && tier >= 1 && basePanes < 1) return 2;"
   },
   {
     "id": "m10_guard_adaptive_masks_hardcode",
     "file": "src/check-adaptive.mjs",
     "old": "  if (isDeviceHardcode === 1) return 1;\n  if (isAdaptiveApi === 1) return 4;",
     "new": "  if (isAdaptiveApi === 1) return 4;\n  if (isDeviceHardcode === 1) return 1;"
+  },
+  {
+    "id": "m11_book_compact_single_pane",
+    "file": "src/adaptive.mjs",
+    "old": "if (posture === 2 && tier >= 1 && basePanes < 2) return 2;",
+    "new": "if (posture === 2 && tier >= 2 && basePanes < 2) return 2;"
+  },
+  {
+    "id": "m12_cover_book_breaks_single_pane",
+    "file": "src/adaptive.mjs",
+    "old": "if (tier === 0) return 1;",
+    "new": "if (tier === 0 && posture !== 2) return 1;"
   }
 ]
