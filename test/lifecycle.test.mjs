@@ -312,6 +312,27 @@ test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. s
     const failOut = JSON.parse(failRes.stdout);
     assert.equal(failOut.ok, false);
     assert.ok(failOut.errors.some((e) => /target discovery failed/i.test(e)));
+
+    // Filesystem inspection errors (EACCES) during rustlib scanning MUST fail closed (never treated as missing target).
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      fs.writeFileSync(fakeRustc, `#!/bin/sh\nif [ "$1" = "--print" ] && [ "$2" = "sysroot" ]; then\n  printf '%s\\n' '${fakeSysroot}'\n  exit 0\nfi\nexec '${realRustc}' "$@"\n`, { mode: 0o755 });
+      const hostLibDir = path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib');
+      fs.chmodSync(hostLibDir, 0o000);
+      try {
+        const permProbe = JSON.parse(execFileSync(
+          path.join(fakeBin, 'node'),
+          ['--input-type=module', '-e', `import { probeLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'cell-matrix.mjs'))}; console.log(JSON.stringify(probeLocalRustTargets()));`],
+          { encoding: 'utf8', env: cleanGitEnv({ PATH: minPath }) },
+        ).trim());
+        assert.equal(permProbe.ok, false);
+        assert.match(permProbe.error, /EACCES|permission/i);
+        const permRes = runCli(['abi', 'build', '--dir', dir, '--json'], { env: { PATH: minPath } });
+        assert.equal(permRes.status, 1);
+        assert.equal(JSON.parse(permRes.stdout).ok, false);
+      } finally {
+        fs.chmodSync(hostLibDir, 0o755);
+      }
+    }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

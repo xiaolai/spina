@@ -67,18 +67,20 @@ export function probeLocalRustTargets() {
     }
   }
   if (!hasRustc) return { ok: true, targets: [], error: null };
+  const isAbsentErr = (err) => err && (err.code === 'ENOENT' || err.code === 'ENOTDIR');
   const isDirFollow = (p) => {
-    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+    try { return fs.statSync(p).isDirectory(); }
+    catch (err) { if (isAbsentErr(err)) return false; throw err; }
   };
   const isFileFollow = (p) => {
-    try { return fs.statSync(p).isFile(); } catch { return false; }
+    try { return fs.statSync(p).isFile(); }
+    catch (err) { if (isAbsentErr(err)) return false; throw err; }
   };
   const hasStd = (libDir) => {
-    try {
-      return fs.readdirSync(libDir).some((f) => /^libstd-[^/]+\.rlib$/.test(f) && isFileFollow(path.join(libDir, f)));
-    } catch {
-      return false;
-    }
+    let entries;
+    try { entries = fs.readdirSync(libDir); }
+    catch (err) { if (isAbsentErr(err)) return false; throw err; }
+    return entries.some((f) => /^libstd-[^/]+\.rlib$/.test(f) && isFileFollow(path.join(libDir, f)));
   };
   try {
     const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 }).trim();
