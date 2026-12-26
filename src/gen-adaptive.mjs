@@ -440,6 +440,7 @@ function emitWebCss(prefix, spec, sha) {
   const lines = [
     generatedBanner(sha, 'css', 'adaptive'),
     ':root {',
+    '  color-scheme: light dark;',
     ...spec.tiers.map((t) => `  --${prefix}-bp-${KEBAB_TIER[t.id]}-px: ${t.min_width}px;`),
     `  --${prefix}-compact-height-max-px: ${spec.compact_height_max}px;`,
     `  --${prefix}-active-gutter: ${spec.tiers[0].gutter}px;`,
@@ -457,6 +458,7 @@ function emitWebCss(prefix, spec, sha) {
     '[data-spina-posture="book"] { --' + prefix + '-hinge-avoidance: 1; }',
     ...spec.tiers.slice(1).map((t) => `[data-spina-posture="book"][data-spina-size-class="${t.id}"] { --${prefix}-active-panes: 2; }`),
     `@media (min-width: ${spec.tiers[1].min_width}px) { [data-spina-posture="book"]:not([data-spina-size-class]) { --${prefix}-active-panes: 2; } }`,
+    '@media (prefers-color-scheme: dark) { :root { color-scheme: dark; } }',
     '',
   ];
   return lines.join('\n');

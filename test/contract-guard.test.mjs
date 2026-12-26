@@ -694,3 +694,23 @@ test('Regression [P1/P2]: Rust consumption requires spina_defaults/spina_adaptiv
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Regression [WEB-COLOR-SCHEME]: web CSS emits color-scheme: light dark and dark media query; GTK4 CSS stays clean', () => {
+  const root = mkTmp();
+  try {
+    const dir = initGitApp(root, 'css-scheme-app', ['--archetype', 'daemon', '--platforms', 'linux,web']);
+    const webTok = fs.readFileSync(path.join(dir, 'web/generated/spina-tokens.generated.css'), 'utf8');
+    const webAdp = fs.readFileSync(path.join(dir, 'web/generated/spina-adaptive.generated.css'), 'utf8');
+    const gtkTok = fs.readFileSync(path.join(dir, 'linux/generated/spina-tokens.generated.css'), 'utf8');
+    const gtkAdp = fs.readFileSync(path.join(dir, 'linux/generated/spina-adaptive.generated.css'), 'utf8');
+
+    assert.match(webTok, /:root\s*\{[^}]*color-scheme:\s*light dark;/);
+    assert.match(webTok, /@media\s*\(prefers-color-scheme:\s*dark\)/);
+    assert.match(webAdp, /:root\s*\{[^}]*color-scheme:\s*light dark;/);
+    assert.match(webAdp, /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{\s*color-scheme:\s*dark;\s*\}\s*\}/);
+    assert.doesNotMatch(gtkTok, /color-scheme|@media/);
+    assert.doesNotMatch(gtkAdp, /color-scheme|@media/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

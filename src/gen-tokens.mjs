@@ -347,7 +347,7 @@ export function generateTokens(config, tokensDoc, tokensSha256) {
     outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
   }
   if (platforms.has('web')) {
-    const web = [generatedBanner(tokensSha256, 'css', 'tokens'), ...renderCssVars(parsed, appPrefix, cssOpts)].join('\n');
+    const web = [generatedBanner(tokensSha256, 'css', 'tokens'), ...renderCssVars(parsed, appPrefix, { ...cssOpts, colorScheme: 'light dark' })].join('\n');
     outputs.push({ relPath: `${p.web}/generated/spina-tokens.generated.css`, content: web });
   }
   return outputs;
