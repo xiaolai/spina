@@ -1,0 +1,1551 @@
+#!/usr/bin/env node
+/**
+ * Faber Thin Out-of-Process Blade: `spina.contracts`
+ * Single self-contained zero-dependency Node ESM file (zero relative imports, zero subprocesses).
+ * Designed for maximum macOS Seatbelt lockdown:
+ *   permissions: { fs: "read-packet-only", network: false, exec: false }
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BLADE_ID = 'spina.contracts';
+const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
+const MAX_JSON_DEPTH = 64;
+const MAX_ANCHOR_BYTES = 512;
+const MAX_OVERLAYS = 200;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const VARIANCE_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
+const CONTRACT_KEY_RE = /^[a-zA-Z0-9_.-]+$/;
+const GLOB_META_RE = /[*?[\]{}]/;
+
+const ALL_PLATFORMS = new Set(['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web']);
+const KNOWN_INVARIANTS = [
+  'INV_SPINA_CLEAN_GEN',
+  'INV_ONE_OWNER_RATCHET',
+  'INV_RT_AND_WIRING_ISOLATION',
+  'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
+  'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
+  'INV_VARIANCE_HONESTY',
+  'INV_CONTRACT_CONSUMPTION',
+  'INV_NO_SILENT_SKIP',
+];
+const COMPARE_MODES = new Set(['single', 'side-by-side', 'overlay', 'wipe', 'a-b-audio', 'structural', 'playback']);
+const RECEIPT_REQUIRED_KEYS = [
+  'schema_version', 'repo_sha', 'dirty', 'spina_version', 'contract_sha256',
+  'mode', 'verdict', 'invariant_fail', 'cell_counts', 'unprovisioned_cells', 'digest_sha256',
+];
+const RECEIPT_ALLOWED_KEYS = new Set([...RECEIPT_REQUIRED_KEYS, 'renderer_tests']);
+const GATE_VERDICTS = new Set(['PASS', 'FAIL', 'PASS_WITH_UNPROVISIONED']);
+const RATCHET_ALLOWED_KEYS = new Set(['schema_version', 'store_files', 'store_aggregates', 'go_files']);
+const RATCHET_CEILINGS = { store_files: 500, store_aggregates: 1200, go_files: 1000 };
+const VARIANCE_TOP_KEYS = new Set(['schema_version', 'variances']);
+const VARIANCE_ENTRY_KEYS = new Set(['id', 'platform', 'files', 'contract_key', 'reason', 'permanent', 'review_by']);
+
+const BINARY_PREFIXES = [
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46]), // ELF
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), // PNG
+  Buffer.from('%PDF-', 'ascii'),
+  Buffer.from('GIF8', 'ascii'),
+  Buffer.from([0xff, 0xd8, 0xff]), // JPEG
+  Buffer.from([0x50, 0x4b, 0x03, 0x04]), // ZIP
+  Buffer.from([0xfe, 0xed, 0xfa, 0xce]), // Mach-O BE 32
+  Buffer.from([0xce, 0xfa, 0xed, 0xfe]), // Mach-O LE 32
+  Buffer.from([0xfe, 0xed, 0xfa, 0xcf]), // Mach-O BE 64
+  Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), // Mach-O LE 64
+  Buffer.from([0xca, 0xfe, 0xba, 0xbe]), // Mach-O Fat
+  Buffer.from('icns', 'ascii'),
+  Buffer.from('RIFF', 'ascii'),
+  Buffer.from('fLaC', 'ascii'),
+  Buffer.from('MThd', 'ascii'),
+];
+const POLYGLOT_MARKERS = [
+  Buffer.from('%PDF-', 'ascii'),
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+];
+
+const MANIFEST = JSON.parse(fs.readFileSync(new URL('./blade.json', import.meta.url), 'utf8'));
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+class BladeError extends Error {
+  constructor(code, message, exitCode = 1) {
+    super(message);
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function sha256Bytes(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function sha256String(str) {
+  return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
+}
+
+function canonicalize(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) throw new Error('JSON nesting exceeds max depth.');
+  if (Array.isArray(value)) return value.map((item) => canonicalize(item, depth + 1));
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const k of Object.keys(value).sort()) {
+      const v = value[k];
+      if (v !== undefined) out[k] = canonicalize(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function canonicalJsonDigest(value) {
+  return sha256String(JSON.stringify(canonicalize(value)));
+}
+
+function findDuplicateJsonKey(text) {
+  let i = 0;
+  const n = text.length;
+  const ws = () => {
+    while (i < n && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')) i++;
+  };
+  const readStr = () => {
+    const start = i++;
+    while (i < n) {
+      const ch = text[i];
+      if (ch === '\\') {
+        i += 2;
+      } else if (ch === '"') {
+        i++;
+        return JSON.parse(text.slice(start, i));
+      } else {
+        i++;
+      }
+    }
+    throw new Error('Unterminated JSON string');
+  };
+  const walk = (depth) => {
+    if (depth > MAX_JSON_DEPTH) throw new Error('JSON nesting exceeds max depth');
+    ws();
+    const c = text[i];
+    if (c === '"') {
+      readStr();
+      return null;
+    }
+    if (c === '{') {
+      i++;
+      const seen = new Set();
+      ws();
+      if (text[i] === '}') {
+        i++;
+        return null;
+      }
+      while (i < n) {
+        ws();
+        if (text[i] !== '"') throw new Error('Expected string key in JSON object');
+        const k = readStr();
+        if (seen.has(k)) return k;
+        seen.add(k);
+        ws();
+        if (text[i] !== ':') throw new Error('Expected ":" in JSON object');
+        i++;
+        const dup = walk(depth + 1);
+        if (dup !== null) return dup;
+        ws();
+        if (text[i] === ',') {
+          i++;
+          continue;
+        }
+        if (text[i] === '}') {
+          i++;
+          return null;
+        }
+        throw new Error('Expected "," or "}" in JSON object');
+      }
+      throw new Error('Unterminated JSON object');
+    }
+    if (c === '[') {
+      i++;
+      ws();
+      if (text[i] === ']') {
+        i++;
+        return null;
+      }
+      while (i < n) {
+        const dup = walk(depth + 1);
+        if (dup !== null) return dup;
+        ws();
+        if (text[i] === ',') {
+          i++;
+          continue;
+        }
+        if (text[i] === ']') {
+          i++;
+          return null;
+        }
+        throw new Error('Expected "," or "]" in JSON array');
+      }
+      throw new Error('Unterminated JSON array');
+    }
+    while (i < n && !/[\s,\]}]/.test(text[i])) i++;
+    return null;
+  };
+  return walk(0);
+}
+
+function isBinarySpoof(buf) {
+  if (!buf || buf.length === 0) return true;
+  if (buf.includes(0x00)) return true;
+  for (const prefix of BINARY_PREFIXES) {
+    if (buf.length >= prefix.length && buf.subarray(0, prefix.length).equals(prefix)) return true;
+  }
+  if (buf.length >= 4 && buf[0] === 0x4d && buf[1] === 0x5a) return true; // MZ
+  const head128 = buf.subarray(0, Math.min(buf.length, 128));
+  for (const marker of POLYGLOT_MARKERS) {
+    if (head128.includes(marker)) return true;
+  }
+  const head512 = buf.subarray(0, Math.min(buf.length, 512)).toString('latin1').toLowerCase();
+  if (head512.includes('<script')) return true;
+  return false;
+}
+
+function safeReadArtifact(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath || rawPath.includes('\0')) {
+    return { ok: false, reason: 'missing' };
+  }
+  let st;
+  try {
+    st = fs.lstatSync(rawPath);
+  } catch {
+    return { ok: false, reason: 'missing' };
+  }
+  if (st.isSymbolicLink()) return { ok: false, reason: 'symlink' };
+  if (!st.isFile()) return { ok: false, reason: 'not_regular_file' };
+  if (st.size === 0) return { ok: false, reason: 'empty' };
+  if (st.size > MAX_ARTIFACT_BYTES) return { ok: false, reason: 'too_large' };
+  let buf;
+  try {
+    buf = fs.readFileSync(rawPath);
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+  if (isBinarySpoof(buf)) return { ok: false, reason: 'binary_spoof' };
+  let text;
+  try {
+    text = UTF8_DECODER.decode(buf);
+  } catch {
+    return { ok: false, reason: 'invalid_utf8' };
+  }
+  return { ok: true, path: path.resolve(rawPath), name: path.basename(rawPath), size: buf.length, buf, text };
+}
+
+function safeRelPath(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 420) return false;
+  if (raw.startsWith('/') || raw.startsWith('-') || raw.endsWith('/') || raw.includes('\0') || raw.includes('\\')) return false;
+  if (/^[a-zA-Z]:/.test(raw)) return false;
+  if (/[\x00-\x1f\x7f]/.test(raw)) return false;
+  const parts = raw.split('/');
+  return parts.every((p) => p !== '' && p !== '.' && p !== '..');
+}
+
+function sanitizeAnchorSeg(raw, fallback = 'unknown') {
+  const s = String(raw ?? fallback)
+    .replace(/[\x00-\x1f\x7f\\]/g, '_')
+    .replace(/\.\./g, '__')
+    .replace(/\s+/g, '_')
+    .replace(/^\/+/, '');
+  return (s || fallback).slice(0, 120);
+}
+
+function clampAnchor(uri, fallback = `ext:${BLADE_ID}:artifact`) {
+  const clean = String(uri).replace(/[\x00-\x1f\x7f]/g, '_');
+  if (Buffer.byteLength(clean, 'utf8') <= MAX_ANCHOR_BYTES) return clean;
+  // Truncate UTF-8 cleanly to stay within MAX_ANCHOR_BYTES.
+  let out = '';
+  for (const ch of clean) {
+    if (Buffer.byteLength(out + ch, 'utf8') > MAX_ANCHOR_BYTES - 3) break;
+    out += ch;
+  }
+  return out || fallback;
+}
+
+function extAnchor(rest) {
+  return clampAnchor(`ext:${BLADE_ID}:${rest}`);
+}
+
+function codeAnchor(relPath, line = 1) {
+  const safeLine = Number.isInteger(line) && line >= 1 ? line : 1;
+  if (!safeRelPath(relPath) || relPath.includes(':')) return null;
+  const candidate = `code:${relPath}:${safeLine}-${safeLine}`;
+  if (Buffer.byteLength(candidate, 'utf8') > MAX_ANCHOR_BYTES) return null;
+  return candidate;
+}
+
+function parseFileAnchorFromError(errText, fallbackAnchor) {
+  const msg = String(errText || '');
+  const driftMatch = /^Byte-diff drift in generated artifact:\s*(.+)$/.exec(msg);
+  if (driftMatch) {
+    const rel = driftMatch[1].trim();
+    const c = codeAnchor(rel, 1);
+    if (c) return { anchor: c, relPath: rel, kind: 'drift' };
+  }
+  const secretMatch = /pattern\s+"[^"]+"\s+matched\s+in\s+(.+)$/.exec(msg);
+  if (secretMatch) {
+    const rel = secretMatch[1].trim();
+    const c = codeAnchor(rel, 1);
+    if (c) return { anchor: c, relPath: rel, kind: 'secret-scan' };
+  }
+  const lineMatch = /\bin\s+([^\s:()"']+\/[^\s:()"']+|[^\s:()"']+\.[a-zA-Z0-9]{1,12}):(\d+)\b/.exec(msg);
+  if (lineMatch) {
+    const rel = lineMatch[1].replace(/[.,;]+$/, '');
+    const ln = Number(lineMatch[2]);
+    const c = codeAnchor(rel, ln);
+    if (c) return { anchor: c, relPath: rel, kind: 'file' };
+  }
+  const inFileMatch = /\bin\s+([^\s()"']+\/[^\s()"']+)\b/.exec(msg);
+  if (inFileMatch) {
+    const rel = inFileMatch[1].replace(/[.,;]+$/, '');
+    const c = codeAnchor(rel, 1);
+    if (c) return { anchor: c, relPath: rel, kind: 'file' };
+  }
+  return { anchor: fallbackAnchor, relPath: null, kind: 'invariant' };
+}
+
+function isStrictIsoDate(str) {
+  if (typeof str !== 'string') return false;
+  const m = ISO_DATE_RE.exec(str);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+function stripTomlComment(line) {
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = null;
+    } else if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function splitTomlArrayItems(inner) {
+  const items = [];
+  let cur = '';
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote === '"') {
+      cur += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = null;
+    } else if (quote === "'") {
+      cur += ch;
+      if (ch === "'") quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ',') {
+      const trimmed = cur.trim();
+      if (trimmed) items.push(trimmed);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = cur.trim();
+  if (tail) items.push(tail);
+  return items;
+}
+
+function parseTomlScalar(raw) {
+  const s = raw.trim();
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (/^[+-]?\d+$/.test(s)) return Number(s);
+  if (s.startsWith('"') && s.endsWith('"')) return JSON.parse(s);
+  if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1);
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return splitTomlArrayItems(inner).map(parseTomlScalar);
+  }
+  throw new Error(`Unsupported TOML value: ${s.slice(0, 48)}`);
+}
+
+function parseSimpleToml(text) {
+  const root = {};
+  let section = root;
+  const seenTables = new Set();
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  for (let idx = 0; idx < lines.length; idx++) {
+    let line = stripTomlComment(lines[idx]).trim();
+    if (!line) continue;
+    if (line.startsWith('[')) {
+      const m = /^\[([a-zA-Z0-9_.-]+)\]$/.exec(line);
+      if (!m) return { ok: false, error: `Line ${idx + 1}: invalid TOML table header` };
+      const tableName = m[1];
+      if (seenTables.has(tableName)) return { ok: false, error: `Line ${idx + 1}: duplicate TOML table [${tableName}]` };
+      seenTables.add(tableName);
+      let cursor = root;
+      const parts = tableName.split('.');
+      for (const p of parts) {
+        if (!p || p === '__proto__' || p === 'constructor' || p === 'prototype') {
+          return { ok: false, error: `Line ${idx + 1}: forbidden TOML key "${p}"` };
+        }
+        if (!Object.hasOwn(cursor, p)) cursor[p] = {};
+        if (!isPlainObject(cursor[p])) return { ok: false, error: `Line ${idx + 1}: table [${tableName}] conflicts with scalar key` };
+        cursor = cursor[p];
+      }
+      section = cursor;
+      continue;
+    }
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) return { ok: false, error: `Line ${idx + 1}: expected key = value` };
+    const key = line.slice(0, eqIdx).trim();
+    if (!/^[a-zA-Z0-9_-]+$/.test(key) || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return { ok: false, error: `Line ${idx + 1}: invalid TOML key "${key}"` };
+    }
+    if (Object.hasOwn(section, key)) return { ok: false, error: `Line ${idx + 1}: duplicate TOML key "${key}"` };
+    let valStr = line.slice(eqIdx + 1).trim();
+    if (valStr.startsWith('[') && !valStr.includes(']')) {
+      while (!valStr.endsWith(']') && idx + 1 < lines.length) {
+        idx++;
+        const cont = stripTomlComment(lines[idx]).trim();
+        if (cont) valStr += ` ${cont}`;
+      }
+    }
+    try {
+      section[key] = parseTomlScalar(valStr);
+    } catch (err) {
+      return { ok: false, error: `Line ${idx + 1}: ${err.message}` };
+    }
+  }
+  return { ok: true, value: root };
+}
+
+function tryParseJsonObject(text) {
+  let dupKey = null;
+  try {
+    dupKey = findDuplicateJsonKey(text);
+  } catch (err) {
+    return { ok: false, error: err.message, dupKey: null };
+  }
+  try {
+    const doc = JSON.parse(text);
+    if (!isPlainObject(doc)) return { ok: false, error: 'JSON root must be an object.', dupKey };
+    return { ok: true, value: doc, dupKey };
+  } catch (err) {
+    return { ok: false, error: err.message, dupKey };
+  }
+}
+
+function isSpinaTomlMarkers(text, baseName) {
+  const markers = [
+    /(?:^|\n)\s*app_name\s*=/,
+    /(?:^|\n)\s*archetype\s*=/,
+    /(?:^|\n)\s*platforms\s*=/,
+    /(?:^|\n)\s*spina_version\s*=/,
+    /(?:^|\n)\s*\[core\]/,
+    /(?:^|\n)\s*\[contracts\]/,
+    /(?:^|\n)\s*\[guards\]/,
+    /(?:^|\n)\s*\[adaptive\]/,
+  ];
+  const hits = markers.filter((re) => re.test(text)).length;
+  if (baseName.toLowerCase() === 'spina.toml') return hits >= 2;
+  return hits >= 3;
+}
+
+function classifyArtifact(fileInfo) {
+  const baseName = fileInfo.name.toLowerCase();
+  const ext = path.extname(baseName);
+  const trimmed = fileInfo.text.trimStart();
+
+  if (ext === '.toml') {
+    if (!isSpinaTomlMarkers(fileInfo.text, baseName)) return null;
+    const parsed = parseSimpleToml(fileInfo.text);
+    return { kind: 'spina-toml', mediaType: 'application/toml', confidence: 95, parsed };
+  }
+
+  if (ext === '.json' || ext === '.lock') {
+    if (!trimmed.startsWith('{')) return null;
+    const parsed = tryParseJsonObject(fileInfo.text);
+    if (!parsed.ok) return null;
+    const doc = parsed.value;
+    const keys = Object.keys(doc);
+
+    if (doc.schema === 'spina.review-snapshot.v1') {
+      return {
+        kind: 'review-snapshot',
+        mediaType: 'application/vnd.spina.review-snapshot+json',
+        confidence: 99,
+        parsed,
+      };
+    }
+
+    const hasReceiptMarkers = (
+      doc.schema_version === 1
+      && Object.hasOwn(doc, 'digest_sha256')
+      && Object.hasOwn(doc, 'cell_counts')
+      && Object.hasOwn(doc, 'unprovisioned_cells')
+      && Object.hasOwn(doc, 'verdict')
+      && Object.hasOwn(doc, 'mode')
+    );
+    if (hasReceiptMarkers || (baseName === 'spina-receipt.json' && (Object.hasOwn(doc, 'digest_sha256') || Object.hasOwn(doc, 'cell_counts')))) {
+      return {
+        kind: 'gate-receipt',
+        mediaType: 'application/vnd.spina.gate-receipt+json',
+        confidence: 97,
+        parsed,
+      };
+    }
+
+    const hasLockMarkers = (
+      typeof doc.spina_version === 'string'
+      && (Object.hasOwn(doc, 'contract_sha256') || isPlainObject(doc.generated))
+    );
+    if (hasLockMarkers && (baseName === 'spina.lock' || (Object.hasOwn(doc, 'contract_sha256') && isPlainObject(doc.generated)))) {
+      return { kind: 'spina-lock', mediaType: 'application/json', confidence: 95, parsed };
+    }
+
+    const ratchetSections = ['store_files', 'store_aggregates', 'go_files'].filter((k) => Object.hasOwn(doc, k));
+    const isRatchetDoc = (
+      ratchetSections.length > 0
+      && keys.every((k) => RATCHET_ALLOWED_KEYS.has(k))
+      && (baseName === 'spina.ratchet.json' || doc.schema_version === 1)
+    );
+    if (isRatchetDoc || (baseName === 'spina.ratchet.json' && ratchetSections.length > 0)) {
+      return { kind: 'spina-ratchet', mediaType: 'application/json', confidence: 94, parsed };
+    }
+
+    const isVariancesDoc = (
+      Array.isArray(doc.variances)
+      && (baseName === 'variances.json' || (doc.schema_version === 1 && keys.every((k) => VARIANCE_TOP_KEYS.has(k))))
+    );
+    if (isVariancesDoc) {
+      return { kind: 'spina-variances', mediaType: 'application/json', confidence: 94, parsed };
+    }
+  }
+
+  return null;
+}
+
+function buildReceipt(status, findings, summary) {
+  const expectedCodes = { PASS: 0, FAIL: 1, SKIPPED: 3 };
+  const blocking = findings.filter((f) => f.severity === 'blocking').length;
+  const advisory = findings.length - blocking;
+  const payload = {
+    schema: 'audit-receipt.v2',
+    source: BLADE_ID,
+    status,
+    exitCode: expectedCodes[status],
+    blocking,
+    advisory,
+    summary,
+    findings,
+  };
+  return { ...payload, digest: canonicalJsonDigest(payload) };
+}
+
+function buildReviewView({ packet, compareMode, title, subtitle, metrics, items, overlays, controls }) {
+  const mode = COMPARE_MODES.has(compareMode) ? compareMode : 'structural';
+  return {
+    schema: 'review-view.v1',
+    bladeId: BLADE_ID,
+    packetId: String(packet?.packetId || 'pkt_local'),
+    revisionId: String(packet?.revisionId || 'rev_1'),
+    surface: 'document',
+    compareMode: mode,
+    title: String(title || 'Spina Contracts'),
+    subtitle: String(subtitle || ''),
+    metrics: metrics || [],
+    items: items || [],
+    overlays: (overlays || []).slice(0, MAX_OVERLAYS),
+    controls: controls || ['recheck', 'filter-blocking', 'promote-scar'],
+  };
+}
+
+function findingToOverlay(f, idx) {
+  return {
+    id: `ov-${idx + 1}`,
+    anchor: f.anchor,
+    severity: f.severity,
+    label: f.id,
+    message: f.detail,
+  };
+}
+
+function verifySnapshotIntegrity(doc, dupKey) {
+  if (dupKey !== null) {
+    return { ok: false, id: 'SPINA-DUPLICATE-KEY', detail: `Duplicate JSON key "${dupKey}" in review snapshot.` };
+  }
+  if (doc.schema !== 'spina.review-snapshot.v1' || doc.schema_version !== 1) {
+    return { ok: false, id: 'SPINA-SNAPSHOT-TAMPERED', detail: 'Invalid review snapshot schema or schema_version (expected spina.review-snapshot.v1 / 1).' };
+  }
+  if (typeof doc.digest_sha256 !== 'string' || !HEX64_RE.test(doc.digest_sha256)) {
+    return { ok: false, id: 'SPINA-SNAPSHOT-TAMPERED', detail: 'Missing or malformed digest_sha256 (expected 64 lowercase hex chars).' };
+  }
+  const { digest_sha256, ...body } = doc;
+  let computed;
+  try {
+    computed = canonicalJsonDigest(body);
+  } catch (err) {
+    return { ok: false, id: 'SPINA-SNAPSHOT-TAMPERED', detail: `Failed computing snapshot digest: ${err.message}` };
+  }
+  if (computed !== digest_sha256) {
+    return {
+      ok: false,
+      id: 'SPINA-SNAPSHOT-TAMPERED',
+      detail: `Snapshot digest mismatch (recorded ${digest_sha256.slice(0, 12)} != computed ${computed.slice(0, 12)}).`,
+    };
+  }
+  return { ok: true };
+}
+
+function verifyGateReceiptIntegrity(doc, dupKey) {
+  if (dupKey !== null) {
+    return { ok: false, id: 'SPINA-DUPLICATE-KEY', detail: `Duplicate JSON key "${dupKey}" in gate receipt.` };
+  }
+  const keys = Object.keys(doc);
+  if (!keys.every((k) => RECEIPT_ALLOWED_KEYS.has(k))) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Unexpected top-level key(s) in Spina gate receipt.' };
+  }
+  if (!RECEIPT_REQUIRED_KEYS.every((k) => Object.hasOwn(doc, k))) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Missing required key(s) in Spina gate receipt.' };
+  }
+  if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'release')) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid schema_version or mode in Spina gate receipt.' };
+  }
+  if (typeof doc.dirty !== 'boolean' || typeof doc.invariant_fail !== 'boolean') {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid boolean fields in Spina gate receipt.' };
+  }
+  if (typeof doc.spina_version !== 'string' || !GATE_VERDICTS.has(doc.verdict)) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid spina_version or verdict in Spina gate receipt.' };
+  }
+  if (!isPlainObject(doc.cell_counts) || !Array.isArray(doc.unprovisioned_cells)) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid cell_counts or unprovisioned_cells in Spina gate receipt.' };
+  }
+  if (Object.hasOwn(doc, 'renderer_tests') && (!Array.isArray(doc.renderer_tests) || !doc.renderer_tests.every(isPlainObject))) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid renderer_tests in Spina gate receipt.' };
+  }
+  if (typeof doc.digest_sha256 !== 'string' || !HEX64_RE.test(doc.digest_sha256)) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Missing or malformed digest_sha256 in Spina gate receipt.' };
+  }
+  const { digest_sha256, ...body } = doc;
+  let computed;
+  try {
+    computed = canonicalJsonDigest(body);
+  } catch (err) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: `Failed computing receipt digest: ${err.message}` };
+  }
+  if (computed !== digest_sha256) {
+    return {
+      ok: false,
+      id: 'SPINA-RECEIPT-TAMPERED',
+      detail: `Gate receipt digest mismatch (recorded ${digest_sha256.slice(0, 12)} != computed ${computed.slice(0, 12)}).`,
+    };
+  }
+  return { ok: true };
+}
+
+function inspectReviewSnapshot(doc, dupKey) {
+  const findings = [];
+  const integrity = verifySnapshotIntegrity(doc, dupKey);
+  if (!integrity.ok) {
+    findings.push({
+      id: integrity.id,
+      anchor: extAnchor('integrity/digest_sha256'),
+      severity: 'blocking',
+      detail: integrity.detail,
+    });
+    return {
+      status: 'FAIL',
+      findings,
+      summary: `${integrity.id}: ${integrity.detail}`,
+      meta: buildSnapshotMeta(doc, 'FAIL', 1),
+      items: [],
+    };
+  }
+
+  const check = isPlainObject(doc.check) ? doc.check : {};
+  const mode = check.mode === 'release' ? 'release' : 'dev';
+  const invariants = isPlainObject(check.invariants) ? check.invariants : {};
+  const explanations = isPlainObject(check.explanations) ? check.explanations : {};
+  const cellMatrix = isPlainObject(check.cell_matrix) ? check.cell_matrix : {};
+  const cells = Array.isArray(cellMatrix.cells) ? cellMatrix.cells : [];
+  const statusObj = isPlainObject(doc.status) ? doc.status : {};
+  const diffObj = isPlainObject(doc.diff) ? doc.diff : {};
+  const ratchetObj = isPlainObject(doc.ratchet) ? doc.ratchet : {};
+
+  const orderedInvIds = [
+    ...KNOWN_INVARIANTS,
+    ...Object.keys(invariants).filter((k) => !KNOWN_INVARIANTS.includes(k)),
+  ];
+
+  const items = [];
+  let invariantsFailed = 0;
+
+  for (const invId of orderedInvIds) {
+    const inv = invariants[invId];
+    if (!inv) continue;
+    const invAnchor = extAnchor(`invariant/${sanitizeAnchorSeg(invId)}`);
+    const invErrors = Array.isArray(inv.errors) ? inv.errors : [];
+    const invOk = Boolean(inv.ok);
+    const displayStatus = inv.display_status || inv.verdict || (invOk ? 'PASS' : 'FAIL');
+    if (!invOk) invariantsFailed++;
+
+    items.push({
+      kind: 'invariant',
+      id: invId,
+      title: invId,
+      status: displayStatus,
+      ok: invOk,
+      errorCount: invErrors.length,
+      explanation: typeof explanations[invId] === 'string' ? explanations[invId] : '',
+      anchor: invAnchor,
+    });
+
+    if (!invOk) {
+      if (invErrors.length === 0) {
+        findings.push({
+          id: invId,
+          anchor: invAnchor,
+          severity: 'blocking',
+          detail: `${invId} failed (${displayStatus}).`,
+        });
+      } else {
+        for (const errMsg of invErrors) {
+          const parsed = parseFileAnchorFromError(errMsg, invAnchor);
+          findings.push({
+            id: invId,
+            anchor: parsed.anchor,
+            severity: 'blocking',
+            detail: String(errMsg),
+          });
+        }
+      }
+    }
+  }
+
+  // Drift summary items from `diff.entries`.
+  const diffEntries = Array.isArray(diffObj.entries) ? diffObj.entries : [];
+  const driftedEntries = diffEntries.filter((e) => isPlainObject(e) && e.status && e.status !== 'CLEAN');
+  for (const entry of driftedEntries.slice(0, 120)) {
+    const rel = String(entry.path || '');
+    const dAnchor = safeRelPath(rel) ? extAnchor(`drift/${sanitizeAnchorSeg(rel)}`) : extAnchor('drift/unknown');
+    items.push({
+      kind: 'drift',
+      id: `drift:${rel}`,
+      title: rel || 'unknown',
+      status: String(entry.status),
+      anchor: dAnchor,
+    });
+  }
+
+  // Unprovisioned cells -> advisory in dev mode, blocking in release mode.
+  const unprovCells = cells.filter((c) => isPlainObject(c) && c.status === 'UNPROVISIONED');
+  for (const cell of unprovCells) {
+    const row = sanitizeAnchorSeg(cell.row, 'row');
+    const col = sanitizeAnchorSeg(cell.col, 'col');
+    const cAnchor = extAnchor(`cell/${row}/${col}`);
+    const tool = cell.missing_toolchain ? ` (missing ${cell.missing_toolchain})` : '';
+    findings.push({
+      id: 'SPINA-CELL-UNPROVISIONED',
+      anchor: cAnchor,
+      severity: mode === 'release' ? 'blocking' : 'advisory',
+      detail: `UNPROVISIONED cell ${cell.axis || 'matrix'}:${cell.row}/${cell.col}${tool}.`,
+    });
+    items.push({
+      kind: 'cell',
+      id: `cell:${row}/${col}`,
+      title: `${cell.row}/${cell.col}`,
+      status: 'UNPROVISIONED',
+      missingToolchain: cell.missing_toolchain || '',
+      anchor: cAnchor,
+    });
+  }
+
+  // Version skew advisory (`cli != lock`).
+  const cliVer = statusObj.versions?.cli || doc.spina_version || '';
+  const lockVer = statusObj.versions?.lock ?? diffObj.lock_spina_version ?? doc.doctor?.versions?.spina_lock ?? null;
+  if (typeof cliVer === 'string' && cliVer && typeof lockVer === 'string' && lockVer && cliVer !== lockVer) {
+    findings.push({
+      id: 'SPINA-VERSION-SKEW',
+      anchor: extAnchor(`version-skew/${sanitizeAnchorSeg(cliVer)}-vs-${sanitizeAnchorSeg(lockVer)}`),
+      severity: 'advisory',
+      detail: `Spina CLI version (${cliVer}) differs from spina.lock (${lockVer}); run "spina upgrade" or "spina gen".`,
+    });
+  }
+
+  // Tightenable ratchet entries advisory.
+  const ratchetEntries = Array.isArray(ratchetObj.entries) ? ratchetObj.entries : [];
+  for (const re of ratchetEntries) {
+    if (!isPlainObject(re)) continue;
+    if (re.status === 'TIGHTENABLE') {
+      findings.push({
+        id: 'SPINA-RATCHET-TIGHTENABLE',
+        anchor: extAnchor(`ratchet/${sanitizeAnchorSeg(re.key)}`),
+        severity: 'advisory',
+        detail: `Ratchet entry ${re.key} (${re.measured_loc}/${re.cap} LOC) can be tightened by ${re.headroom} LOC.`,
+      });
+    }
+  }
+
+  const hasBlocking = findings.some((f) => f.severity === 'blocking');
+  const rawVerdict = invariants.INV_NO_SILENT_SKIP?.verdict
+    ?? (hasBlocking ? 'FAIL' : (unprovCells.length > 0 ? 'PASS_WITH_UNPROVISIONED' : 'PASS'));
+  const verdict = hasBlocking ? 'FAIL' : rawVerdict;
+  const receiptStatus = hasBlocking ? 'FAIL' : 'PASS';
+  const meta = buildSnapshotMeta(doc, verdict, invariantsFailed);
+  const summary = `${meta.app_name} (${meta.mode}) ${verdict} — ${invariantsFailed} failed invariant(s), ${meta.drift_files} drifted file(s), ${meta.unprovisioned_cells} unprovisioned cell(s)`;
+  return { status: receiptStatus, findings, summary, meta, items };
+}
+
+function buildSnapshotMeta(doc, verdict, invariantsFailed) {
+  const check = isPlainObject(doc.check) ? doc.check : {};
+  const statusObj = isPlainObject(doc.status) ? doc.status : {};
+  const diffObj = isPlainObject(doc.diff) ? doc.diff : {};
+  const ratchetObj = isPlainObject(doc.ratchet) ? doc.ratchet : {};
+  const cellCounts = isPlainObject(check.cell_matrix?.counts) ? check.cell_matrix.counts : {};
+  const driftSummary = isPlainObject(diffObj.summary) ? diffObj.summary : (isPlainObject(statusObj.drift_summary) ? statusObj.drift_summary : {});
+  const driftFiles = Object.entries(driftSummary)
+    .filter(([k]) => k !== 'CLEAN')
+    .reduce((acc, [, v]) => acc + (Number.isInteger(v) ? v : 0), 0);
+  const contractSha = statusObj.contract_sha256 || diffObj.contract_sha256 || '';
+  return {
+    app_name: String(doc.app_name || check.app_name || 'unknown'),
+    spina_version: String(statusObj.versions?.cli || doc.spina_version || 'unknown'),
+    lock_version: String(statusObj.versions?.lock ?? diffObj.lock_spina_version ?? doc.doctor?.versions?.spina_lock ?? 'none'),
+    contract_sha256: typeof contractSha === 'string' && contractSha ? contractSha : 'none',
+    mode: check.mode === 'release' ? 'release' : 'dev',
+    verdict,
+    invariants_failed: invariantsFailed,
+    drift_files: driftFiles,
+    unprovisioned_cells: Number.isInteger(cellCounts.unprovisioned) ? cellCounts.unprovisioned : 0,
+    ratchet_over_cap: Number.isInteger(ratchetObj.summary?.over_cap) ? ratchetObj.summary.over_cap : 0,
+    cells_pass: Number.isInteger(cellCounts.pass) ? cellCounts.pass : 0,
+    cells_fail: Number.isInteger(cellCounts.fail) ? cellCounts.fail : 0,
+    repo_sha: typeof doc.repo_sha === 'string' ? doc.repo_sha : '',
+    dirty: Boolean(doc.dirty),
+  };
+}
+
+function inspectGateReceipt(doc, dupKey) {
+  const findings = [];
+  const integrity = verifyGateReceiptIntegrity(doc, dupKey);
+  if (!integrity.ok) {
+    findings.push({
+      id: integrity.id,
+      anchor: extAnchor('integrity/digest_sha256'),
+      severity: 'blocking',
+      detail: integrity.detail,
+    });
+    return {
+      status: 'FAIL',
+      findings,
+      summary: `${integrity.id}: ${integrity.detail}`,
+      meta: {
+        app_name: 'gate-receipt',
+        spina_version: String(doc.spina_version || 'unknown'),
+        lock_version: 'n/a',
+        contract_sha256: String(doc.contract_sha256 || 'none'),
+        mode: doc.mode === 'release' ? 'release' : 'dev',
+        verdict: 'FAIL',
+        invariants_failed: doc.invariant_fail ? 1 : 0,
+        drift_files: 0,
+        unprovisioned_cells: Array.isArray(doc.unprovisioned_cells) ? doc.unprovisioned_cells.length : 0,
+        ratchet_over_cap: 0,
+        cells_pass: Number(doc.cell_counts?.pass || 0),
+        cells_fail: Number(doc.cell_counts?.fail || 0),
+      },
+      items: [],
+    };
+  }
+
+  const items = [];
+  if (doc.verdict === 'FAIL' || doc.invariant_fail) {
+    findings.push({
+      id: 'SPINA-GATE-FAIL',
+      anchor: extAnchor(`receipt/${sanitizeAnchorSeg(doc.mode)}`),
+      severity: 'blocking',
+      detail: `Gate receipt verdict=${doc.verdict} invariant_fail=${doc.invariant_fail} dirty=${doc.dirty} (cell fails=${doc.cell_counts.fail ?? 0}).`,
+    });
+  }
+  if (doc.mode === 'release' && doc.dirty) {
+    findings.push({
+      id: 'SPINA-DIRTY-RELEASE',
+      anchor: extAnchor('receipt/dirty'),
+      severity: 'blocking',
+      detail: 'Release gate receipt was recorded on a dirty working tree.',
+    });
+  }
+  for (const cell of doc.unprovisioned_cells) {
+    if (!isPlainObject(cell)) continue;
+    const row = sanitizeAnchorSeg(cell.row, 'row');
+    const col = sanitizeAnchorSeg(cell.col, 'col');
+    const cAnchor = extAnchor(`cell/${row}/${col}`);
+    findings.push({
+      id: 'SPINA-CELL-UNPROVISIONED',
+      anchor: cAnchor,
+      severity: doc.mode === 'release' ? 'blocking' : 'advisory',
+      detail: `UNPROVISIONED cell ${cell.axis || 'matrix'}:${cell.row}/${cell.col}${cell.missing_toolchain ? ` (missing ${cell.missing_toolchain})` : ''}.`,
+    });
+    items.push({
+      kind: 'cell',
+      id: `cell:${row}/${col}`,
+      title: `${cell.row}/${cell.col}`,
+      status: 'UNPROVISIONED',
+      anchor: cAnchor,
+    });
+  }
+  for (const rt of doc.renderer_tests || []) {
+    const plat = sanitizeAnchorSeg(rt.platform, 'platform');
+    const rAnchor = extAnchor(`renderer/${plat}`);
+    const status = rt.ok === true ? 'PASS' : (rt.status === 'UNPROVISIONED' ? 'UNPROVISIONED' : 'FAIL');
+    items.push({ kind: 'renderer', id: `renderer:${plat}`, title: `renderer:${plat}`, status, anchor: rAnchor });
+    if (status === 'FAIL') {
+      findings.push({
+        id: 'SPINA-RENDERER-FAIL',
+        anchor: rAnchor,
+        severity: 'blocking',
+        detail: `Renderer test failed for ${rt.platform} (exit ${rt.exit_code}).`,
+      });
+    } else if (status === 'UNPROVISIONED') {
+      findings.push({
+        id: 'SPINA-RENDERER-UNPROVISIONED',
+        anchor: rAnchor,
+        severity: doc.mode === 'release' ? 'blocking' : 'advisory',
+        detail: `Renderer test UNPROVISIONED for ${rt.platform}.`,
+      });
+    }
+  }
+  const hasBlocking = findings.some((f) => f.severity === 'blocking');
+  const receiptStatus = hasBlocking ? 'FAIL' : 'PASS';
+  return {
+    status: receiptStatus,
+    findings,
+    summary: `Gate receipt (${doc.mode}) ${doc.verdict} — sha=${(doc.repo_sha || 'none').slice(0, 12)}, digest=${doc.digest_sha256.slice(0, 12)}`,
+    meta: {
+      app_name: 'gate-receipt',
+      spina_version: doc.spina_version,
+      lock_version: 'n/a',
+      contract_sha256: doc.contract_sha256 || 'none',
+      mode: doc.mode,
+      verdict: doc.verdict,
+      invariants_failed: doc.invariant_fail ? 1 : 0,
+      drift_files: 0,
+      unprovisioned_cells: doc.unprovisioned_cells.length,
+      ratchet_over_cap: 0,
+      cells_pass: Number(doc.cell_counts.pass || 0),
+      cells_fail: Number(doc.cell_counts.fail || 0),
+    },
+    items,
+  };
+}
+
+function staticAdvisory(targetName) {
+  return {
+    id: 'SPINA-STATIC-ONLY',
+    anchor: extAnchor('advisory/static-only'),
+    severity: 'advisory',
+    detail: `Static read-only inspection of ${targetName}. Run "spina review-snapshot --open" for live repo-wide checks.`,
+  };
+}
+
+function inspectSpinaToml(parsed, fileName) {
+  const findings = [];
+  const items = [];
+  if (!parsed.ok) {
+    findings.push({
+      id: 'SPINA-TOML-INVALID',
+      anchor: extAnchor('toml/syntax'),
+      severity: 'blocking',
+      detail: `Failed parsing ${fileName}: ${parsed.error}`,
+    });
+    return { status: 'FAIL', findings, summary: `Invalid ${fileName}: ${parsed.error}`, meta: { app_name: 'unknown', spina_version: 'unknown', lock_version: 'n/a', contract_sha256: 'none', mode: 'dev', verdict: 'FAIL', invariants_failed: 1, drift_files: 0, unprovisioned_cells: 0, ratchet_over_cap: 0 }, items };
+  }
+  const cfg = parsed.value;
+  const appName = typeof cfg.app_name === 'string' && cfg.app_name ? cfg.app_name : null;
+  const archetype = typeof cfg.archetype === 'string' ? cfg.archetype : null;
+  const platforms = Array.isArray(cfg.platforms) ? cfg.platforms : null;
+  if (!appName) findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/app_name'), severity: 'blocking', detail: 'Missing or invalid app_name in spina.toml.' });
+  if (!archetype || (archetype !== 'inproc' && archetype !== 'daemon')) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/archetype'), severity: 'blocking', detail: 'archetype must be "inproc" or "daemon".' });
+  }
+  if (!platforms || platforms.length === 0 || !platforms.every((p) => typeof p === 'string' && ALL_PLATFORMS.has(p))) {
+    findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/platforms'), severity: 'blocking', detail: 'platforms must be a non-empty array of supported platforms.' });
+  }
+  if (archetype === 'inproc' && (cfg.core?.transport || cfg.packaging?.macos_tcc)) {
+    findings.push({ id: 'SPINA-TOML-ARCHETYPE', anchor: extAnchor('toml/archetype'), severity: 'blocking', detail: 'inproc archetype forbids core.transport and packaging.macos_tcc.' });
+  }
+  if (archetype === 'daemon' && (cfg.core?.audio_rt || cfg.core?.bridge)) {
+    findings.push({ id: 'SPINA-TOML-ARCHETYPE', anchor: extAnchor('toml/archetype'), severity: 'blocking', detail: 'daemon archetype forbids core.audio_rt and core.bridge.' });
+  }
+  for (const p of platforms || []) {
+    items.push({ kind: 'platform', id: `platform:${p}`, title: String(p), status: ALL_PLATFORMS.has(p) ? 'CONFIGURED' : 'INVALID', anchor: extAnchor(`platform/${sanitizeAnchorSeg(p)}`) });
+  }
+  findings.push(staticAdvisory(fileName));
+  const hasBlocking = findings.some((f) => f.severity === 'blocking');
+  return {
+    status: hasBlocking ? 'FAIL' : 'PASS',
+    findings,
+    summary: `${appName || fileName} (${archetype || 'unknown'}) — ${(platforms || []).length} platform(s) declared`,
+    meta: {
+      app_name: appName || 'unknown',
+      spina_version: typeof cfg.spina_version === 'string' ? cfg.spina_version : 'unpinned',
+      lock_version: 'n/a',
+      contract_sha256: 'none',
+      mode: 'dev',
+      verdict: hasBlocking ? 'FAIL' : 'PASS',
+      invariants_failed: hasBlocking ? 1 : 0,
+      drift_files: 0,
+      unprovisioned_cells: 0,
+      ratchet_over_cap: 0,
+    },
+    items,
+  };
+}
+
+function inspectSpinaLock(doc, dupKey, fileName) {
+  const findings = [];
+  const items = [];
+  if (dupKey !== null) {
+    findings.push({ id: 'SPINA-DUPLICATE-KEY', anchor: extAnchor('lock/duplicate-key'), severity: 'blocking', detail: `Duplicate JSON key "${dupKey}" in ${fileName}.` });
+  }
+  if (typeof doc.spina_version !== 'string' || !doc.spina_version) {
+    findings.push({ id: 'SPINA-LOCK-SCHEMA', anchor: extAnchor('lock/spina_version'), severity: 'blocking', detail: 'Missing or invalid spina_version in spina.lock.' });
+  }
+  if (typeof doc.contract_sha256 !== 'string' || !HEX64_RE.test(doc.contract_sha256)) {
+    findings.push({ id: 'SPINA-LOCK-SCHEMA', anchor: extAnchor('lock/contract_sha256'), severity: 'blocking', detail: 'Missing or malformed contract_sha256 in spina.lock.' });
+  }
+  const genMap = isPlainObject(doc.generated) ? doc.generated : {};
+  const genCount = Object.keys(genMap).length;
+  for (const [rel, sha] of Object.entries(genMap).slice(0, 120)) {
+    const validSha = typeof sha === 'string' && HEX64_RE.test(sha);
+    items.push({ kind: 'lock-entry', id: `lock:${rel}`, title: rel, status: validSha ? 'LOCKED' : 'INVALID', anchor: codeAnchor(rel, 1) || extAnchor(`lock/${sanitizeAnchorSeg(rel)}`) });
+    if (!validSha) {
+      findings.push({ id: 'SPINA-LOCK-HASH', anchor: extAnchor(`lock/${sanitizeAnchorSeg(rel)}`), severity: 'blocking', detail: `Invalid SHA-256 digest for generated entry "${rel}".` });
+    }
+  }
+  if (isPlainObject(doc.domains)) {
+    for (const [dk, dv] of Object.entries(doc.domains)) {
+      if (typeof dv !== 'string' || !HEX64_RE.test(dv)) {
+        findings.push({ id: 'SPINA-LOCK-DOMAIN', anchor: extAnchor(`lock/domain/${sanitizeAnchorSeg(dk)}`), severity: 'blocking', detail: `Invalid domain hash "${dk}".` });
+      }
+    }
+  }
+  findings.push(staticAdvisory(fileName));
+  const hasBlocking = findings.some((f) => f.severity === 'blocking');
+  return {
+    status: hasBlocking ? 'FAIL' : 'PASS',
+    findings,
+    summary: `spina.lock v${doc.spina_version || 'unknown'} — ${genCount} generated artifact(s), contract=${String(doc.contract_sha256 || '').slice(0, 12)}`,
+    meta: {
+      app_name: typeof doc.app_name === 'string' ? doc.app_name : 'spina.lock',
+      spina_version: 'n/a',
+      lock_version: String(doc.spina_version || 'unknown'),
+      contract_sha256: typeof doc.contract_sha256 === 'string' ? doc.contract_sha256 : 'none',
+      mode: 'dev',
+      verdict: hasBlocking ? 'FAIL' : 'PASS',
+      invariants_failed: hasBlocking ? 1 : 0,
+      drift_files: 0,
+      unprovisioned_cells: 0,
+      ratchet_over_cap: 0,
+    },
+    items,
+  };
+}
+
+function inspectSpinaRatchet(doc, dupKey, fileName) {
+  const findings = [];
+  const items = [];
+  if (dupKey !== null) {
+    findings.push({ id: 'SPINA-DUPLICATE-KEY', anchor: extAnchor('ratchet/duplicate-key'), severity: 'blocking', detail: `Duplicate JSON key "${dupKey}" in ${fileName}.` });
+  }
+  for (const k of Object.keys(doc)) {
+    if (!RATCHET_ALLOWED_KEYS.has(k)) {
+      findings.push({ id: 'SPINA-RATCHET-SCHEMA', anchor: extAnchor(`ratchet/${sanitizeAnchorSeg(k)}`), severity: 'blocking', detail: `Unexpected top-level key "${k}" in ${fileName}.` });
+    }
+  }
+  if (doc.schema_version !== undefined && doc.schema_version !== 1) {
+    findings.push({ id: 'SPINA-RATCHET-SCHEMA', anchor: extAnchor('ratchet/schema_version'), severity: 'blocking', detail: `Unsupported schema_version "${doc.schema_version}" (expected 1).` });
+  }
+  let entryCount = 0;
+  let tightenableCount = 0;
+  for (const [sec, ceil] of Object.entries(RATCHET_CEILINGS)) {
+    if (!Object.hasOwn(doc, sec)) continue;
+    const map = doc[sec];
+    if (!isPlainObject(map)) {
+      findings.push({ id: 'SPINA-RATCHET-SCHEMA', anchor: extAnchor(`ratchet/${sec}`), severity: 'blocking', detail: `Section "${sec}" must be an object.` });
+      continue;
+    }
+    for (const [key, cap] of Object.entries(map)) {
+      entryCount++;
+      const a = (sec !== 'store_aggregates' && codeAnchor(key, 1)) || extAnchor(`ratchet/${sec}/${sanitizeAnchorSeg(key)}`);
+      if (!Number.isInteger(cap) || cap <= 0) {
+        findings.push({ id: 'SPINA-RATCHET-SCHEMA', anchor: a, severity: 'blocking', detail: `Invalid LOC cap "${cap}" for ${sec}.${key} (expected positive integer).` });
+        items.push({ kind: 'ratchet', id: `ratchet:${sec}:${key}`, title: `${sec}:${key}`, status: 'INVALID', cap: String(cap), anchor: a });
+      } else if (cap <= ceil) {
+        tightenableCount++;
+        findings.push({ id: 'SPINA-RATCHET-TIGHTENABLE', anchor: a, severity: 'advisory', detail: `${sec}.${key} cap (${cap} LOC) is already at/under ceiling (${ceil} LOC); run "spina ratchet tighten".` });
+        items.push({ kind: 'ratchet', id: `ratchet:${sec}:${key}`, title: `${sec}:${key}`, status: 'TIGHTENABLE', cap, ceiling: ceil, anchor: a });
+      } else {
+        items.push({ kind: 'ratchet', id: `ratchet:${sec}:${key}`, title: `${sec}:${key}`, status: 'GRANDFATHERED', cap, ceiling: ceil, anchor: a });
+      }
+    }
+  }
+  findings.push(staticAdvisory(fileName));
+  const hasBlocking = findings.some((f) => f.severity === 'blocking');
+  return {
+    status: hasBlocking ? 'FAIL' : 'PASS',
+    findings,
+    summary: `${fileName} — ${entryCount} cap(s), ${tightenableCount} tightenable`,
+    meta: {
+      app_name: fileName,
+      spina_version: 'n/a',
+      lock_version: 'n/a',
+      contract_sha256: 'none',
+      mode: 'dev',
+      verdict: hasBlocking ? 'FAIL' : 'PASS',
+      invariants_failed: hasBlocking ? 1 : 0,
+      drift_files: 0,
+      unprovisioned_cells: 0,
+      ratchet_over_cap: 0,
+    },
+    items,
+  };
+}
+
+function inspectSpinaVariances(doc, dupKey, fileName) {
+  const findings = [];
+  const items = [];
+  if (dupKey !== null) {
+    findings.push({ id: 'SPINA-DUPLICATE-KEY', anchor: extAnchor('variances/duplicate-key'), severity: 'blocking', detail: `Duplicate JSON key "${dupKey}" in ${fileName}.` });
+  }
+  for (const k of Object.keys(doc)) {
+    if (!VARIANCE_TOP_KEYS.has(k)) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: extAnchor(`variance/key/${sanitizeAnchorSeg(k)}`), severity: 'blocking', detail: `Unexpected top-level key "${k}" in variances.json.` });
+    }
+  }
+  if (doc.schema_version !== 1) {
+    findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: extAnchor('variance/schema_version'), severity: 'blocking', detail: `variances.json schema_version must be 1 (got ${JSON.stringify(doc.schema_version)}).` });
+  }
+  const list = Array.isArray(doc.variances) ? doc.variances : [];
+  if (!Array.isArray(doc.variances)) {
+    findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: extAnchor('variance/list'), severity: 'blocking', detail: 'variances.json "variances" must be an array.' });
+  }
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const seenIds = new Set();
+
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (!isPlainObject(entry)) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: extAnchor(`variance/index-${i}`), severity: 'blocking', detail: `variances[${i}] must be an object.` });
+      continue;
+    }
+    const vid = typeof entry.id === 'string' && VARIANCE_ID_RE.test(entry.id) ? entry.id : null;
+    const vAnchor = extAnchor(`variance/${sanitizeAnchorSeg(vid || `index-${i}`)}`);
+    let entryStatus = 'VALID';
+
+    if (!vid) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `variances[${i}].id is missing or invalid.` });
+      entryStatus = 'INVALID';
+    } else if (seenIds.has(vid)) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Duplicate variance id "${vid}".` });
+      entryStatus = 'INVALID';
+    } else {
+      seenIds.add(vid);
+    }
+    for (const ek of Object.keys(entry)) {
+      if (!VARIANCE_ENTRY_KEYS.has(ek)) {
+        findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" has unexpected key "${ek}".` });
+        entryStatus = 'INVALID';
+      }
+    }
+    if (!ALL_PLATFORMS.has(entry.platform)) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" has invalid platform "${entry.platform}".` });
+      entryStatus = 'INVALID';
+    }
+    if (!Array.isArray(entry.files) || entry.files.length === 0) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" must declare non-empty files[].` });
+      entryStatus = 'INVALID';
+    } else {
+      for (const f of entry.files) {
+        if (typeof f !== 'string' || GLOB_META_RE.test(f) || !safeRelPath(f)) {
+          findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" contains unsafe or wildcard path "${f}".` });
+          entryStatus = 'INVALID';
+        }
+      }
+    }
+    if (typeof entry.contract_key !== 'string' || !CONTRACT_KEY_RE.test(entry.contract_key)) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" has invalid contract_key.` });
+      entryStatus = 'INVALID';
+    }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" requires a non-empty reason.` });
+      entryStatus = 'INVALID';
+    }
+    if (typeof entry.permanent !== 'boolean') {
+      findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" requires boolean permanent.` });
+      entryStatus = 'INVALID';
+    } else if (!entry.permanent) {
+      const fileAnchor = (Array.isArray(entry.files) && entry.files.length > 0 && codeAnchor(entry.files[0], 1)) || vAnchor;
+      if (!isStrictIsoDate(entry.review_by)) {
+        findings.push({ id: 'INV_VARIANCE_HONESTY', anchor: vAnchor, severity: 'blocking', detail: `Variance "${vid || i}" requires valid YYYY-MM-DD review_by when permanent=false.` });
+        entryStatus = 'INVALID';
+      } else if (entry.review_by < todayUtc) {
+        findings.push({ id: 'SPINA-VARIANCE-EXPIRED', anchor: fileAnchor, severity: 'blocking', detail: `Variance "${vid || i}" expired on ${entry.review_by} (today UTC: ${todayUtc}).` });
+        entryStatus = 'EXPIRED';
+      }
+    }
+    items.push({
+      kind: 'variance',
+      id: `variance:${vid || i}`,
+      title: vid || `variance[${i}]`,
+      platform: String(entry.platform || ''),
+      status: entryStatus,
+      reviewBy: typeof entry.review_by === 'string' ? entry.review_by : (entry.permanent ? 'permanent' : ''),
+      anchor: vAnchor,
+    });
+  }
+
+  findings.push(staticAdvisory(fileName));
+  const hasBlocking = findings.some((f) => f.severity === 'blocking');
+  return {
+    status: hasBlocking ? 'FAIL' : 'PASS',
+    findings,
+    summary: `${fileName} — ${list.length} variance waiver(s), ${hasBlocking ? 'issues detected' : 'schema & expiry valid'}`,
+    meta: {
+      app_name: fileName,
+      spina_version: 'n/a',
+      lock_version: 'n/a',
+      contract_sha256: 'none',
+      mode: 'dev',
+      verdict: hasBlocking ? 'FAIL' : 'PASS',
+      invariants_failed: hasBlocking ? 1 : 0,
+      drift_files: 0,
+      unprovisioned_cells: 0,
+      ratchet_over_cap: 0,
+    },
+    items,
+  };
+}
+
+function evaluateArtifact(fileInfo, classified) {
+  switch (classified.kind) {
+    case 'review-snapshot':
+      return inspectReviewSnapshot(classified.parsed.value, classified.parsed.dupKey);
+    case 'gate-receipt':
+      return inspectGateReceipt(classified.parsed.value, classified.parsed.dupKey);
+    case 'spina-toml':
+      return inspectSpinaToml(classified.parsed, fileInfo.name);
+    case 'spina-lock':
+      return inspectSpinaLock(classified.parsed.value, classified.parsed.dupKey, fileInfo.name);
+    case 'spina-ratchet':
+      return inspectSpinaRatchet(classified.parsed.value, classified.parsed.dupKey, fileInfo.name);
+    case 'spina-variances':
+      return inspectSpinaVariances(classified.parsed.value, classified.parsed.dupKey, fileInfo.name);
+    default:
+      return null;
+  }
+}
+
+function buildMetricsFromMeta(meta) {
+  const verdictStatus = meta.verdict === 'FAIL' ? 'fail' : (meta.verdict === 'PASS_WITH_UNPROVISIONED' ? 'warn' : 'pass');
+  return [
+    { id: 'app_name', label: 'App', value: String(meta.app_name), status: 'info' },
+    { id: 'spina_version', label: 'Spina CLI Version', value: String(meta.spina_version), status: 'info' },
+    { id: 'lock_version', label: 'Lock Version', value: String(meta.lock_version), status: meta.lock_version !== 'none' && meta.lock_version !== 'n/a' && meta.spina_version !== 'n/a' && meta.lock_version !== meta.spina_version ? 'warn' : 'info' },
+    { id: 'contract_sha256', label: 'Contract SHA-256', value: String(meta.contract_sha256).slice(0, 12), status: 'info' },
+    { id: 'mode', label: 'Mode', value: String(meta.mode), status: 'info' },
+    { id: 'verdict', label: 'Verdict', value: String(meta.verdict), status: verdictStatus },
+    { id: 'invariants_failed', label: 'Failed Invariants', value: String(meta.invariants_failed), status: meta.invariants_failed > 0 ? 'fail' : 'pass' },
+    { id: 'drift_files', label: 'Drifted Files', value: String(meta.drift_files), status: meta.drift_files > 0 ? 'warn' : 'pass' },
+    { id: 'unprovisioned_cells', label: 'Unprovisioned Cells', value: String(meta.unprovisioned_cells), status: meta.unprovisioned_cells > 0 ? (meta.mode === 'release' ? 'fail' : 'warn') : 'pass' },
+    { id: 'ratchet_over_cap', label: 'Ratchet Over Cap', value: String(meta.ratchet_over_cap), status: meta.ratchet_over_cap > 0 ? 'fail' : 'pass' },
+  ];
+}
+
+function handleMatch(params) {
+  const fileInfo = safeReadArtifact(params?.path);
+  if (!fileInfo.ok) return { matches: false, confidence: 0, mediaType: '' };
+  const classified = classifyArtifact(fileInfo);
+  if (!classified) return { matches: false, confidence: 0, mediaType: '' };
+  return { matches: true, confidence: classified.confidence, mediaType: classified.mediaType };
+}
+
+function handleInspect(params) {
+  const fileInfo = safeReadArtifact(params?.sourcePath);
+  if (!fileInfo.ok) {
+    return buildReceipt('SKIPPED', [], `Spina artifact unavailable (${fileInfo.reason}).`);
+  }
+  const classified = classifyArtifact(fileInfo);
+  if (!classified) {
+    return buildReceipt(
+      'SKIPPED',
+      [{ id: 'SPINA-UNRECOGNIZED', anchor: extAnchor('artifact'), severity: 'advisory', detail: 'Input file did not match a recognized Spina contract artifact.' }],
+      'Unrecognized Spina artifact.',
+    );
+  }
+  const evaluated = evaluateArtifact(fileInfo, classified);
+  return buildReceipt(evaluated.status, evaluated.findings, evaluated.summary);
+}
+
+function handleRender(params) {
+  const packet = isPlainObject(params?.packet) ? params.packet : {};
+  const fileInfo = safeReadArtifact(params?.sourcePath);
+  if (!fileInfo.ok) {
+    return buildReviewView({
+      packet,
+      compareMode: params?.viewMode || 'structural',
+      title: 'Spina Contracts',
+      subtitle: `Artifact unavailable (${fileInfo.reason}).`,
+      metrics: [{ id: 'verdict', label: 'Verdict', value: 'SKIPPED', status: 'warn' }],
+      items: [],
+      overlays: [],
+    });
+  }
+  const classified = classifyArtifact(fileInfo);
+  if (!classified) {
+    return buildReviewView({
+      packet,
+      compareMode: params?.viewMode || 'structural',
+      title: fileInfo.name,
+      subtitle: 'Unrecognized Spina contract artifact.',
+      metrics: [{ id: 'verdict', label: 'Verdict', value: 'SKIPPED', status: 'warn' }],
+      items: [],
+      overlays: [],
+    });
+  }
+  const evaluated = evaluateArtifact(fileInfo, classified);
+  const meta = evaluated.meta;
+  const overlays = evaluated.findings.slice(0, MAX_OVERLAYS).map(findingToOverlay);
+  return buildReviewView({
+    packet,
+    compareMode: params?.viewMode || 'structural',
+    title: `Spina Contracts — ${meta.app_name} (${meta.mode})`,
+    subtitle: evaluated.summary,
+    metrics: buildMetricsFromMeta(meta),
+    items: evaluated.items,
+    overlays,
+  });
+}
+
+function handleEdit() {
+  throw new BladeError('editUnsupported', 'editUnsupported: Spina contract blade is strictly read-only (INV_ZERO_SILENT_MUTATION).', 1);
+}
+
+function checkScarRegex(regex, targetPath) {
+  let st;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch {
+    return false;
+  }
+  if (st.isSymbolicLink()) return false;
+  if (st.isFile()) {
+    if (st.size > MAX_ARTIFACT_BYTES) return false;
+    const buf = fs.readFileSync(targetPath);
+    if (buf.includes(0x00)) return false;
+    const text = buf.toString('utf8');
+    return regex.test(text);
+  }
+  if (st.isDirectory()) {
+    const entries = fs.readdirSync(targetPath).sort();
+    for (const entry of entries) {
+      if (checkScarRegex(regex, path.join(targetPath, entry))) return true;
+    }
+  }
+  return false;
+}
+
+function handleScar(params) {
+  const issue = isPlainObject(params?.issue) ? params.issue : {};
+  const bundle = isPlainObject(params?.fixtureBundle) ? params.fixtureBundle : {};
+  const mode = String(bundle.mode || 'check');
+  if (mode === 'scaffold') {
+    const idTail = String(issue.id || 'NEW').slice(0, 8).toUpperCase();
+    return {
+      ok: true,
+      mode: 'scaffold',
+      candidateRule: {
+        rule_id: issue.ruleId || `SCAR-${idTail}`,
+        blade_id: issue.bladeId || BLADE_ID,
+        tier: 'blade',
+        rule_tier: issue.ruleTier || 'project_rule',
+        detect: issue.detect || '',
+        anchor: issue.anchor || '',
+        note: issue.note || '',
+        badRevisionId: issue.revisionId || '',
+      },
+    };
+  }
+  const badPath = bundle.badPath;
+  const goodPath = bundle.goodPath;
+  const cleanPath = bundle.cleanPath;
+  const rule = isPlainObject(bundle.rule) ? bundle.rule : {};
+  if (typeof badPath !== 'string' || !badPath || typeof goodPath !== 'string' || !goodPath) {
+    return { ok: false, status: 'REJECTED', detail: 'badPath and goodPath are required for Stage B.' };
+  }
+  if (typeof cleanPath !== 'string' || !cleanPath || !fs.existsSync(cleanPath)) {
+    return { ok: false, status: 'REJECTED', detail: 'A clean corpus is required for 0 false positives.' };
+  }
+  if (!fs.existsSync(badPath) || !fs.existsSync(goodPath)) {
+    return { ok: false, status: 'REJECTED', detail: 'Fixture path missing.' };
+  }
+  if (fs.lstatSync(badPath).isSymbolicLink() || fs.lstatSync(goodPath).isSymbolicLink() || fs.lstatSync(cleanPath).isSymbolicLink()) {
+    return { ok: false, status: 'REJECTED', detail: 'Symlink fixtures are rejected.' };
+  }
+  const detect = typeof rule.detect === 'string' ? rule.detect : '';
+  if (!detect) {
+    return { ok: false, status: 'REJECTED', detail: 'rule.detect pattern is required.' };
+  }
+  let regex;
+  try {
+    regex = new RegExp(detect);
+  } catch (err) {
+    return { ok: false, status: 'REJECTED', detail: `Invalid rule.detect regex: ${err.message}` };
+  }
+  if (!checkScarRegex(regex, badPath)) {
+    return { ok: false, status: 'REJECTED', detail: 'bad fixture did not fail the candidate rule.' };
+  }
+  if (checkScarRegex(regex, goodPath)) {
+    return { ok: false, status: 'REJECTED', detail: 'good fixture still failed the candidate rule.' };
+  }
+  if (checkScarRegex(regex, cleanPath)) {
+    return { ok: false, status: 'REJECTED', detail: 'clean corpus false positive detected.' };
+  }
+  return { ok: true, status: 'PROMOTABLE', detail: 'Stage B gate passed (bad failed, good passed, clean 0 FP).' };
+}
+
+const HANDLERS = {
+  match: handleMatch,
+  inspect: handleInspect,
+  render: handleRender,
+  edit: handleEdit,
+  scar: handleScar,
+};
+
+function emitLine(obj, cb) {
+  if (cb) process.stdout.write(`${JSON.stringify(obj)}\n`, 'utf8', cb);
+  else process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+function runCli() {
+  const args = process.argv.slice(2);
+  if (args[0] === '--manifest') {
+    process.stdout.write(`${JSON.stringify(MANIFEST, null, 2)}\n`);
+    return;
+  }
+  if (args[0] === '--call') {
+    const method = args[1];
+    if (!method) {
+      emitLine({ ok: false, code: 'invalidRequest', message: 'Missing method name.' });
+      process.exitCode = 2;
+      return;
+    }
+    let rawParams = '{}';
+    const pIdx = args.indexOf('--params');
+    if (pIdx !== -1 && pIdx + 1 < args.length) rawParams = args[pIdx + 1];
+    else if (args.includes('--params-stdin')) rawParams = fs.readFileSync(0, 'utf8');
+    try {
+      const params = JSON.parse(rawParams);
+      if (!isPlainObject(params)) throw new BladeError('invalidRequest', 'params must be a JSON object', 2);
+      if (method === 'manifest') emitLine(MANIFEST);
+      else if (!Object.hasOwn(HANDLERS, method)) throw new BladeError('methodNotFound', `Unknown blade method '${method}'.`, 2);
+      else emitLine(HANDLERS[method](params));
+    } catch (err) {
+      if (err instanceof BladeError) {
+        emitLine({ ok: false, code: err.code, message: err.message });
+        process.exitCode = err.exitCode;
+      } else {
+        emitLine({ ok: false, code: 'failed', message: err.message });
+        process.exitCode = 1;
+      }
+    }
+    return;
+  }
+
+  let buffer = '';
+  let stopped = false;
+  const processLine = (rawLine) => {
+    if (stopped) return;
+    const text = rawLine.trim();
+    if (!text) return;
+    let req;
+    try {
+      req = JSON.parse(text);
+    } catch (err) {
+      emitLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Parse error: ${err.message}` } });
+      return;
+    }
+    if (!isPlainObject(req)) {
+      emitLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request.' } });
+      return;
+    }
+    const reqId = req.id ?? null;
+    const method = req.method;
+    const params = req.params === undefined ? {} : req.params;
+    if (typeof method !== 'string' || !isPlainObject(params)) {
+      emitLine({ jsonrpc: '2.0', id: reqId, error: { code: -32600, message: 'Invalid JSON-RPC request shape.' } });
+      return;
+    }
+    try {
+      if (method === 'manifest') {
+        emitLine({ jsonrpc: '2.0', id: reqId, result: MANIFEST });
+      } else if (method === 'shutdown') {
+        stopped = true;
+        process.stdin.pause();
+        emitLine({ jsonrpc: '2.0', id: reqId, result: { ok: true } }, () => {
+          process.exit(0);
+        });
+      } else if (!Object.hasOwn(HANDLERS, method)) {
+        emitLine({ jsonrpc: '2.0', id: reqId, error: { code: -32601, message: `Unknown method '${method}'` } });
+      } else {
+        emitLine({ jsonrpc: '2.0', id: reqId, result: HANDLERS[method](params) });
+      }
+    } catch (err) {
+      if (err instanceof BladeError) {
+        emitLine({ jsonrpc: '2.0', id: reqId, error: { code: -32000, message: err.message, data: { code: err.code } } });
+      } else {
+        emitLine({ jsonrpc: '2.0', id: reqId, error: { code: -32603, message: err.message } });
+      }
+    }
+  };
+
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    let nl = buffer.indexOf('\n');
+    while (nl !== -1) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      processLine(line);
+      nl = buffer.indexOf('\n');
+    }
+  });
+  process.stdin.on('end', () => {
+    if (buffer.trim()) processLine(buffer);
+  });
+}
+
+runCli();

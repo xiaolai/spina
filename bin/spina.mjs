@@ -19,6 +19,7 @@ import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runU
 import { checkHooksInstallable, gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
 import { runGateDiff } from '../src/contract-guard.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
+import { CHECK_EXPLAIN, runReviewSnapshot } from '../src/review-snapshot.mjs';
 
 const COMMANDS = {
   init: {
@@ -69,18 +70,14 @@ const COMMANDS = {
       verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
     },
   },
+  'review-snapshot': {
+    flags: { '--open': 'open', '--json': 'json' },
+    values: { '--dir': 'dir', '--mode': 'mode', '--out': 'out' },
+    positional: 'none',
+  },
 };
 
-const EXPLAIN = {
-  INV_SPINA_CLEAN_GEN: 'Run "spina gen" (or "spina diff" to inspect banner vs semantic drift and resolve local edits).',
-  INV_ONE_OWNER_RATCHET: 'Keep stores <=500 LOC/file (<=1200 aggregate) and Go <=1000 LOC, or shrink caps with "spina ratchet tighten".',
-  INV_RT_AND_WIRING_ISOLATION: 'Ensure core-rt is #![no_std] with zero catch_unwind, AudioWorklet has zero DOM, and commands are wired.',
-  INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: 'Keep macos-tcc macOS-only, HarmonyOS DTOs @Sendable, and avoid forked secret catalogs.',
-  INV_ADAPTIVE_NO_DEVICE_HARDCODE: 'Replace device-model/screen checks with adaptive window size class APIs.',
-  INV_VARIANCE_HONESTY: 'Fix contracts/variances.json (strict schema, non-wildcard existing platform-scoped files, unique id, valid unexpired review_by when permanent=false).',
-  INV_CONTRACT_CONSUMPTION: 'Consume generated artifacts from non-test platform code or update [renderers.<platform>] consumption_check (release fails closed on unprovisioned or 0 refs).',
-  INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
-};
+const EXPLAIN = CHECK_EXPLAIN;
 
 function usage() {
   console.log(`spina ${SPINA_VERSION} — pure-native Contract, Codegen, Lifecycle & Guard Kit
@@ -102,6 +99,7 @@ Usage:
   spina gate run [--mode dev|release] [--run-renderers] [--renderer-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
   spina ledger [--limit <N>] [--dir <p>] [--json]
   spina abi build [--platforms <csv>] | verify [--dir <p>] [--json]
+  spina review-snapshot [--mode dev|release] [--dir <p>] [--out <file>] [--open] [--json]
   spina --version | -v  |  spina --help | -h`);
 }
 
@@ -324,6 +322,37 @@ function main() {
   if (fullCmd === 'abi verify') {
     const res = verifyAbi(dir);
     emit(fullCmd, opts, res, () => console.log(`OK abi verify [${res.verified.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}]`));
+    return;
+  }
+  if (fullCmd === 'review-snapshot') {
+    const mode = opts.mode ?? 'dev';
+    if (mode !== 'dev' && mode !== 'release') {
+      failUsage(`Invalid --mode "${mode}" (expected "dev" or "release")`, opts.json);
+      return;
+    }
+    const res = runReviewSnapshot(dir, { mode, outPath: opts.out ?? null, open: Boolean(opts.open) });
+    if (opts.json) {
+      if (!res.snapshot) {
+        console.log(JSON.stringify(jsonEnvelope(fullCmd, false, { errors: res.errors }), null, 2));
+      } else if (res.out_path || opts.open) {
+        const { snapshot: _snap, ...summary } = res;
+        console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, summary), null, 2));
+      } else {
+        console.log(JSON.stringify(res.snapshot, null, 2));
+      }
+      process.exitCode = res.ok ? 0 : 1;
+      return;
+    }
+    if (!res.ok) {
+      res.errors.forEach((e) => console.error(`ERR ${e}`));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(
+      `OK review-snapshot ${res.app_name} (${mode}) verdict=${res.verdict} digest=${res.digest_sha256.slice(0, 12)}`
+      + (res.out_path ? ` -> ${res.out_path}` : '')
+      + (res.opened ? ' [opened]' : ''),
+    );
   }
 }
 

@@ -1,0 +1,149 @@
+{
+  "schemaVersion": "1.0",
+  "id": "spina.contracts",
+  "version": "0.1.0",
+  "displayName": "Spina Contracts",
+  "uiTier": "tier0_ir",
+  "transport": {
+    "kind": "stdio-jsonrpc",
+    "command": [
+      "node",
+      "blade.mjs"
+    ],
+    "timeoutMs": 15000
+  },
+  "match": {
+    "extensions": [
+      ".json",
+      ".toml",
+      ".lock"
+    ],
+    "filenamePatterns": [
+      "*.spina-review.json",
+      "spina-receipt.json",
+      "spina.toml",
+      "spina.lock",
+      "spina.ratchet.json",
+      "variances.json"
+    ],
+    "mediaTypes": [
+      "application/vnd.spina.review-snapshot+json",
+      "application/vnd.spina.gate-receipt+json",
+      "application/toml",
+      "application/json"
+    ],
+    "priority": 95
+  },
+  "anchorSchemes": [
+    "ext",
+    "code"
+  ],
+  "capabilities": {
+    "inspect": true,
+    "renderIR": "review-view.v1",
+    "diff": [
+      "structural"
+    ],
+    "edit": false,
+    "scar": true,
+    "stream": false
+  },
+  "quotaPolicy": {
+    "maxArtifactBytes": 8388608,
+    "maxFolderBytes": 67108864
+  },
+  "permissions": {
+    "fs": "read-packet-only",
+    "network": false,
+    "exec": false
+  },
+  "inspectorSchema": {
+    "schemaVersion": "1.0",
+    "title": "Spina Contracts",
+    "sections": [
+      {
+        "id": "summary",
+        "title": "Spina Contract Summary",
+        "fields": [
+          {
+            "key": "app_name",
+            "label": "App",
+            "kind": "text",
+            "readOnly": true
+          },
+          {
+            "key": "spina_version",
+            "label": "Spina CLI Version",
+            "kind": "text",
+            "readOnly": true
+          },
+          {
+            "key": "lock_version",
+            "label": "Lock Version",
+            "kind": "text",
+            "readOnly": true
+          },
+          {
+            "key": "contract_sha256",
+            "label": "Contract SHA-256",
+            "kind": "text",
+            "readOnly": true
+          },
+          {
+            "key": "mode",
+            "label": "Mode",
+            "kind": "enum",
+            "readOnly": true,
+            "options": [
+              "dev",
+              "release"
+            ]
+          },
+          {
+            "key": "verdict",
+            "label": "Verdict",
+            "kind": "badge",
+            "readOnly": true
+          },
+          {
+            "key": "invariants_failed",
+            "label": "Failed Invariants",
+            "kind": "number",
+            "readOnly": true
+          },
+          {
+            "key": "drift_files",
+            "label": "Drifted Files",
+            "kind": "number",
+            "readOnly": true
+          },
+          {
+            "key": "unprovisioned_cells",
+            "label": "Unprovisioned Cells",
+            "kind": "number",
+            "readOnly": true
+          },
+          {
+            "key": "ratchet_over_cap",
+            "label": "Ratchet Over Cap",
+            "kind": "number",
+            "readOnly": true
+          }
+        ]
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "spina.recheck",
+      "label": "Re-verify Snapshot",
+      "hook": "inspect",
+      "dryRunDefault": true
+    }
+  ],
+  "conformanceProfiles": [
+    "spina-v1",
+    "contract-drift",
+    "secret-hygiene"
+  ]
+}
