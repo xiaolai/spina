@@ -68,7 +68,7 @@ export function detectLocalRustTargets() {
   };
   const hasStd = (libDir) => {
     try {
-      return fs.readdirSync(libDir).some((f) => /^libstd-[^/]+\.(?:rlib|rmeta)$/.test(f));
+      return fs.readdirSync(libDir).some((f) => /^libstd-[^/]+\.rlib$/.test(f));
     } catch {
       return false;
     }
