@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { detectLocalRustTargets } from '../../../src/cell-matrix.mjs';
 import { execSafe, firstLine, hasBin } from './proc.mjs';
 
 export function resolveLegionRoot() {
@@ -84,11 +85,7 @@ export function detectLocalToolchains() {
     }
   }
 
-  let hasWasm32 = false;
-  if (rustc.status === 'FOUND' && hasBin('rustup')) {
-    const targets = execSafe('rustup', ['target', 'list', '--installed'], { timeout: 8000 });
-    if (targets.ok) hasWasm32 = targets.stdout.split(/\r?\n/).some((l) => l.trim() === 'wasm32-unknown-unknown');
-  }
+  const hasWasm32 = rustc.status === 'FOUND' && detectLocalRustTargets().includes('wasm32-unknown-unknown');
 
   const isExecFile = (p) => { try { return fs.statSync(p).isFile() && (fs.accessSync(p, fs.constants.X_OK) ?? true); } catch { return false; } };
   const hasGtk4 = hasBin('pkg-config') && execSafe('pkg-config', ['--exists', 'gtk4'], { timeout: 5000 }).ok;

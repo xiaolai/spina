@@ -172,7 +172,7 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
     const spec = targetSpecForPlatform(plat);
     if (!spec || !spec.triple) { unprovisioned.push({ platform: plat, reason: `no local cdylib toolchain for ${plat} on ${process.platform}` }); continue; }
     if (!hasRustc || (useCargo && !hasCargo)) { unprovisioned.push({ platform: plat, reason: useCargo ? 'cargo/rustc not installed' : 'rustc not installed' }); continue; }
-    if (installedTargets.size > 0 && !installedTargets.has(spec.triple)) { unprovisioned.push({ platform: plat, reason: `rustup target ${spec.triple} not installed` }); continue; }
+    if (!installedTargets.has(spec.triple)) { unprovisioned.push({ platform: plat, reason: `rust target ${spec.triple} not installed` }); continue; }
     const envRes = sdkEnv(spec.sdk);
     if (!envRes.ok) { unprovisioned.push({ platform: plat, reason: envRes.error }); continue; }
 

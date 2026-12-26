@@ -140,11 +140,14 @@ test('Real abi build & abi verify compile 7-symbol core/src/lib.rs (host-aware),
     const cfg = loadSpinaConfig(dir).config;
     const coreShaBefore = hashCoreSources(dir, cfg);
     const hasSdk = (n) => { if (process.platform !== 'darwin') return false; try { return fs.existsSync(execFileSync('xcrun', ['--sdk', n, '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return false; } };
+    const hostTarget = process.platform === 'darwin'
+      ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
+      : (process.platform === 'linux' ? (process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu') : null);
     const targets = new Set(detectLocalRustTargets());
     const expectedBuilt = [
       ...(process.platform === 'darwin' && targets.has('aarch64-apple-ios') && hasSdk('iphoneos') ? ['ios'] : []),
-      ...(process.platform === 'darwin' && hasSdk('macosx') ? ['macos'] : []),
-      ...(process.platform === 'linux' ? ['linux'] : []),
+      ...(process.platform === 'darwin' && hostTarget && targets.has(hostTarget) && hasSdk('macosx') ? ['macos'] : []),
+      ...(process.platform === 'linux' && hostTarget && targets.has(hostTarget) ? ['linux'] : []),
       ...(targets.has('wasm32-unknown-unknown') ? ['web'] : []),
     ].sort();
 
@@ -196,8 +199,9 @@ int main(void) {
     const manifestPath = path.join(dir, 'generated/abi-verified.json');
     const origManifest = fs.readFileSync(manifestPath, 'utf8');
     const badSym = JSON.parse(origManifest);
-    if (badSym.platforms.web) {
-      badSym.platforms.web.symbols = [];
+    const symPlat = expectedBuilt.includes('web') ? 'web' : expectedBuilt[0];
+    if (symPlat && badSym.platforms[symPlat]) {
+      badSym.platforms[symPlat].symbols = [];
       fs.writeFileSync(manifestPath, JSON.stringify(badSym, null, 2) + '\n');
       assert.equal(runCli(['abi', 'verify', '--dir', dir, '--json']).status, 1);
       assert.equal(JSON.parse(runCli(['doctor', '--dir', dir, '--json']).stdout).abi.status, 'FAIL');
@@ -228,12 +232,43 @@ int main(void) {
     }
 
     // Tamper with binary -> abi verify fails closed
-    if (expectedBuilt.includes('web')) {
-      fs.appendFileSync(path.join(dir, 'generated/artifacts/web.wasm'), Buffer.from([0xff]));
+    if (expectedBuilt.length > 0) {
+      const tamperPlat = expectedBuilt.includes('web') ? 'web' : expectedBuilt[0];
+      const tamperExt = tamperPlat === 'web' ? 'wasm' : (tamperPlat === 'linux' ? 'so' : 'dylib');
+      fs.appendFileSync(path.join(dir, `generated/artifacts/${tamperPlat}.${tamperExt}`), Buffer.from([0xff]));
       const verBad = runCli(['abi', 'verify', '--dir', dir, '--json']);
       assert.equal(verBad.status, 1);
-      assert.match(JSON.parse(verBad.stdout).errors.join('\n'), /failed verification for "web"/i);
+      assert.match(JSON.parse(verBad.stdout).errors.join('\n'), new RegExp(`failed verification for "${tamperPlat}"`, 'i'));
     }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Task #3224: abi build without rustup on PATH probes rustc sysroot and marks missing cross-targets UNPROVISIONED (never E0463 crash)', () => {
+  const root = mkTmp();
+  const dir = path.join(root, 'norustup');
+  const fakeBin = path.join(root, 'bin');
+  const fakeSysroot = path.join(root, 'sysroot');
+  try {
+    assert.equal(runCli(['init', 'norustup', '--dir', dir, '--archetype', 'inproc', '--platforms', 'macos,ios,web']).status, 0);
+    const hostTriple = process.platform === 'darwin'
+      ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
+      : (process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.mkdirSync(path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(fakeSysroot, 'lib', 'rustlib', hostTriple, 'lib', 'libstd-mock.rlib'), '');
+    const realRustc = execFileSync('which', ['rustc'], { encoding: 'utf8' }).trim();
+    const fakeRustc = path.join(fakeBin, 'rustc');
+    fs.writeFileSync(fakeRustc, `#!/bin/sh\nif [ "$1" = "--print" ] && [ "$2" = "sysroot" ]; then\n  printf '%s\\n' '${fakeSysroot}'\n  exit 0\nfi\nexec '${realRustc}' "$@"\n`, { mode: 0o755 });
+    const nodeDir = path.dirname(process.execPath);
+    const minPath = `${fakeBin}:${nodeDir}:/usr/bin:/bin`;
+    const res = runCli(['abi', 'build', '--dir', dir, '--json'], { env: { PATH: minPath } });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const out = JSON.parse(res.stdout);
+    if (process.platform === 'darwin') {
+      assert.deepEqual(out.built, ['macos']);
+      assert.ok(out.unprovisioned.some((u) => u.platform === 'ios' && /not installed/i.test(u.reason)));
+    }
+    assert.ok(out.unprovisioned.some((u) => u.platform === 'web' && /not installed/i.test(u.reason)));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -55,10 +55,39 @@ function hasAndroidBuildTool(androidHome) {
 }
 
 export function detectLocalRustTargets() {
-  if (!hasBinary('rustup')) return [];
+  if (hasBinary('rustup')) {
+    try {
+      const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const list = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      if (list.length > 0) return list;
+    } catch {}
+  }
+  if (!hasBinary('rustc')) return [];
+  const hasStdOrCore = (libDir) => {
+    try {
+      return fs.readdirSync(libDir).some((f) => f.endsWith('.rlib') || f.endsWith('.rmeta'));
+    } catch {
+      return false;
+    }
+  };
   try {
-    const out = execFileSync('rustup', ['target', 'list', '--installed'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    return out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const rustlib = path.join(sysroot, 'lib', 'rustlib');
+    if (fs.existsSync(rustlib)) {
+      const found = fs.readdirSync(rustlib, { withFileTypes: true })
+        .filter((ent) => ent.isDirectory())
+        .map((ent) => ent.name)
+        .filter((triple) => hasStdOrCore(path.join(rustlib, triple, 'lib')))
+        .sort();
+      if (found.length > 0) return found;
+    }
+    const ver = execFileSync('rustc', ['-vV'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const hostMatch = ver.match(/^host:\s*(\S+)/m);
+    if (hostMatch) {
+      const libDir = execFileSync('rustc', ['--print', 'target-libdir', '--target', hostMatch[1]], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (hasStdOrCore(libDir)) return [hostMatch[1]];
+    }
+    return [];
   } catch {
     return [];
   }

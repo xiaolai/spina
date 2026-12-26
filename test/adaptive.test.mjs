@@ -10,7 +10,7 @@ import { defaultAdaptiveDoc, validateAdaptiveContract } from '../src/adaptive.mj
 import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 import { runGen } from '../src/gen.mjs';
-import { wasmExportsMatch } from '../src/cell-matrix.mjs';
+import { detectLocalRustTargets, wasmExportsMatch } from '../src/cell-matrix.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -224,7 +224,9 @@ test('INV_ADAPTIVE_NO_DEVICE_HARDCODE catches all 6 surfaces (incl. obfuscated &
   }
 });
 
-test('WASM32 Section 1/3 cabi-bytes signature check (real rustc cdylib positive + wrong i64 negative)', () => {
+const HAS_WASM32_TARGET = detectLocalRustTargets().includes('wasm32-unknown-unknown');
+
+test('WASM32 Section 1/3 cabi-bytes signature check (real rustc cdylib positive + wrong i64 negative)', { skip: HAS_WASM32_TARGET ? false : 'wasm32-unknown-unknown rust target not installed' }, () => {
   const root = mkTmp();
   const appDir = path.join(root, 'wasm-sig');
   try {
@@ -266,6 +268,86 @@ test('WASM32 Section 1/3 cabi-bytes signature check (real rustc cdylib positive 
     compileWasm('u64', badWasm);
     assert.equal(wasmExportsMatch(fs.readFileSync(goodWasm), [...CABI_BYTES_SYMBOLS]), true);
     assert.equal(wasmExportsMatch(fs.readFileSync(badWasm), [...CABI_BYTES_SYMBOLS]), false);
+    writeManifest('generated/artifacts/bad.wasm');
+    const badChk = runCheck(appDir, { mode: 'dev', toolchains: { web: true } });
+    const badAbi = badChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'web');
+    assert.deepEqual(badAbi.map((c) => c.row).sort(), [...CABI_BYTES_SYMBOLS].sort());
+    assert.ok(badAbi.every((c) => c.status === 'UNPROVISIONED' && c.compiled_verified === false && /compiled-abi-manifest/.test(c.missing_toolchain ?? '')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('WASM32 Section 1/3 cabi-bytes signature check (always-on valid WASM module positive + wrong i64 negative)', () => {
+  const encodeUleb = (n) => {
+    const out = [];
+    do {
+      let b = n & 0x7f;
+      n >>>= 7;
+      if (n !== 0) b |= 0x80;
+      out.push(b);
+    } while (n !== 0);
+    return out;
+  };
+  const section = (id, payload) => [id, ...encodeUleb(payload.length), ...payload];
+  const buildMinimalWasm = (abiRetValType) => {
+    const sigs = [
+      { params: [], results: [abiRetValType] },
+      { params: [0x7f, 0x7f, 0x7f, 0x7f], results: [0x7f] },
+      { params: [0x7f, 0x7f, 0x7f, 0x7f], results: [0x7f] },
+      { params: [0x7f, 0x7f], results: [0x7f] },
+      { params: [0x7f, 0x7f, 0x7f], results: [0x7f] },
+      { params: [0x7f], results: [] },
+      { params: [0x7f], results: [] },
+    ];
+    const typePayload = [sigs.length, ...sigs.flatMap((s) => [0x60, s.params.length, ...s.params, s.results.length, ...s.results])];
+    const funcPayload = [sigs.length, 0, 1, 2, 3, 4, 5, 6];
+    const exportPayload = [
+      CABI_BYTES_SYMBOLS.length,
+      ...CABI_BYTES_SYMBOLS.flatMap((sym, idx) => {
+        const nameBytes = [...Buffer.from(sym, 'utf8')];
+        return [nameBytes.length, ...nameBytes, 0x00, idx];
+      }),
+    ];
+    const codeBodies = sigs.map((s) => {
+      const body = s.results.length === 0 ? [0x00, 0x0b] : [0x00, s.results[0] === 0x7e ? 0x42 : 0x41, 0x01, 0x0b];
+      return [...encodeUleb(body.length), ...body];
+    });
+    const codePayload = [sigs.length, ...codeBodies.flat()];
+    return Buffer.from([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      ...section(1, typePayload),
+      ...section(3, funcPayload),
+      ...section(7, exportPayload),
+      ...section(10, codePayload),
+    ]);
+  };
+
+  const root = mkTmp();
+  const appDir = path.join(root, 'wasm-sig-bin');
+  try {
+    assert.equal(runCli(['init', 'wasm-sig-bin', '--dir', appDir, '--platforms', 'web']).status, 0);
+    fs.mkdirSync(path.join(appDir, 'generated/artifacts'), { recursive: true });
+    const goodWasm = path.join(appDir, 'generated/artifacts/good.wasm');
+    const badWasm = path.join(appDir, 'generated/artifacts/bad.wasm');
+    fs.writeFileSync(goodWasm, buildMinimalWasm(0x7f));
+    fs.writeFileSync(badWasm, buildMinimalWasm(0x7e));
+    assert.equal(wasmExportsMatch(fs.readFileSync(goodWasm), [...CABI_BYTES_SYMBOLS]), true);
+    assert.equal(wasmExportsMatch(fs.readFileSync(badWasm), [...CABI_BYTES_SYMBOLS]), false);
+
+    const writeManifest = (rel) => {
+      const m = {
+        abi_version: CABI_BYTES_ABI_VERSION,
+        contract_sha256: hashContractsDir(appDir).contractSha256,
+        core_sha256: hashCoreSources(appDir),
+        platforms: { web: { artifact_path: rel, artifact_sha256: sha256File(path.join(appDir, rel)), symbols: [...CABI_BYTES_SYMBOLS] } },
+      };
+      fs.writeFileSync(path.join(appDir, 'generated/abi-verified.json'), JSON.stringify(m) + '\n');
+    };
+    writeManifest('generated/artifacts/good.wasm');
+    const goodChk = runCheck(appDir, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(goodChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.status === 'PASS').length, 7);
+
     writeManifest('generated/artifacts/bad.wasm');
     const badChk = runCheck(appDir, { mode: 'dev', toolchains: { web: true } });
     const badAbi = badChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'web');
