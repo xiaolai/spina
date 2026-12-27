@@ -4,15 +4,18 @@
  * ABI freshness classification, affected platforms, and required invariants.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  ALL_PLATFORMS,
   CONTRACT_DOMAINS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
+  DEFAULT_PATHS,
   isManagedOutputPath,
   resolvePaths,
 } from './constants.mjs';
-import { loadSpinaConfig } from './config.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { buildAllArtifacts } from './gen.mjs';
 import {
   classifyContractDomain,
@@ -21,11 +24,12 @@ import {
   isContractPathIncluded,
 } from './hash.mjs';
 import { cleanGitEnv } from './lifecycle.mjs';
+import { parseToml } from './toml.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
-const STORE_OR_GO_EXT_RE = /\.(?:swift|kt|ets|cs|go)$/;
-const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|c|cpp|cc|h|hpp|m|mm)$/;
-const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|js|jsx|css|html|rs)$/;
+const STORE_OR_GO_EXT_RE = /\.(?:swift|kt|ets|cs|ts|tsx|js|jsx|java|go|rs)$/;
+const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm)$/;
+const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|js|jsx|java|css|html|rs)$/;
 
 function resolveCommit(repoRoot, ref, label, env) {
   if (typeof ref !== 'string' || ref.trim() === '' || ref.startsWith('-')) {
@@ -47,14 +51,64 @@ function stripGitPrefix(repoRel, gitPrefix) {
   return null;
 }
 
+function readGitBlob(repoRoot, ref, rel, env) {
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', ref, '--', rel], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const rec = out.split('\0').find(Boolean);
+    if (!rec) return { exists: false, text: null, error: null };
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx === -1) return { exists: false, text: null, error: null };
+    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+      return { exists: true, text: null, error: `${rel} at ${ref.slice(0, 12)} is not a regular file blob` };
+    }
+    const text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], {
+      env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { exists: true, text, error: null };
+  } catch (err) {
+    return { exists: true, text: null, error: `failed reading ${rel} at ${ref.slice(0, 12)}: ${err.message}` };
+  }
+}
+
+function loadConfigForImpact(repoRoot, headRef, headSha, includeWorkingTree, env) {
+  let curHead = null;
+  try {
+    curHead = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {}
+  const useWorkingTree = includeWorkingTree || (headRef === 'HEAD' && curHead === headSha);
+  if (useWorkingTree) {
+    const res = loadSpinaConfig(repoRoot);
+    return { ...res, useWorkingTree: true };
+  }
+  const blob = readGitBlob(repoRoot, headSha, 'spina.toml', env);
+  if (!blob.exists) {
+    return { ok: false, errors: [`Missing spina.toml at ${headSha.slice(0, 12)}`], config: null, useWorkingTree: false };
+  }
+  if (blob.error) {
+    return { ok: false, errors: [blob.error], config: null, useWorkingTree: false };
+  }
+  try {
+    const parsed = parseToml(blob.text);
+    const res = validateAndExpandConfig(parsed);
+    return { ...res, useWorkingTree: false };
+  } catch (err) {
+    return { ok: false, errors: [`Failed parsing spina.toml at ${headSha.slice(0, 12)}: ${err.message}`], config: null, useWorkingTree: false };
+  }
+}
+
 function collectWorkingTreeChanges(repoRoot, gitPrefix, env) {
   let raw = '';
   try {
     raw = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
       env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     });
-  } catch {
-    return [];
+  } catch (err) {
+    return { ok: false, files: [], error: `git status failed while collecting working-tree changes: ${(err.stderr || err.message).toString().trim()}` };
   }
   const files = [];
   const parts = raw.split('\0');
@@ -64,20 +118,20 @@ function collectWorkingTreeChanges(repoRoot, gitPrefix, env) {
     const status = entry.slice(0, 2);
     const p1 = stripGitPrefix(entry.slice(3), gitPrefix);
     if (p1) files.push(p1);
-    // Porcelain v1 -z emits old path after rename/copy entries.
     if ((status.includes('R') || status.includes('C')) && i + 1 < parts.length) {
       const p2 = stripGitPrefix(parts[++i], gitPrefix);
       if (p2) files.push(p2);
     }
   }
-  return files;
+  return { ok: true, files, error: null };
 }
 
-function listManagedGeneratedPaths(repoRoot, config) {
-  try {
-    const bundle = buildAllArtifacts(repoRoot, config);
-    return [...new Set(bundle.outputs.map((o) => o.relPath))].sort(cmpCodeUnit);
-  } catch {
+function listManagedGeneratedPaths(repoRoot, config, headSha, useWorkingTree, env) {
+  if (useWorkingTree) {
+    try {
+      const bundle = buildAllArtifacts(repoRoot, config);
+      return [...new Set(bundle.outputs.map((o) => o.relPath))].sort(cmpCodeUnit);
+    } catch {}
     const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
     const out = new Set(['generated/manifest.json']);
     if (lockLoaded.ok && isPlainObject(lockLoaded.value?.generated)) {
@@ -86,6 +140,60 @@ function listManagedGeneratedPaths(repoRoot, config) {
       }
     }
     return [...out].sort(cmpCodeUnit);
+  }
+  const out = new Set(['generated/manifest.json']);
+  const manifestBlob = readGitBlob(repoRoot, headSha, 'generated/manifest.json', env);
+  if (manifestBlob.exists && !manifestBlob.error) {
+    try {
+      const doc = JSON.parse(manifestBlob.text);
+      if (Array.isArray(doc?.outputs)) {
+        for (const entry of doc.outputs) {
+          if (typeof entry?.path === 'string') out.add(entry.path);
+        }
+      }
+    } catch {}
+  }
+  const lockBlob = readGitBlob(repoRoot, headSha, 'spina.lock', env);
+  if (lockBlob.exists && !lockBlob.error) {
+    try {
+      const lock = JSON.parse(lockBlob.text);
+      if (isPlainObject(lock?.generated)) {
+        for (const rel of Object.keys(lock.generated)) {
+          if (isManagedOutputPath(rel, config)) out.add(rel);
+        }
+      }
+    } catch {}
+  }
+  return [...out].sort(cmpCodeUnit);
+}
+
+function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env) {
+  let text = null;
+  if (useWorkingTree) {
+    const abs = path.join(repoRoot, 'contracts', 'variances.json');
+    try {
+      if (!fs.existsSync(abs)) return { files: new Set(), invalid: false };
+      text = fs.readFileSync(abs, 'utf8');
+    } catch {
+      return { files: new Set(), invalid: true };
+    }
+  } else {
+    const blob = readGitBlob(repoRoot, headSha, 'contracts/variances.json', env);
+    if (!blob.exists) return { files: new Set(), invalid: false };
+    if (blob.error) return { files: new Set(), invalid: true };
+    text = blob.text;
+  }
+  try {
+    const doc = JSON.parse(text);
+    const files = new Set();
+    if (!isPlainObject(doc) || !Array.isArray(doc.variances)) return { files, invalid: true };
+    for (const v of doc.variances) {
+      if (!isPlainObject(v) || !Array.isArray(v.files)) continue;
+      for (const f of v.files) if (typeof f === 'string') files.add(f);
+    }
+    return { files, invalid: false };
+  } catch {
+    return { files: new Set(), invalid: true };
   }
 }
 
@@ -98,8 +206,84 @@ function isAbiOutputPath(rel, config) {
   return base.startsWith('SpinaKernelBridge') || base === 'spina-kernel-bridge.generated.ts';
 }
 
+function managedOutputDirs(config) {
+  const p = resolvePaths(config);
+  return [
+    `${p.web}/generated/`,
+    `${p.apple}/Generated/`,
+    `${p.android}/generated/`,
+    `${p.harmony}/generated/`,
+    `${p.windows}/Generated/`,
+    `${p.linux}/generated/`,
+    `${p.core}/generated/`,
+    `${p.core}/include/`,
+    `${p.daemon}/internal/generated/`,
+  ];
+}
+
+function matchPlatformRoots(rel, config) {
+  const p = resolvePaths(config);
+  const hits = new Set();
+  if (rel.startsWith(`${p.apple}/`)) {
+    const segs = rel.slice(p.apple.length + 1).split('/').slice(0, -1).map((s) => s.toLowerCase());
+    if (segs.includes('ios') && !segs.includes('macos')) hits.add('ios');
+    else if (segs.includes('macos') && !segs.includes('ios')) hits.add('macos');
+    else { hits.add('macos'); hits.add('ios'); }
+    return hits;
+  }
+  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web']) {
+    if (rel.startsWith(`${p[pl]}/`)) {
+      hits.add(pl);
+      return hits;
+    }
+  }
+  // Also recognize supported legacy/default shell roots scanned by Spina guards.
+  if (p.apple === DEFAULT_PATHS.apple) {
+    if (rel.startsWith('macos/')) { hits.add('macos'); return hits; }
+    if (rel.startsWith('ios/')) { hits.add('ios'); return hits; }
+  }
+  if (rel.startsWith('clients/')) {
+    const rest = rel.slice('clients/'.length);
+    const seg = rest.split('/')[0]?.toLowerCase() ?? '';
+    if (ALL_PLATFORMS.includes(seg)) hits.add(seg);
+    else {
+      for (const pl of config.platforms) hits.add(pl);
+    }
+    return hits;
+  }
+  return hits;
+}
+
 export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = false } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+  const env = cleanGitEnv();
+  const baseRes = resolveCommit(repoRoot, base, '--base', env);
+  if (!baseRes.ok) {
+    return {
+      ok: false,
+      errors: [baseRes.error],
+      managed_generated_paths: [],
+      changed_files: [],
+      changed_domains: [],
+      abi_classification: 'ABI_UNCHANGED',
+      required_invariants: [],
+      affected_platforms: [],
+    };
+  }
+  const headRes = resolveCommit(repoRoot, head, '--head', env);
+  if (!headRes.ok) {
+    return {
+      ok: false,
+      errors: [headRes.error],
+      managed_generated_paths: [],
+      changed_files: [],
+      changed_domains: [],
+      abi_classification: 'ABI_UNCHANGED',
+      required_invariants: [],
+      affected_platforms: [],
+    };
+  }
+
+  const cfgRes = loadConfigForImpact(repoRoot, head, headRes.sha, includeWorkingTree, env);
   if (!cfgRes.ok) {
     return {
       ok: false,
@@ -113,33 +297,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     };
   }
   const config = cfgRes.config;
-  const env = cleanGitEnv();
-  const baseRes = resolveCommit(repoRoot, base, '--base', env);
-  if (!baseRes.ok) {
-    return {
-      ok: false,
-      errors: [baseRes.error],
-      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config),
-      changed_files: [],
-      changed_domains: [],
-      abi_classification: 'ABI_UNCHANGED',
-      required_invariants: [],
-      affected_platforms: [],
-    };
-  }
-  const headRes = resolveCommit(repoRoot, head, '--head', env);
-  if (!headRes.ok) {
-    return {
-      ok: false,
-      errors: [headRes.error],
-      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config),
-      changed_files: [],
-      changed_domains: [],
-      abi_classification: 'ABI_UNCHANGED',
-      required_invariants: [],
-      affected_platforms: [],
-    };
-  }
+  const useWorkingTree = cfgRes.useWorkingTree;
 
   let gitPrefix = '';
   try {
@@ -150,7 +308,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     return {
       ok: false,
       errors: [`git rev-parse --show-prefix failed: ${err.message}`],
-      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config),
+      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env),
       changed_files: [],
       changed_domains: [],
       abi_classification: 'ABI_UNCHANGED',
@@ -168,7 +326,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     return {
       ok: false,
       errors: [`git diff failed: ${err.message}`],
-      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config),
+      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env),
       changed_files: [],
       changed_domains: [],
       abi_classification: 'ABI_UNCHANGED',
@@ -181,11 +339,26 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     changedRaw.split('\0').filter(Boolean).map((f) => stripGitPrefix(f, gitPrefix)).filter((f) => f !== null && f.length > 0),
   );
   if (includeWorkingTree) {
-    for (const f of collectWorkingTreeChanges(repoRoot, gitPrefix, env)) changedSet.add(f);
+    const wt = collectWorkingTreeChanges(repoRoot, gitPrefix, env);
+    if (!wt.ok) {
+      return {
+        ok: false,
+        errors: [wt.error],
+        managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env),
+        changed_files: [],
+        changed_domains: [],
+        abi_classification: 'ABI_UNCHANGED',
+        required_invariants: [],
+        affected_platforms: [],
+      };
+    }
+    for (const f of wt.files) changedSet.add(f);
   }
   const changedFiles = [...changedSet].sort(cmpCodeUnit);
-  const managedGeneratedPaths = listManagedGeneratedPaths(repoRoot, config);
+  const managedGeneratedPaths = listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env);
   const managedSet = new Set(managedGeneratedPaths);
+  const managedDirs = managedOutputDirs(config);
+  const varianceRef = loadVarianceReferencedFiles(repoRoot, headRes.sha, useWorkingTree, env);
 
   const p = resolvePaths(config);
   const adaptiveRel = config.adaptive?.enabled === false
@@ -202,7 +375,15 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   let abiSourceChanged = false;
   let abiOutputChanged = false;
 
+  if (varianceRef.invalid) {
+    requiredInvariants.add('INV_VARIANCE_HONESTY');
+  }
+
   for (const rel of changedFiles) {
+    if (varianceRef.files.has(rel)) {
+      requiredInvariants.add('INV_VARIANCE_HONESTY');
+    }
+
     if (rel === 'spina.toml') {
       changedDomains.add('config');
       addAllPlatforms();
@@ -233,12 +414,20 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       changedDomains.add('surfaces');
       addAllPlatforms();
       requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
+      if (isContractPathIncluded(rel, config)) {
+        changedDomains.add('contracts_include');
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      }
       continue;
     }
     if (rel === 'contracts/brand.json') {
       changedDomains.add('brand');
       addAllPlatforms();
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+      if (isContractPathIncluded(rel, config)) {
+        changedDomains.add('contracts_include');
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      }
       continue;
     }
     if (rel.startsWith('contracts/')) {
@@ -272,8 +461,10 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
 
     if (isAbiOutputPath(rel, config)) {
       abiOutputChanged = true;
+      addAllPlatforms();
+      requiredInvariants.add('INV_NO_SILENT_SKIP');
     }
-    if (managedSet.has(rel) || isManagedOutputPath(rel, config) || rel === 'generated/manifest.json') {
+    if (managedSet.has(rel) || isManagedOutputPath(rel, config) || managedDirs.some((d) => rel.startsWith(d))) {
       changedDomains.add('generated');
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
@@ -304,28 +495,11 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       continue;
     }
 
-    let matchedPlatform = false;
-    if (rel.startsWith(`${p.apple}/`)) {
-      matchedPlatform = true;
-      const segs = rel.slice(p.apple.length + 1).split('/').slice(0, -1).map((s) => s.toLowerCase());
-      const onlyIos = segs.includes('ios') && !segs.includes('macos');
-      const onlyMac = segs.includes('macos') && !segs.includes('ios');
-      if (onlyIos && config.platforms.includes('ios')) affectedPlatforms.add('ios');
-      else if (onlyMac && config.platforms.includes('macos')) affectedPlatforms.add('macos');
-      else {
-        if (config.platforms.includes('macos')) affectedPlatforms.add('macos');
-        if (config.platforms.includes('ios')) affectedPlatforms.add('ios');
+    const platHits = matchPlatformRoots(rel, config);
+    if (platHits.size > 0) {
+      for (const pl of platHits) {
+        if (config.platforms.includes(pl)) affectedPlatforms.add(pl);
       }
-    } else {
-      for (const pl of ['android', 'harmony', 'windows', 'linux', 'web']) {
-        if (rel.startsWith(`${p[pl]}/`)) {
-          matchedPlatform = true;
-          if (config.platforms.includes(pl)) affectedPlatforms.add(pl);
-          break;
-        }
-      }
-    }
-    if (matchedPlatform) {
       if (STORE_OR_GO_EXT_RE.test(rel)) requiredInvariants.add('INV_ONE_OWNER_RATCHET');
       if (CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');

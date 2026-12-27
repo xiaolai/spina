@@ -104,6 +104,7 @@ export function ratchetInit(repoRoot, { dryRun = false } = {}) {
       Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
       Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
       Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+      Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
       writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
     }
   } catch (err) {

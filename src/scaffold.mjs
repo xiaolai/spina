@@ -475,6 +475,7 @@ export function addPlatforms(repoRoot, newPlatforms) {
   Object.defineProperty(updated, '_explicitTcc', { value: hasExplicitTcc });
   Object.defineProperty(updated, '_hasAdaptiveSec', { value: cfgResult.config._hasAdaptiveSec });
   Object.defineProperty(updated, '_hasPathsSec', { value: cfgResult.config._hasPathsSec });
+  Object.defineProperty(updated, '_hasTargetsSec', { value: cfgResult.config._hasTargetsSec });
   const created = [];
   const createdDirs = [];
   const rollback = () => {
@@ -539,15 +540,18 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   const nextViewports = { ...(config.viewports ?? {}) };
   const nextUiSurfaces = { ...(config.ui_surfaces ?? {}) };
   const nextRenderers = { ...(config.renderers ?? {}) };
+  const nextTargets = { ...(config.targets ?? {}) };
   for (const pl of removeSet) {
     delete nextViewports[pl];
     delete nextUiSurfaces[pl];
     delete nextRenderers[pl];
+    if (pl === 'linux') delete nextTargets.linux;
   }
-  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports, ui_surfaces: nextUiSurfaces, renderers: nextRenderers };
+  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports, ui_surfaces: nextUiSurfaces, renderers: nextRenderers, targets: nextTargets };
   Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
   Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
   Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+  Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec && !removeSet.has('linux') });
 
   if (nextPlatforms.length > 0 && isTccDep === 0) {
     try {
@@ -617,6 +621,7 @@ export function initAdaptive(repoRoot, { compactHeightMax = null } = {}) {
   Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
   Object.defineProperty(updated, '_hasAdaptiveSec', { value: true });
   Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+  Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
   Object.defineProperty(updated.adaptive, 'compact_height_max_explicit', { value: compactHeightMax !== null });
 
   const contractExisted = fs.existsSync(contractAbs);

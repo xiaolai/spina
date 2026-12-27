@@ -454,14 +454,20 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       android: `${p.android}/generated/SpinaKernelBridge.generated.kt`,
       harmony: `${p.harmony}/generated/SpinaKernelBridge.generated.ets`,
       windows: `${p.windows}/Generated/SpinaKernelBridge.g.cs`,
+      linux: `${p.linux}/generated/spina-kernel-bridge.generated.ts`,
       web: `${p.web}/generated/spina-kernel-bridge.generated.ts`,
     };
+    const linuxTarget = config.targets?.linux ?? 'rust';
     for (const sym of CABI_BYTES_SYMBOLS) {
       const hdrProtoRe = CABI_PROTO_RES[sym];
       const stubRe = new RegExp(`["']${sym}["']|\\b${sym}\\s*\\(`);
       for (const platform of activePlatforms) {
-        if (platform === 'linux') {
+        if (platform === 'linux' && linuxTarget === 'rust') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'direct Cargo link in gtk4-rs', true, true));
+          continue;
+        }
+        if (platform === 'linux' && linuxTarget === 'none') {
+          cells.push(makeCell('cabi_x_platform', sym, platform, false, 'targets.linux = "none" (no Spina code bridge emitted)', true, true));
           continue;
         }
         const rel = bridgeFiles[platform];

@@ -15,8 +15,8 @@ import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
-import { assertNoSymlinkEscape, checkAbiManifestFreshness, formatSpinaToml, inventoryRepo, isLockEquivalent, sha256String } from './hash.mjs';
-import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, stripGeneratedBanner } from './lifecycle.mjs';
+import { assertNoSymlinkEscape, checkAbiManifestFreshness, formatSpinaToml, inventoryRepo, sha256String } from './hash.mjs';
+import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, isLockPatchCompatible, isPatchBannerEquivalent, isSamePatchLineage, stripGeneratedBanner } from './lifecycle.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 function hasBinary(cmd) {
@@ -135,7 +135,21 @@ export function runDiff(repoRoot) {
     try {
       assertNoSymlinkEscape(repoRoot, lockPath);
       const diskLockText = fs.readFileSync(lockPath, 'utf8');
-      lockStatus = (diskLockText === bundle.lockContent || isLockEquivalent(lock, bundle.lockObj)) ? 'CLEAN' : 'UPDATE';
+      const outByPath = new Map(bundle.outputs.map((o) => [o.relPath, o.content]));
+      const patchOk = isLockPatchCompatible(lock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
+        const genText = outByPath.get(rel);
+        if (genText === undefined) return false;
+        try {
+          const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
+          if (!fs.lstatSync(abs).isFile()) return false;
+          const diskText = fs.readFileSync(abs, 'utf8');
+          if (sha256String(diskText) !== lockedSha) return false;
+          return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+        } catch {
+          return false;
+        }
+      });
+      lockStatus = (diskLockText === bundle.lockContent || patchOk) ? 'CLEAN' : 'UPDATE';
     } catch {
       lockStatus = 'UPDATE';
     }
@@ -234,6 +248,8 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
     const mismatches = [];
     if (lockSchemaVersion !== LOCK_SCHEMA_VERSION) {
       mismatches.push(`spina.lock lock_schema_version (${lockSchemaVersion ?? 'missing'}) !== CLI (${LOCK_SCHEMA_VERSION})`);
+    } else if (!isSamePatchLineage(lockVersion, SPINA_VERSION)) {
+      mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${SPINA_VERSION})`);
     }
     if (pinVersion && pinVersion !== SPINA_VERSION) mismatches.push(`spina.toml spina_version pin (${pinVersion}) !== CLI (${SPINA_VERSION})`);
     return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, mismatches, errors: mismatches };

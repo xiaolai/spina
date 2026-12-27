@@ -13,8 +13,8 @@ import { generateDefaults } from './gen-defaults.mjs';
 import { generateI18n } from './gen-i18n.mjs';
 import { generateTokens } from './gen-tokens.mjs';
 import { generateAdaptive } from './gen-adaptive.mjs';
-import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, isLockEquivalent, sha256File, sha256String } from './hash.mjs';
-import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE } from './lifecycle.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, sha256File, sha256String } from './hash.mjs';
+import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, isLockPatchCompatible, isPatchBannerEquivalent } from './lifecycle.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 function normalizeRel(rel) {
@@ -207,6 +207,27 @@ export function runGen(repoRoot, { check = false } = {}) {
   }
 
   // Transactional apply with rollback snapshots.
+  const outByPath = new Map(bundle.outputs.map((o) => [o.relPath, o.content]));
+  const patchBannerOk = (() => {
+    if (!bundle.existingLock || toDelete.length > 0) return false;
+    return isLockPatchCompatible(bundle.existingLock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
+      const genText = outByPath.get(rel);
+      if (genText === undefined) return false;
+      try {
+        const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
+        if (!fs.lstatSync(abs).isFile()) return false;
+        const diskText = fs.readFileSync(abs, 'utf8');
+        if (sha256String(diskText) !== lockedSha) return false;
+        return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+      } catch {
+        return false;
+      }
+    });
+  })();
+  if (patchBannerOk) {
+    return { ok: true, errors: [], written: [], drifted: [], lock: bundle.existingLock, count: bundle.outputs.length };
+  }
+
   const backups = [];
   const written = [];
   try {
@@ -241,8 +262,7 @@ export function runGen(repoRoot, { check = false } = {}) {
     }
     const lockAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, 'spina.lock'));
     const prevLock = fs.existsSync(lockAbs) ? fs.readFileSync(lockAbs) : null;
-    const lockEquiv = prevLock !== null && isLockEquivalent(bundle.existingLock, bundle.lockObj);
-    if (!lockEquiv && (!prevLock || !prevLock.equals(Buffer.from(bundle.lockContent, 'utf8')))) {
+    if (!prevLock || !prevLock.equals(Buffer.from(bundle.lockContent, 'utf8'))) {
       backups.push({ rel: 'spina.lock', abs: lockAbs, prevContent: prevLock });
       writeFileAtomicExcl(lockAbs, bundle.lockContent);
       written.push('spina.lock');
@@ -314,6 +334,29 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-gen-check-'));
   try {
+    const lockPath = path.join(repoRoot, 'spina.lock');
+    let diskLock = null;
+    let diskLockText = null;
+    const outByPath = new Map(bundle.outputs.map((o) => [o.relPath, o.content]));
+    if (fs.existsSync(lockPath)) {
+      assertNoSymlinkEscape(repoRoot, lockPath);
+      diskLockText = fs.readFileSync(lockPath, 'utf8');
+      try { diskLock = JSON.parse(diskLockText); } catch {}
+    }
+    const lockPatchOk = diskLock !== null && isLockPatchCompatible(diskLock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
+      const genText = outByPath.get(rel);
+      if (genText === undefined) return false;
+      try {
+        const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
+        if (!fs.lstatSync(abs).isFile()) return false;
+        const diskText = fs.readFileSync(abs, 'utf8');
+        if (sha256String(diskText) !== lockedSha) return false;
+        return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+      } catch {
+        return false;
+      }
+    });
+
     for (const item of bundle.outputs) {
       const tmpTarget = path.join(tmpDir, item.relPath);
       fs.mkdirSync(path.dirname(tmpTarget), { recursive: true });
@@ -332,25 +375,18 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
         continue;
       }
       if (!fs.readFileSync(repoTarget).equals(fs.readFileSync(tmpTarget))) {
-        drifted.push(item.relPath);
-        errors.push(`Byte-diff drift in generated artifact: ${item.relPath}`);
+        if (!lockPatchOk) {
+          drifted.push(item.relPath);
+          errors.push(`Byte-diff drift in generated artifact: ${item.relPath}`);
+        }
       }
     }
-    const lockPath = path.join(repoRoot, 'spina.lock');
     if (!fs.existsSync(lockPath)) {
       drifted.push('spina.lock');
       errors.push('Missing spina.lock');
-    } else {
-      assertNoSymlinkEscape(repoRoot, lockPath);
-      const diskLockText = fs.readFileSync(lockPath, 'utf8');
-      if (diskLockText !== bundle.lockContent) {
-        let equiv = false;
-        try { equiv = isLockEquivalent(JSON.parse(diskLockText), bundle.lockObj); } catch {}
-        if (!equiv) {
-          drifted.push('spina.lock');
-          errors.push('spina.lock is out of sync with contracts/ or lock_schema_version');
-        }
-      }
+    } else if (diskLockText !== bundle.lockContent && !lockPatchOk) {
+      drifted.push('spina.lock');
+      errors.push('spina.lock is out of sync with contracts/ or lock_schema_version');
     }
   } catch (err) {
     errors.push(err.message);

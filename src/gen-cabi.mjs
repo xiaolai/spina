@@ -201,5 +201,8 @@ export function generateCabi(config, abiSha256) {
   if (platforms.has('web')) {
     outputs.push({ relPath: `${p.web}/generated/spina-kernel-bridge.generated.ts`, content: renderWebStub(banner) });
   }
+  if (platforms.has('linux') && (config.targets?.linux ?? 'rust') === 'ts') {
+    outputs.push({ relPath: `${p.linux}/generated/spina-kernel-bridge.generated.ts`, content: renderWebStub(banner) });
+  }
   return outputs;
 }

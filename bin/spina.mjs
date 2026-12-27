@@ -242,6 +242,7 @@ function main() {
     if (mode === 'release' && opts.only) { failUsage('--only is forbidden in --mode release (partial release checks are blocked)', opts.json); return; }
     if (mode === 'release' && opts.changedOnly) { failUsage('--changed-only is forbidden in --mode release (release checks stay full-repo fail-closed)', opts.json); return; }
     if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
+    if (opts.changedOnly && opts.receipt) { failUsage('--receipt cannot be combined with --changed-only (scoped checks cannot emit full-repo receipts)', opts.json); return; }
     const res = runCheck(dir, { mode, changedOnly: Boolean(opts.changedOnly), base: opts.base ?? null });
     const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     if (onlySet) {

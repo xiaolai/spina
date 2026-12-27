@@ -91,17 +91,20 @@ function computeDomainMatrix() {
       inx.contractSha256 !== ib.contractSha256
       && JSON.stringify(inx.domains) === JSON.stringify(ib.domains)
     );
-    return { matrix, customIsolated: customIsolated && includeOk };
+    return { matrix, customIsolated, includeOk };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
-const { matrix: domMatrix, customIsolated } = computeDomainMatrix();
+const { matrix: domMatrix, customIsolated, includeOk } = computeDomainMatrix();
 const divergences = [];
 if (!customIsolated) {
   divergences.push({ id: 'custom-adaptive-domain-isolation', action: 'hashContractsDir', expected: true, got: false });
+}
+if (!includeOk) {
+  divergences.push({ id: 'contracts-include-opt-in', action: 'hashContractsDir', expected: true, got: false });
 }
 for (const v of doc.vectors) {
   const a = v.inputs;

@@ -221,6 +221,27 @@ test('ABI manifest v2 binds to abi_sha256 + schema_sha256 + abi_surface_sha256 (
     const vSrc = verifyAbi(dir);
     assert.equal(vSrc.ok, false);
     assert.match(vSrc.errors.join('\n'), /abi_surface_sha256 mismatch/);
+
+    // Restore lib.rs, verify nested core/src/generated/mod.rs IS hashed (fail-closed!)
+    const libPath = path.join(dir, 'core/src/lib.rs');
+    fs.writeFileSync(libPath, fs.readFileSync(libPath, 'utf8').replace('\npub fn changed() {}\n', ''));
+    assert.equal(verifyAbi(dir).ok, true);
+    wf(dir, 'core/src/generated/mod.rs', 'pub fn kernel_ext() -> i32 { 42 }\n');
+    const vNestedGen = verifyAbi(dir);
+    assert.equal(vNestedGen.ok, false);
+    assert.match(vNestedGen.errors.join('\n'), /abi_surface_sha256 mismatch/);
+    fs.rmSync(path.join(dir, 'core/src/generated'), { recursive: true, force: true });
+    assert.equal(verifyAbi(dir).ok, true);
+
+    // Changing contracts/schema_v1.json MUST invalidate schema_sha256
+    const schemaPath = path.join(dir, 'contracts/schema_v1.json');
+    const origSchema = fs.readFileSync(schemaPath, 'utf8');
+    const nextSchema = JSON.parse(origSchema);
+    nextSchema.settings.abiExtra = { owner: 'core', type: 'bool', default: false };
+    wf(dir, 'contracts/schema_v1.json', JSON.stringify(nextSchema, null, 2) + '\n');
+    const vSch = verifyAbi(dir);
+    assert.equal(vSch.ok, false);
+    assert.match(vSch.errors.join('\n'), /schema_sha256 mismatch/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -254,25 +275,93 @@ test('spina impact --json and spina check --changed-only scope checks accurately
     assert.equal(chkJson.changed_only, true);
     assert.equal(chkJson.cell_matrix.counts.total, 0);
 
-    // 2. Release mode forbids --changed-only; missing --base fails usage (exit 2)
+    // 2. Release mode forbids --changed-only; missing --base fails usage (exit 2); --receipt refused with --changed-only
     assert.equal(runCli(['check', '--mode', 'release', '--changed-only', '--base', base, '--dir', dir]).status, 2);
     assert.equal(runCli(['check', '--mode', 'dev', '--changed-only', '--dir', dir]).status, 2);
+    assert.equal(runCli(['check', '--mode', 'dev', '--changed-only', '--base', base, '--receipt', path.join(root, 'r.json'), '--dir', dir]).status, 2);
     assert.equal(runCheck(dir, { mode: 'release', changedOnly: true, base }).ok, false);
 
-    // 3. Uncommitted working-tree edit is caught by check --changed-only
-    wf(dir, 'web/src/app.ts', 'export const url = "http://127.0.0.1:9999/raw";\n');
-    const impCleanHead = runImpact(dir, { base, head: 'HEAD' });
-    assert.equal(impCleanHead.affected_platforms.length, 0);
-    const impDirty = runImpact(dir, { base, head: 'HEAD', includeWorkingTree: true });
-    assert.deepEqual(impDirty.affected_platforms, ['web']);
-    fs.rmSync(path.join(dir, 'web/src/app.ts'));
+    // 3. Uncommitted working-tree edit is caught by actual check --changed-only (daemon raw-url guard)
+    const dmDir = initGitApp(root, 'impact-daemon', ['--archetype', 'daemon', '--platforms', 'macos,web']);
+    const dmBase = git(dmDir, ['rev-parse', 'HEAD']);
+    wf(dmDir, 'web/src/app.ts', 'export const url = "http://127.0.0.1:9999/raw";\n');
+    const dmChk = runCheck(dmDir, { mode: 'dev', changedOnly: true, base: dmBase });
+    assert.equal(dmChk.ok, false);
+    assert.match(dmChk.errors.join('\n'), /raw-url/i);
+    assert.deepEqual(dmChk.impact.affected_platforms, ['web']);
 
-    // 4. ABI_OUTPUT_CHANGED when only abi-verified.json changes
+    // 3b. Legacy roots (clients/ios/, macos/), .rs/.ts stores, stray managed files, deleted variance file, contracts.include
+    wf(dmDir, 'clients/ios/Bad.swift', '// packaging/macos-tcc/libx.dylib\n');
+    wf(dmDir, 'linux/src/AppStore.rs', 'let a = 1;\n');
+    wf(dmDir, 'web/generated/stray.ts', '// stray\n');
+    const dmImpExtra = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(dmImpExtra.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
+    assert.ok(dmImpExtra.required_invariants.includes('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP'));
+    assert.ok(dmImpExtra.required_invariants.includes('INV_ONE_OWNER_RATCHET'));
+
+    // 4. ABI_OUTPUT_CHANGED when only abi-verified.json changes MUST run real ABI cells (never 0-cell PASS!)
     const head1 = git(dir, ['rev-parse', 'HEAD']);
     wf(dir, 'generated/abi-verified.json', '{"abi_version":1}\n');
     git(dir, ['add', '-A']);
     git(dir, ['commit', '-q', '--no-verify', '-m', 'abi output']);
-    assert.equal(runImpact(dir, { base: head1, head: 'HEAD' }).abi_classification, 'ABI_OUTPUT_CHANGED');
+    const impAbiOut = runImpact(dir, { base: head1, head: 'HEAD' });
+    assert.equal(impAbiOut.abi_classification, 'ABI_OUTPUT_CHANGED');
+    assert.deepEqual(impAbiOut.affected_platforms, ['macos', 'web']);
+    const chkAbiOut = runCheck(dir, { mode: 'dev', changedOnly: true, base: head1, toolchains: { macos: true, web: true } });
+    assert.ok(chkAbiOut.cell_matrix.cells.some((c) => c.axis === 'cabi_x_platform' && c.status === 'UNPROVISIONED'));
+    assert.equal(chkAbiOut.invariants.INV_NO_SILENT_SKIP.verdict, 'UNPROVISIONED');
+
+    // 4b. Deleting a file referenced by contracts/variances.json MUST trigger INV_VARIANCE_HONESTY
+    wf(dmDir, 'apple/Sources/Sidebar.swift', 'struct Sidebar {}\n');
+    wf(dmDir, 'contracts/variances.json', JSON.stringify({
+      schema_version: 1,
+      variances: [{ id: 'v-sidebar-01', platform: 'macos', files: ['apple/Sources/Sidebar.swift'], contract_key: 'tokens.space.md', reason: 'Sidebar width variance.', permanent: true }],
+    }) + '\n');
+    fs.rmSync(path.join(dmDir, 'clients'), { recursive: true, force: true });
+    fs.rmSync(path.join(dmDir, 'linux'), { recursive: true, force: true });
+    fs.rmSync(path.join(dmDir, 'web/generated/stray.ts'));
+    fs.rmSync(path.join(dmDir, 'web/src/app.ts'));
+    assert.equal(runGen(dmDir).ok, true);
+    git(dmDir, ['add', '-A']);
+    git(dmDir, ['commit', '-q', '--no-verify', '-m', 'add variance']);
+    const varBase = git(dmDir, ['rev-parse', 'HEAD']);
+    fs.rmSync(path.join(dmDir, 'apple/Sources/Sidebar.swift'));
+    const varChk = runCheck(dmDir, { mode: 'dev', changedOnly: true, base: varBase });
+    assert.equal(varChk.ok, false);
+    assert.equal(varChk.invariants.INV_VARIANCE_HONESTY.ok, false);
+
+    // 4c. contracts/surfaces.json inside [contracts].include schedules INV_SPINA_CLEAN_GEN
+    const incToml = path.join(dmDir, 'spina.toml');
+    fs.writeFileSync(incToml, fs.readFileSync(incToml, 'utf8').replace('schema = "json-lossless"', 'schema = "json-lossless"\ninclude = ["contracts/surfaces.json"]'));
+    wf(dmDir, 'contracts/surfaces.json', '{"commands":[]}\n');
+    assert.equal(runGen(dmDir).ok, true);
+    git(dmDir, ['add', '-A']);
+    git(dmDir, ['commit', '-q', '--no-verify', '-m', 'include surfaces']);
+    const surfBase = git(dmDir, ['rev-parse', 'HEAD']);
+    wf(dmDir, 'contracts/surfaces.json', '{"commands":["spina.ping"]}\n');
+    const surfImp = runImpact(dmDir, { base: surfBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(surfImp.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
+
+    // 4d. Historical --head reads spina.toml from requested commit, not checkout
+    const histDir = initGitApp(root, 'hist-impact', ['--archetype', 'daemon', '--platforms', 'web']);
+    const hBase = git(histDir, ['rev-parse', 'HEAD']);
+    const hToml = path.join(histDir, 'spina.toml');
+    fs.writeFileSync(hToml, fs.readFileSync(hToml, 'utf8') + '\n[paths]\nweb = "apps/web"\n');
+    fs.mkdirSync(path.join(histDir, 'apps'), { recursive: true });
+    fs.renameSync(path.join(histDir, 'web'), path.join(histDir, 'apps/web'));
+    assert.equal(runGen(histDir).ok, true);
+    wf(histDir, 'apps/web/src/main.ts', 'export const x = 1;\n');
+    git(histDir, ['add', '-A']);
+    git(histDir, ['commit', '-q', '--no-verify', '-m', 'move web']);
+    const hMoved = git(histDir, ['rev-parse', 'HEAD']);
+    wf(histDir, 'apps/web/src/main.ts', 'export const x = 2;\n');
+    git(histDir, ['add', '-A']);
+    git(histDir, ['commit', '-q', '--no-verify', '-m', 'edit apps/web']);
+    const hEdit = git(histDir, ['rev-parse', 'HEAD']);
+    git(histDir, ['checkout', '-q', hBase]);
+    const hImp = runImpact(histDir, { base: hMoved, head: hEdit });
+    assert.deepEqual(hImp.affected_platforms, ['web']);
+    assert.ok(hImp.managed_generated_paths.includes('apps/web/generated/spina-tokens.generated.css'));
 
     // 5. ABI_SOURCE_CHANGED when core/src/lib.rs changes
     const head2 = git(dir, ['rev-parse', 'HEAD']);
@@ -353,6 +442,18 @@ test('[targets].linux = rust|ts|none controls Linux code emission and updates ge
     assert.equal(runGen(dir).ok, false);
     fs.writeFileSync(tomlPath, `${baseToml.replace('platforms = ["linux"]', 'platforms = ["web"]')}\n[targets]\nlinux = "ts"\n`);
     assert.equal(runGen(dir).ok, false);
+
+    // targets.linux = "ts" emits linux TS bridge stub and evaluates Linux C-ABI cells honestly (not gtk4-rs N/A)
+    const tsDir = initGitApp(root, 'linux-ts-abi', ['--platforms', 'linux,web']);
+    fs.appendFileSync(path.join(tsDir, 'spina.toml'), '\n[targets]\nlinux = "ts"\n');
+    assert.equal(runGen(tsDir).ok, true);
+    assert.ok(fs.existsSync(path.join(tsDir, 'linux/generated/spina-kernel-bridge.generated.ts')));
+    const tsChk = runCheck(tsDir, { mode: 'dev', toolchains: { linux: true, web: true } });
+    assert.ok(tsChk.cell_matrix.cells.some((c) => c.axis === 'cabi_x_platform' && c.col === 'linux' && c.status === 'UNPROVISIONED'));
+    // Removing linux cleanly strips targets.linux instead of failing config validation
+    const rmRes = runCli(['platform', 'remove', 'linux', '--dir', tsDir, '--json']);
+    assert.equal(rmRes.status, 0, rmRes.stdout + rmRes.stderr);
+    assert.doesNotMatch(fs.readFileSync(path.join(tsDir, 'spina.toml'), 'utf8'), /\[targets\]/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -367,8 +468,19 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     assert.equal(lock.lock_schema_version, LOCK_SCHEMA_VERSION);
     assert.equal(lock.spina_version, SPINA_VERSION);
 
-    // Simulate lock written by a sibling patch release with identical lock_schema_version and outputs
-    const patchLock = { ...lock, spina_version: '0.4.99' };
+    // Simulate an actual sibling patch release (0.4.99 vs current CLI) across banners AND lockfile
+    const patchVer = '0.4.99';
+    const patchGen = { ...lock.generated };
+    for (const rel of Object.keys(patchGen)) {
+      const abs = path.join(dir, rel);
+      const orig = fs.readFileSync(abs, 'utf8');
+      const patched = orig.replace(`@generated by spina ${SPINA_VERSION} `, `@generated by spina ${patchVer} `);
+      if (patched !== orig) {
+        fs.writeFileSync(abs, patched);
+        patchGen[rel] = sha256File(abs);
+      }
+    }
+    const patchLock = { ...lock, spina_version: patchVer, generated: patchGen };
     const patchLockText = JSON.stringify(patchLock, null, 2) + '\n';
     fs.writeFileSync(lockPath, patchLockText);
 
@@ -378,11 +490,23 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     assert.equal(diffRes.lock_update_needed, false);
     assert.equal(runUpgrade(dir, { check: true }).ok, true);
 
-    // spina gen must NOT rewrite spina.lock when only patch version differs
+    // spina gen must NOT rewrite spina.lock or generated files when only patch version differs
     const genRes = runGen(dir);
     assert.equal(genRes.ok, true);
     assert.equal(genRes.written.length, 0);
     assert.equal(fs.readFileSync(lockPath, 'utf8'), patchLockText);
+
+    // Semantic body edit MUST still fail closed even within same patch lineage
+    const cssAbs = path.join(dir, 'web/generated/spina-tokens.generated.css');
+    const origCss = fs.readFileSync(cssAbs, 'utf8');
+    fs.writeFileSync(cssAbs, origCss + '/* drift */\n');
+    assert.equal(runGen(dir, { check: true }).ok, false);
+    fs.writeFileSync(cssAbs, origCss);
+
+    // Minor version mismatch fails patch lineage check
+    fs.writeFileSync(lockPath, JSON.stringify({ ...patchLock, spina_version: '0.3.99' }, null, 2) + '\n');
+    assert.equal(runGen(dir, { check: true }).ok, false);
+    assert.equal(runUpgrade(dir, { check: true }).ok, false);
 
     // Incompatible lock_schema_version fails cleanly
     fs.writeFileSync(lockPath, JSON.stringify({ ...patchLock, lock_schema_version: 1 }, null, 2) + '\n');

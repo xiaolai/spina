@@ -13,7 +13,6 @@ import {
   CONTRACT_DOMAINS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_PATHS,
-  LOCK_SCHEMA_VERSION,
   SPINA_VERSION,
   resolvePaths,
 } from './constants.mjs';
@@ -188,8 +187,8 @@ export function isAbiSurfaceIgnored(rel, config = null) {
     if (!norm.startsWith(`${sub}/`)) continue;
     const rest = norm.slice(sub.length + 1);
     const segs = rest.split('/');
-    if (segs.slice(0, -1).some((s) => s === 'tests' || s === 'generated')) return true;
-    return false;
+    // Only exclude top-level core/tests/, core/generated/, core-rt/tests/, core-rt/generated/ — never core/src/generated/!
+    return segs.length > 1 && (segs[0] === 'tests' || segs[0] === 'generated');
   }
   return false;
 }
@@ -286,23 +285,6 @@ export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
     core_sha256: coreSha,
     errors,
   };
-}
-
-function canonicalSortJson(v) {
-  if (Array.isArray(v)) return v.map(canonicalSortJson);
-  if (isPlainObject(v)) return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonicalSortJson(v[k])]));
-  return v;
-}
-
-/** True when `diskLock` and `bundleLock` agree on `lock_schema_version` and every field except `spina_version`. */
-export function isLockEquivalent(diskLock, bundleLock) {
-  if (!isPlainObject(diskLock) || !isPlainObject(bundleLock)) return false;
-  if (diskLock.lock_schema_version !== LOCK_SCHEMA_VERSION || bundleLock.lock_schema_version !== LOCK_SCHEMA_VERSION) {
-    return false;
-  }
-  const { spina_version: _dv, ...dRest } = diskLock;
-  const { spina_version: _bv, ...bRest } = bundleLock;
-  return JSON.stringify(canonicalSortJson(dRest)) === JSON.stringify(canonicalSortJson(bRest));
 }
 
 /**
@@ -494,7 +476,7 @@ export function formatSpinaToml(config) {
       if (config._hasPathsSec || v !== DEFAULT_PATHS[k]) lines.push(`${k} = ${JSON.stringify(v)}`);
     }
   }
-  if (config._hasTargetsSec || (config.targets?.linux && config.targets.linux !== 'rust')) {
+  if (config.platforms.includes('linux') && (config._hasTargetsSec || (config.targets?.linux && config.targets.linux !== 'rust'))) {
     lines.push('');
     lines.push('[targets]');
     lines.push(`linux = ${JSON.stringify(config.targets?.linux ?? 'rust')}`);
