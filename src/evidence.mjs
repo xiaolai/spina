@@ -557,7 +557,7 @@ export function inspectEvidenceAbi(repoRoot, config, platform, { required = fals
   if (!platformExempt && !abiRes.verified.includes(platform)) {
     return {
       ok: false,
-      status: required ? 'unavailable' : 'fail',
+      status: 'fail',
       digest: null,
       error: `incomplete ABI cache (generated/abi-verified.json missing verified ABI artifact for platform "${platform}")`,
     };
@@ -1170,11 +1170,11 @@ export function runEvidence(repoRoot, config, {
         }
         if (badReasons.length > 0) {
           anyReceiptRejected = true;
-          recordEntry('fail', `receipt rejected: ${[...new Set(badReasons)].join('; ')}`, { abiDigest: abiState.digest, hardFail: true });
+          recordEntry('fail', `receipt rejected: ${[...new Set(badReasons)].join('; ')}`, { abiDigest: abiState.digest, targetEnv: targetEnv ?? emptyTargetEnv(), hardFail: true });
           continue;
         }
       }
-      recordEntry(artRes.status, artRes.error, { abiDigest: abiState.digest, hardFail: artRes.status === 'fail' });
+      recordEntry(artRes.status, artRes.error, { abiDigest: abiState.digest, targetEnv: targetEnv ?? emptyTargetEnv(), hardFail: artRes.status === 'fail' });
       continue;
     }
 

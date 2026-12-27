@@ -261,10 +261,22 @@ function main() {
       res.explanations = Object.fromEntries(Object.entries(res.invariants).filter(([, v]) => !v.ok).map(([k]) => [k, EXPLAIN[k] ?? 'Inspect error details above.']));
     }
     if (opts.receipt) {
-      const sameInput = Boolean(
-        opts.evidenceReceipts
-        && resolvePathCanonical(path.resolve(opts.receipt)) === resolvePathCanonical(path.resolve(opts.evidenceReceipts)),
-      );
+      let sameInput = false;
+      if (opts.evidenceReceipts) {
+        const ra = path.resolve(opts.receipt);
+        const rb = path.resolve(opts.evidenceReceipts);
+        if (resolvePathCanonical(ra) === resolvePathCanonical(rb)) {
+          sameInput = true;
+        } else {
+          try {
+            const sa = fs.statSync(ra);
+            const sb = fs.statSync(rb);
+            sameInput = sa.dev === sb.dev && sa.ino === sb.ino;
+          } catch (err) {
+            if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) throw err;
+          }
+        }
+      }
       if (sameInput) {
         res.ok = false;
         res.errors.push('Refusing to overwrite --evidence-receipts input file with --receipt');
