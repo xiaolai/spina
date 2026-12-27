@@ -850,6 +850,12 @@ scope = "fixture"
     const chkClobber = runCli(['check', '--mode', 'release', '--evidence-receipts', optRec, '--receipt', optRec, '--dir', dir, '--json']);
     assert.equal(chkClobber.status, 1);
     assert.match(JSON.parse(chkClobber.stdout).errors.join('\n'), /Refusing to overwrite --evidence-receipts/i);
+    const rootLink = path.join(root, 'root-alias');
+    fs.symlinkSync(root, rootLink);
+    const chkAliasClobber = runCli(['check', '--mode', 'release', '--evidence-receipts', optRec, '--receipt', path.join(rootLink, 'opt-rec.json'), '--dir', dir, '--json']);
+    assert.equal(chkAliasClobber.status, 1);
+    assert.match(JSON.parse(chkAliasClobber.stdout).errors.join('\n'), /Refusing to overwrite --evidence-receipts/i);
+    fs.rmSync(rootLink);
 
     // 6. Ratchet mode: missing artifact + malformed imported receipt fails closed (P1 #3),
     //    AND Faber blade accepts legitimate ratchet PASS receipt with failing target (P1 #5)
@@ -895,6 +901,128 @@ artifacts = ["dist/missing-now.js"]
     assert.equal(bladeProc.status, 0, bladeProc.stderr);
     const bladeRes = JSON.parse(bladeProc.stdout.trim()).result;
     assert.equal(bladeRes.status, 'PASS', JSON.stringify(bladeRes.findings));
+
+    // 7. R2 regression: stale correctly-digested ratchet failing receipt stays rejected even when artifact is absent
+    const staleRatEntry = { ...ratPass.receipt.evidence_targets[0] };
+    const { digest_sha256: _srD, ...staleRatBody } = staleRatEntry;
+    const staleRatPath = path.join(root, 'stale-rat-old-commit.json');
+    fs.writeFileSync(staleRatPath, JSON.stringify([sign({ ...staleRatBody, repo_sha: 'a'.repeat(40), tree_sha: 'b'.repeat(40) })]));
+    fs.rmSync(path.join(dir, 'dist/missing-now.js'));
+    const ratStaleMiss = runGate(dir, { mode: 'release', evidenceReceiptsPath: staleRatPath });
+    assert.equal(ratStaleMiss.ok, false);
+    assert.match(ratStaleMiss.errors.join('\n'), /stale or missing repo_sha/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R2 ABI regressions: nonempty wrong-platform ABI cache and ABI cache created post-target fail closed', { skip: !hasLocalAbiToolchain() }, () => {
+  const root = mkTmp();
+  try {
+    const plat = process.platform === 'darwin' ? 'macos' : 'linux';
+    const dir = initGitApp(root, 'r2-abi-app', ['--archetype', 'inproc', '--platforms', `${plat},web`]);
+    const baseToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
+    wf(dir, '.gitignore', 'generated/abi-verified.json\ngenerated/artifacts/\n');
+    wf(dir, 'probes/create-empty-abi.mjs', [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "fs.mkdirSync('generated', { recursive: true });",
+      "fs.writeFileSync(path.join('generated', 'abi-verified.json'), JSON.stringify({ manifest_version: 2, abi_version: 1, platforms: {} }));",
+      '',
+    ].join('\n'));
+    wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = true
+
+[evidence_targets.a-probe]
+command = "node -e \\"process.exit(0)\\""
+platform = "${plat}"
+scope = "native"
+require_abi = false
+
+[evidence_targets.b-abi-writer]
+command = "node probes/create-empty-abi.mjs"
+platform = "${plat}"
+scope = "native"
+require_abi = false
+`);
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{
+        id: 'app.r2.abi',
+        required: true,
+        implemented: true,
+        evidence_level: 'native',
+        scopes: [{ platform: plat, supported: true, targets: ['a-probe', 'b-abi-writer'] }],
+      }],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: post-target invalid abi cache creation');
+
+    // Target B creates an invalid/empty gitignored ABI cache after Target A passed with abi_digest=null.
+    const postAbiFail = runGate(dir, { mode: 'release' });
+    assert.equal(postAbiFail.ok, false);
+    assert.match(postAbiFail.errors.join('\n'), /ABI cache invalidated after target "a-probe" passed/i);
+
+    // Non-empty valid web-only ABI cache (when web target exists) must fail closed for host platform even with require_abi=false.
+    fs.rmSync(path.join(dir, 'generated/abi-verified.json'), { force: true });
+    const webBuild = runCli(['abi', 'build', '--platforms', 'web', '--dir', dir, '--json']);
+    if (webBuild.status === 0) {
+      wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = true
+
+[evidence_targets.a-probe]
+command = "node -e \\"process.exit(0)\\""
+platform = "${plat}"
+scope = "native"
+require_abi = false
+`);
+      wf(dir, 'contracts/coverage.json', JSON.stringify({
+        schema_version: 1,
+        strict: true,
+        capabilities: [{
+          id: 'app.r2.abi',
+          required: true,
+          implemented: true,
+          evidence_level: 'native',
+          scopes: [{ platform: plat, supported: true, targets: ['a-probe'] }],
+        }],
+      }, null, 2) + '\n');
+      genAndCommit(dir, 'test: web-only abi cache for non-web target');
+      const wrongPlatAbi = runGate(dir, { mode: 'release' });
+      assert.equal(wrongPlatAbi.ok, false);
+      assert.match(wrongPlatAbi.errors.join('\n'), /incomplete ABI cache.*missing verified ABI artifact/i);
+    } else {
+      // Fallback if wasm32 target is unavailable on host: build host-only manifest and target web with require_abi=false.
+      const hostBuild = runCli(['abi', 'build', '--platforms', plat, '--dir', dir, '--json']);
+      assert.equal(hostBuild.status, 0, hostBuild.stdout + hostBuild.stderr);
+      wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = true
+
+[evidence_targets.web-probe]
+command = "node -e \\"process.exit(0)\\""
+platform = "web"
+scope = "native"
+require_abi = false
+`);
+      wf(dir, 'contracts/coverage.json', JSON.stringify({
+        schema_version: 1,
+        strict: true,
+        capabilities: [{
+          id: 'app.r2.abi',
+          required: true,
+          implemented: true,
+          evidence_level: 'native',
+          scopes: [{ platform: 'web', supported: true, targets: ['web-probe'] }],
+        }],
+      }, null, 2) + '\n');
+      genAndCommit(dir, 'test: host-only abi cache for web target');
+      const wrongPlatAbi = runGate(dir, { mode: 'release' });
+      assert.equal(wrongPlatAbi.ok, false);
+      assert.match(wrongPlatAbi.errors.join('\n'), /incomplete ABI cache.*missing verified ABI artifact/i);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

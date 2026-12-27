@@ -17,7 +17,7 @@ import { buildGateReceipt, canonicalJsonDigest, jsonEnvelope } from '../src/life
 import { runAdopt } from '../src/adopt.mjs';
 import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runUpgrade } from '../src/ops.mjs';
-import { checkHooksInstallable, gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
+import { checkHooksInstallable, gitState, initCi, installHooks, readLedger, resolvePathCanonical, runGate, writeReceiptSafe } from '../src/gate.mjs';
 import { runGateDiff } from '../src/contract-guard.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
 import { runImpact } from '../src/impact.mjs';
@@ -261,7 +261,11 @@ function main() {
       res.explanations = Object.fromEntries(Object.entries(res.invariants).filter(([, v]) => !v.ok).map(([k]) => [k, EXPLAIN[k] ?? 'Inspect error details above.']));
     }
     if (opts.receipt) {
-      if (opts.evidenceReceipts && path.resolve(opts.receipt) === path.resolve(opts.evidenceReceipts)) {
+      const sameInput = Boolean(
+        opts.evidenceReceipts
+        && resolvePathCanonical(path.resolve(opts.receipt)) === resolvePathCanonical(path.resolve(opts.evidenceReceipts)),
+      );
+      if (sameInput) {
         res.ok = false;
         res.errors.push('Refusing to overwrite --evidence-receipts input file with --receipt');
       } else {

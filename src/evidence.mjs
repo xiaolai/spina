@@ -553,8 +553,14 @@ export function inspectEvidenceAbi(repoRoot, config, platform, { required = fals
   if (abiRes.verified.length === 0) {
     return { ok: false, status: 'fail', digest: null, error: 'incomplete ABI cache (generated/abi-verified.json has 0 verified platforms)' };
   }
-  if (required && !abiRes.verified.includes(platform)) {
-    return { ok: false, status: 'unavailable', digest: null, error: `generated/abi-verified.json missing verified ABI artifact for platform "${platform}"` };
+  const platformExempt = platform === 'linux' && (config.targets?.linux ?? 'rust') === 'none';
+  if (!platformExempt && !abiRes.verified.includes(platform)) {
+    return {
+      ok: false,
+      status: required ? 'unavailable' : 'fail',
+      digest: null,
+      error: `incomplete ABI cache (generated/abi-verified.json missing verified ABI artifact for platform "${platform}")`,
+    };
   }
   const rawManifest = readJsonSafe(manifestAbs, 'generated/abi-verified.json');
   if (!rawManifest.ok) {
@@ -749,7 +755,7 @@ function checkImportedEntryIntegrity(entry, expected) {
 }
 
 /** Verify a single evidence receipt entry strictly against live candidate inputs. */
-export function verifyEvidenceEntryBinding(entry, expected, { allowNonPass = false } = {}) {
+export function verifyEvidenceEntryBinding(entry, expected, { allowNonPass = false, skipArtifactHashes = false } = {}) {
   const reasons = checkImportedEntryIntegrity(entry, expected);
   if (reasons.some((r) => r.startsWith('incomplete evidence receipt entry') || r === 'receipt entry is not an object')) {
     return { ok: false, status: 'fail', reasons };
@@ -779,7 +785,7 @@ export function verifyEvidenceEntryBinding(entry, expected, { allowNonPass = fal
   if (entry.generated_sha256 !== expected.generatedSha) reasons.push('stale generated_sha256');
   if (entry.abi_digest_sha256 !== expected.abiDigest) reasons.push('stale or mismatched abi_digest_sha256');
   if (!targetEnvEqual(entry.target_env, expected.targetEnv)) reasons.push('target_env/tool version mismatch');
-  if (!mapsEqual(entry.artifact_hashes, expected.artifactHashes)) reasons.push('artifact_hashes mismatch (artifact bytes altered or missing)');
+  if (!skipArtifactHashes && !mapsEqual(entry.artifact_hashes, expected.artifactHashes)) reasons.push('artifact_hashes mismatch (artifact bytes altered or missing)');
 
   return { ok: reasons.length === 0, status: reasons.length === 0 ? entry.status : (STATUS_SET.has(entry.status) && entry.status !== 'pass' ? entry.status : 'fail'), reasons };
 }
@@ -1123,18 +1129,43 @@ export function runEvidence(repoRoot, config, {
       continue;
     }
 
+    const probeRes = probeToolVersions(tCfg.tool_probes);
+    const targetEnv = probeRes.ok
+      ? {
+          os: process.platform,
+          arch: process.arch,
+          node_version: process.version,
+          spina_version: SPINA_VERSION,
+          tools: probeRes.tools,
+        }
+      : null;
+
     const artRes = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths);
     if (!artRes.ok) {
       if (hasImportedFile) {
         const badReasons = [];
+        const missingExpected = {
+          targetId: tid,
+          platform: tCfg.platform,
+          variant: tCfg.variant,
+          scope: tCfg.scope,
+          commandSha: cmdSha,
+          repoSha: snap.repoSha,
+          treeSha: snap.treeSha,
+          projectRoot: snap.projectRoot,
+          contractSha,
+          generatedSha: genRes.sha,
+          abiDigest: abiState.digest,
+          targetEnv: targetEnv ?? emptyTargetEnv(),
+          artifactHashes: {},
+        };
         for (const cand of importedEntries.filter((c) => isPlainObject(c) && c.target_id === tid)) {
-          badReasons.push(...checkImportedEntryIntegrity(cand, {
-            targetId: tid,
-            platform: tCfg.platform,
-            variant: tCfg.variant,
-            scope: tCfg.scope,
-            commandSha: cmdSha,
-          }));
+          if (snap.dirty) badReasons.push('working tree is dirty; refusing reusable receipt');
+          else if (!snap.repoSha || !snap.treeSha || !snap.projectRoot || !contractSha || !genRes.sha) {
+            badReasons.push('candidate git/contract/generated binding unavailable');
+          }
+          const ver = verifyEvidenceEntryBinding(cand, missingExpected, { allowNonPass: true, skipArtifactHashes: true });
+          if (!ver.ok) badReasons.push(...ver.reasons);
           if (cand.status === 'pass') badReasons.push('receipt claims pass while declared artifact is missing or unreadable');
         }
         if (badReasons.length > 0) {
@@ -1147,19 +1178,10 @@ export function runEvidence(repoRoot, config, {
       continue;
     }
 
-    const probeRes = probeToolVersions(tCfg.tool_probes);
     if (!probeRes.ok) {
       recordEntry(probeRes.status, probeRes.error, { abiDigest: abiState.digest, artifactHashes: artRes.hashes });
       continue;
     }
-
-    const targetEnv = {
-      os: process.platform,
-      arch: process.arch,
-      node_version: process.version,
-      spina_version: SPINA_VERSION,
-      tools: probeRes.tools,
-    };
 
     const expected = {
       targetId: tid,
@@ -1465,14 +1487,11 @@ export function revalidateEvidenceBindings(repoRoot, config, evidenceRes, {
           : `declared artifact unavailable after target "${entry.target_id}" passed: ${postArt.error}`);
       }
     }
-    const reqAbi = targetRequiresAbi.has(entry.target_id) || entry.abi_digest_sha256 !== null;
-    if (reqAbi) {
-      const postAbi = inspectEvidenceAbi(repoRoot, config, entry.platform, { required: targetRequiresAbi.has(entry.target_id) });
-      if (!postAbi.ok || postAbi.digest !== entry.abi_digest_sha256) {
-        reasons.push(postAbi.ok
-          ? `ABI manifest digest changed after target "${entry.target_id}" passed`
-          : `ABI cache invalidated after target "${entry.target_id}" passed: ${postAbi.error}`);
-      }
+    const postAbi = inspectEvidenceAbi(repoRoot, config, entry.platform, { required: targetRequiresAbi.has(entry.target_id) });
+    if (!postAbi.ok || postAbi.digest !== entry.abi_digest_sha256) {
+      reasons.push(postAbi.ok
+        ? `ABI manifest digest changed after target "${entry.target_id}" passed`
+        : `ABI cache invalidated after target "${entry.target_id}" passed: ${postAbi.error}`);
     }
     if (reasons.length === 0) {
       nextEntries.push(entry);

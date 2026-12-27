@@ -127,7 +127,7 @@ function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, 
   return null;
 }
 
-function resolveTargetForContractsCheck(abs) {
+export function resolvePathCanonical(abs) {
   const missing = [];
   let cur = path.resolve(abs);
   while (true) {
@@ -149,8 +149,8 @@ export function writeReceiptSafe(receiptPath, receiptObj, { repoRoot = null } = 
   const abs = path.resolve(receiptPath);
   if (repoRoot) {
     const contractsRoot = path.resolve(repoRoot, 'contracts');
-    const realContractsRoot = resolveTargetForContractsCheck(contractsRoot);
-    const realTarget = resolveTargetForContractsCheck(abs);
+    const realContractsRoot = resolvePathCanonical(contractsRoot);
+    const realTarget = resolvePathCanonical(abs);
     if (
       abs === contractsRoot || abs.startsWith(contractsRoot + path.sep)
       || realTarget === realContractsRoot || realTarget.startsWith(realContractsRoot + path.sep)
