@@ -566,13 +566,25 @@ export function inspectEvidenceAbi(repoRoot, config, platform, { required = fals
       artifact_sha256: rec?.artifact_sha256 ?? null,
     };
   }
-  const digest = canonicalJsonDigest({
-    manifest_sha256: sha256File(manifestAbs),
-    abi_version: abiRes.abi_version,
-    contract_sha256: abiRes.contract_sha256,
-    core_sha256: abiRes.core_sha256,
-    platforms: verifiedPlatforms,
-  });
+  const digestPayload = abiRes.manifest_version === 2
+    ? {
+        manifest_sha256: sha256File(manifestAbs),
+        manifest_version: 2,
+        abi_version: abiRes.abi_version,
+        abi_sha256: abiRes.abi_sha256,
+        schema_sha256: abiRes.schema_sha256,
+        abi_surface_sha256: abiRes.abi_surface_sha256,
+        platforms: verifiedPlatforms,
+      }
+    : {
+        manifest_sha256: sha256File(manifestAbs),
+        manifest_version: 1,
+        abi_version: abiRes.abi_version,
+        contract_sha256: abiRes.contract_sha256,
+        core_sha256: abiRes.core_sha256,
+        platforms: verifiedPlatforms,
+      };
+  const digest = canonicalJsonDigest(digestPayload);
   return { ok: true, status: 'verified', digest, error: null };
 }
 

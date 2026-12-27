@@ -365,6 +365,9 @@ export function hashContractsDir(repoRoot, config = null) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);
       domainBuckets[CONTRACT_DOMAINS[cat - 1]].push([rel, digest]);
+    } else if (rel === 'contracts/coverage.json') {
+      fileHashes[rel] = digest;
+      contractRows.push([rel, digest]);
     } else if (isContractPathIncluded(rel, config)) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);

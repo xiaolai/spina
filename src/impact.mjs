@@ -428,6 +428,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (config.adaptive?.enabled) requiredInvariants.add('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
       requiredInvariants.add('INV_VARIANCE_HONESTY');
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
+      requiredInvariants.add('INV_EVIDENCE_COVERAGE');
       abiContractChanged = true;
       continue;
     }
@@ -452,6 +453,13 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         changedDomains.add('contracts_include');
         requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       }
+      continue;
+    }
+    if (rel === 'contracts/coverage.json') {
+      changedDomains.add('coverage');
+      addAllPlatforms();
+      requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      requiredInvariants.add('INV_EVIDENCE_COVERAGE');
       continue;
     }
     if (rel === 'contracts/brand.json') {

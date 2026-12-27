@@ -378,13 +378,19 @@ require_abi = true
     assert.match(JSON.parse(dirtyArtRes.stdout).errors.join('\n'), /artifact_hashes mismatch|dirty/i);
     fs.writeFileSync(path.join(dir, 'app-artifact.bin'), 'v1-artifact-bytes\n');
 
-    // Stale ABI cache (contract_sha256 mismatch) -> fails closed even when require_abi=false!
+    // Stale ABI cache (v2 abi_sha256 / schema_sha256 / abi_surface_sha256 mismatch) -> fails closed even when require_abi=false!
+    for (const staleField of ['abi_sha256', 'schema_sha256', 'abi_surface_sha256']) {
+      const staleAbi = JSON.parse(origManifest);
+      assert.equal(staleAbi.manifest_version, 2, 'spina v0.5.0 abi build must emit manifest_version=2');
+      staleAbi[staleField] = '1'.repeat(64);
+      fs.writeFileSync(manifestAbs, JSON.stringify(staleAbi, null, 2) + '\n');
+      const staleAbiRes = runCli(['check', '--mode', 'release', '--evidence-receipts', validReceipt, '--dir', dir, '--json']);
+      assert.equal(staleAbiRes.status, 1);
+      assert.match(JSON.parse(staleAbiRes.stdout).errors.join('\n'), /unverified ABI cache/i, `expected ${staleField} rejection`);
+    }
     const staleAbi = JSON.parse(origManifest);
-    staleAbi.contract_sha256 = '1'.repeat(64);
+    staleAbi.abi_sha256 = '1'.repeat(64);
     fs.writeFileSync(manifestAbs, JSON.stringify(staleAbi, null, 2) + '\n');
-    const staleAbiRes = runCli(['check', '--mode', 'release', '--evidence-receipts', validReceipt, '--dir', dir, '--json']);
-    assert.equal(staleAbiRes.status, 1);
-    assert.match(JSON.parse(staleAbiRes.stdout).errors.join('\n'), /unverified ABI cache/i);
     const origToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
     const origCov = fs.readFileSync(path.join(dir, 'contracts/coverage.json'), 'utf8');
     wf(dir, 'spina.toml', origToml.replace('require_abi = true', 'require_abi = false'));
@@ -617,6 +623,39 @@ result_mode = "json"
     assert.equal(strictGate.coverage.mode, 'strict');
     assert.equal(strictGate.coverage.strict_coverage, true);
     assert.equal(strictGate.coverage.counts.gaps, 0);
+
+    // 7. v0.5.0 integration: editing contracts/coverage.json updates contract_sha256 without churning
+    // domain hashes, maps to coverage/INV_EVIDENCE_COVERAGE in `spina impact`, and scopes `check --changed-only`.
+    const cfgStrict = loadSpinaConfig(legDir).config;
+    const beforeHash = hashContractsDir(legDir, cfgStrict);
+    const baseHead = git(legDir, ['rev-parse', 'HEAD']);
+    wf(legDir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{
+        id: 'mig.surface.a',
+        description: 'v0.5.0 domain isolation check',
+        required: true,
+        implemented: true,
+        evidence_level: 'native',
+        scopes: [{ platform: 'web', supported: true, targets: ['mig-probe'] }],
+      }],
+    }, null, 2) + '\n');
+    const afterHash = hashContractsDir(legDir, cfgStrict);
+    assert.notEqual(afterHash.contractSha256, beforeHash.contractSha256, 'coverage.json must bind into contractSha256');
+    assert.deepEqual(afterHash.domains, beforeHash.domains, 'coverage.json must not churn domain-scoped hashes');
+    genAndCommit(legDir, 'chore: update coverage description');
+    const impCov = JSON.parse(runCli(['impact', '--base', baseHead, '--dir', legDir, '--json']).stdout);
+    assert.deepEqual(impCov.changed_domains, ['coverage', 'lock']);
+    assert.ok(impCov.required_invariants.includes('INV_EVIDENCE_COVERAGE'));
+    assert.ok(impCov.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
+    const scopedCov = JSON.parse(runCli(['check', '--mode', 'dev', '--changed-only', '--base', baseHead, '--dir', legDir, '--json']).stdout);
+    assert.equal(scopedCov.invariants.INV_EVIDENCE_COVERAGE.verdict, 'UNPROVISIONED');
+    const docBase = git(legDir, ['rev-parse', 'HEAD']);
+    fs.appendFileSync(path.join(legDir, 'README.md'), '\ndoc-only change\n');
+    commitAll(legDir, 'docs: unrelated readme change');
+    const scopedDoc = JSON.parse(runCli(['check', '--mode', 'dev', '--changed-only', '--base', docBase, '--dir', legDir, '--json']).stdout);
+    assert.equal(scopedDoc.invariants.INV_EVIDENCE_COVERAGE.skipped_reason, 'outside changed-only impact scope');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
