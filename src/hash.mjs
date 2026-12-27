@@ -251,6 +251,24 @@ export function isContractPathIncluded(rel, config = null) {
  * v2 binds strictly to `domains.abi_sha256` + `domains.schema_sha256` + `abi_surface_sha256`.
  * Legacy v1 manifests (without v2 fields) fall back to `contract_sha256` + `core_sha256`.
  */
+function hashLegacyContractsNonMd(repoRoot) {
+  const contractsDir = path.join(repoRoot, 'contracts');
+  const inv = inventoryRepo(contractsDir, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
+  if (inv.symlinks.length > 0) throw new Error(`Symlink rejected inside repository boundary: ${path.relative(repoRoot, inv.symlinks[0]).split(path.sep).join('/')}`);
+  if (inv.readErrors.length > 0) throw new Error(inv.readErrors[0]);
+  const rows = [];
+  for (const abs of inv.files) {
+    assertNoSymlinkEscape(repoRoot, abs);
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (rel.toLowerCase().endsWith('.md')) continue;
+    rows.push([rel, sha256File(abs)]);
+  }
+  rows.sort((a, b) => cmpCodeUnit(a[0], b[0]));
+  const bundle = crypto.createHash('sha256');
+  for (const [rel, digest] of rows) bundle.update(`${rel}\0${digest}\n`, 'utf8');
+  return bundle.digest('hex');
+}
+
 export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
   if (!isPlainObject(doc)) return { ok: false, version: null, errors: ['generated/abi-verified.json must be a JSON object'] };
   const errors = [];
@@ -275,8 +293,9 @@ export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
     };
   }
   const contractSha = hashContractsDir(repoRoot, config).contractSha256;
+  const legacyContractSha = doc.contract_sha256 === contractSha ? contractSha : hashLegacyContractsNonMd(repoRoot);
   const coreSha = hashCoreSources(repoRoot, config);
-  if (doc.contract_sha256 !== contractSha) errors.push('contract_sha256 mismatch (manifest stale)');
+  if (doc.contract_sha256 !== contractSha && doc.contract_sha256 !== legacyContractSha) errors.push('contract_sha256 mismatch (manifest stale)');
   if (doc.core_sha256 !== coreSha) errors.push('core_sha256 mismatch (core sources modified since build)');
   return {
     ok: errors.length === 0,

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, LOCK_SCHEMA_VERSION, SPINA_VERSION } from '../src/constants.mjs';
-import { hashAbiSurface, hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
+import { hashAbiSurface, hashContractsDir, hashCoreSources, sha256File, sha256String } from '../src/hash.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
 import { runDiff, runDoctor, runUpgrade } from '../src/ops.mjs';
@@ -193,16 +193,21 @@ test('ABI manifest v2 binds to abi_sha256 + schema_sha256 + abi_surface_sha256 (
     assert.equal(vAfterNoise.ok, true, JSON.stringify(vAfterNoise.errors));
     assert.equal(runDoctor(dir).abi.status, 'PASS');
 
-    // Legacy v1 manifest stays readable when matching contract_sha256 + core_sha256
+    // Legacy v1 manifest stays readable using v0.4.1 all-non-.md contract_sha256 (incl. brand.json / surfaces.json)
+    wf(dir, 'contracts/surfaces.json', '{"commands":["spina.ping"]}\n');
+    const allNonMdFiles = ['contracts/surfaces.json', 'contracts/i18n/en.json', 'contracts/i18n/zh-Hans.json', 'contracts/proofs/shot.png', 'contracts/schema_v1.json', 'contracts/tokens.json'].sort();
+    const legacyHashStr = allNonMdFiles.map((r) => `${r}\0${sha256File(path.join(dir, r))}\n`).join('');
+    const legacyAllNonMdSha = sha256String(legacyHashStr);
     const manifestV1 = {
       abi_version: CABI_BYTES_ABI_VERSION,
-      contract_sha256: hashContractsDir(dir, cfg).contractSha256,
+      contract_sha256: legacyAllNonMdSha,
       core_sha256: hashCoreSources(dir, cfg),
       platforms: { web: webRec },
     };
     wf(dir, 'generated/abi-verified.json', JSON.stringify(manifestV1, null, 2) + '\n');
     assert.equal(verifyAbi(dir).ok, true);
     assert.equal(verifyAbi(dir).manifest_version, 1);
+    fs.rmSync(path.join(dir, 'contracts/surfaces.json'));
 
     // Restore v2 and prove real ABI changes DO fail closed
     const domains2 = hashContractsDir(dir, cfg).domains;
@@ -306,6 +311,28 @@ test('spina impact --json and spina check --changed-only scope checks accurately
     const strayImp = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
     assert.ok(strayImp.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
     fs.rmSync(path.join(dmDir, 'web/generated/stray.ts'));
+
+    // Repo-wide store ceiling (build/HugeStore.swift) and prebuilt_artifacts deletion
+    wf(dmDir, 'build/HugeStore.swift', 'let x = 1;\n');
+    const buildStoreImp = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(buildStoreImp.required_invariants.includes('INV_ONE_OWNER_RATCHET'));
+    fs.rmSync(path.join(dmDir, 'build'), { recursive: true, force: true });
+
+    const dmLockPath = path.join(dmDir, 'spina.lock');
+    const origDmLock = fs.readFileSync(dmLockPath, 'utf8');
+    const pbLock = JSON.parse(origDmLock);
+    pbLock.prebuilt_artifacts = { 'prebuilt/kernel.zip': '0'.repeat(64) };
+    wf(dmDir, 'spina.lock', JSON.stringify(pbLock, null, 2) + '\n');
+    git(dmDir, ['add', 'spina.lock']);
+    git(dmDir, ['commit', '-q', '--no-verify', '-m', 'pin prebuilt']);
+    const pbBase = git(dmDir, ['rev-parse', 'HEAD']);
+    wf(dmDir, 'prebuilt/kernel.zip', 'tampered\n');
+    const pbImp = runImpact(dmDir, { base: pbBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(pbImp.required_invariants.includes('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP'));
+    fs.rmSync(path.join(dmDir, 'prebuilt'), { recursive: true, force: true });
+    wf(dmDir, 'spina.lock', origDmLock);
+    git(dmDir, ['add', 'spina.lock']);
+    git(dmDir, ['commit', '-q', '--no-verify', '-m', 'restore lock']);
 
     // .mjs adaptive source edit triggers INV_ADAPTIVE_NO_DEVICE_HARDCODE
     const adpDir = initGitApp(root, 'impact-adp', ['--archetype', 'daemon', '--platforms', 'web', '--adaptive']);
@@ -480,6 +507,13 @@ test('[targets].linux = rust|ts|none controls Linux code emission and updates ge
     const rmRes = runCli(['platform', 'remove', 'linux', '--dir', tsDir, '--json']);
     assert.equal(rmRes.status, 0, rmRes.stdout + rmRes.stderr);
     assert.doesNotMatch(fs.readFileSync(path.join(tsDir, 'spina.toml'), 'utf8'), /\[targets\]/);
+
+    // Real toolchain detection (no injected toolchains): Linux-only daemon with targets.linux = "ts" passes with node even without cargo/gtk4
+    const tsDaemon = initGitApp(root, 'linux-ts-daemon', ['--archetype', 'daemon', '--platforms', 'linux']);
+    fs.appendFileSync(path.join(tsDaemon, 'spina.toml'), '\n[targets]\nlinux = "ts"\n');
+    assert.equal(runGen(tsDaemon).ok, true);
+    const tsDaemonChk = runCheck(tsDaemon, { mode: 'dev' });
+    assert.equal(tsDaemonChk.cell_matrix.cells.some((c) => c.axis === 'platform_x_verifier' && c.row === 'linux' && c.status === 'UNPROVISIONED'), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -530,9 +564,19 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     assert.equal(runGen(dir, { check: true }).ok, false);
     fs.writeFileSync(cssAbs, origCss);
 
-    // Minor version mismatch fails patch lineage check
+    // Minor version mismatch fails patch lineage check on patched banners too
     fs.writeFileSync(lockPath, JSON.stringify({ ...patchLock, spina_version: '0.4.99' }, null, 2) + '\n');
     assert.equal(runGen(dir, { check: true }).ok, false);
+    assert.equal(runUpgrade(dir, { check: true }).ok, false);
+
+    // Minor version mismatch fails even when generated output hashes are IDENTICAL to current CLI
+    for (const rel of Object.keys(lock.generated)) {
+      const abs = path.join(dir, rel);
+      fs.writeFileSync(abs, fs.readFileSync(abs, 'utf8').replace(`@generated by spina ${patchVer} `, `@generated by spina ${SPINA_VERSION} `));
+    }
+    fs.writeFileSync(lockPath, JSON.stringify({ ...lock, spina_version: '0.4.99' }, null, 2) + '\n');
+    assert.equal(runGen(dir, { check: true }).ok, false);
+    assert.equal(runDiff(dir).lock_status, 'UPDATE');
     assert.equal(runUpgrade(dir, { check: true }).ok, false);
 
     // Incompatible lock_schema_version fails cleanly

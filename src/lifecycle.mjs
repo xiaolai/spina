@@ -155,16 +155,15 @@ export function isLockPatchCompatible(diskLock, bundleLock, checkOutputBanner = 
   }
   const { spina_version: dv, generated: dGen, ...dRest } = diskLock;
   const { spina_version: bv, generated: bGen, ...bRest } = bundleLock;
+  if (!isSamePatchLineage(dv, bv)) return false;
   if (canonicalJsonDigest(dRest) !== canonicalJsonDigest(bRest)) return false;
   if (!isPlainObject(dGen) || !isPlainObject(bGen)) return false;
   const dKeys = Object.keys(dGen).sort();
   const bKeys = Object.keys(bGen).sort();
   if (dKeys.length !== bKeys.length || !dKeys.every((k, i) => k === bKeys[i])) return false;
-  let anyDiff = false;
   for (const k of dKeys) {
     if (dGen[k] === bGen[k]) continue;
-    anyDiff = true;
-    if (!isSamePatchLineage(dv, bv) || typeof checkOutputBanner !== 'function' || !checkOutputBanner(k, dGen[k], dv, bv)) {
+    if (typeof checkOutputBanner !== 'function' || !checkOutputBanner(k, dGen[k], dv, bv)) {
       return false;
     }
   }

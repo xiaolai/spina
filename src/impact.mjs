@@ -190,6 +190,37 @@ function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env) {
   }
 }
 
+function loadPrebuiltArtifactPaths(repoRoot, headSha, useWorkingTree, env) {
+  let text = null;
+  if (useWorkingTree) {
+    const abs = path.join(repoRoot, 'spina.lock');
+    try {
+      if (!fs.existsSync(abs)) return { files: new Set(), invalid: false };
+      text = fs.readFileSync(abs, 'utf8');
+    } catch {
+      return { files: new Set(), invalid: true };
+    }
+  } else {
+    const blob = readGitBlob(repoRoot, headSha, 'spina.lock', env);
+    if (!blob.exists) return { files: new Set(), invalid: false };
+    if (blob.error) return { files: new Set(), invalid: true };
+    text = blob.text;
+  }
+  try {
+    const doc = JSON.parse(text);
+    const files = new Set();
+    if (isPlainObject(doc?.prebuilt_artifacts)) {
+      for (const k of Object.keys(doc.prebuilt_artifacts)) {
+        const norm = path.posix.normalize(k.replace(/\\/g, '/'));
+        if (norm && !norm.startsWith('..') && !path.isAbsolute(norm)) files.add(norm);
+      }
+    }
+    return { files, invalid: false };
+  } catch {
+    return { files: new Set(), invalid: true };
+  }
+}
+
 function isAbiOutputPath(rel, config) {
   const p = resolvePaths(config);
   if (rel === 'generated/abi-verified.json' || rel.startsWith('generated/artifacts/')) return true;
@@ -352,6 +383,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   const managedSet = new Set(managedGeneratedPaths);
   const managedDirs = managedOutputDirs(config);
   const varianceRef = loadVarianceReferencedFiles(repoRoot, headRes.sha, useWorkingTree, env);
+  const prebuiltRef = loadPrebuiltArtifactPaths(repoRoot, headRes.sha, useWorkingTree, env);
 
   const p = resolvePaths(config);
   const adaptiveRel = config.adaptive?.enabled === false
@@ -371,10 +403,19 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   if (varianceRef.invalid) {
     requiredInvariants.add('INV_VARIANCE_HONESTY');
   }
+  if (prebuiltRef.invalid) {
+    requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+  }
 
   for (const rel of changedFiles) {
     if (varianceRef.files.has(rel)) {
       requiredInvariants.add('INV_VARIANCE_HONESTY');
+    }
+    if (prebuiltRef.files.has(rel)) {
+      requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+    }
+    if (STORE_OR_GO_EXT_RE.test(rel)) {
+      requiredInvariants.add('INV_ONE_OWNER_RATCHET');
     }
 
     if (rel === 'spina.toml') {

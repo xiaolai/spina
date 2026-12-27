@@ -373,7 +373,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   const envOverride = Boolean(process.env.SPINA_TOOLCHAINS_OVERRIDE);
   const injected = toolchains !== null;
   const detected = injected ? { map: toolchains, overrideActive: true } : detectToolchains();
-  const tc = detected.map;
+  const tc = detected.overrideActive ? detected.map : { ...detected.map };
+  if (!detected.overrideActive && (config.targets?.linux ?? 'rust') !== 'rust') {
+    tc.linux = config.targets.linux === 'ts' ? hasBinary('node') : true;
+  }
   const cells = [];
   const errors = [];
   const warnings = [];
