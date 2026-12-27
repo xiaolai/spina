@@ -194,8 +194,7 @@ test('ABI manifest v2 binds to abi_sha256 + schema_sha256 + abi_surface_sha256 (
     assert.equal(runDoctor(dir).abi.status, 'PASS');
 
     // Legacy v1 manifest stays readable using v0.4.1 all-non-.md contract_sha256 (incl. brand.json / surfaces.json)
-    wf(dir, 'contracts/surfaces.json', '{"commands":["spina.ping"]}\n');
-    const allNonMdFiles = ['contracts/surfaces.json', 'contracts/i18n/en.json', 'contracts/i18n/zh-Hans.json', 'contracts/proofs/shot.png', 'contracts/schema_v1.json', 'contracts/tokens.json'].sort();
+    const allNonMdFiles = ['contracts/brand.json', 'contracts/i18n/en.json', 'contracts/i18n/zh-Hans.json', 'contracts/proofs/shot.png', 'contracts/schema_v1.json', 'contracts/surfaces.json', 'contracts/tokens.json'].sort();
     const legacyHashStr = allNonMdFiles.map((r) => `${r}\0${sha256File(path.join(dir, r))}\n`).join('');
     const legacyAllNonMdSha = sha256String(legacyHashStr);
     const manifestV1 = {
@@ -207,7 +206,6 @@ test('ABI manifest v2 binds to abi_sha256 + schema_sha256 + abi_surface_sha256 (
     wf(dir, 'generated/abi-verified.json', JSON.stringify(manifestV1, null, 2) + '\n');
     assert.equal(verifyAbi(dir).ok, true);
     assert.equal(verifyAbi(dir).manifest_version, 1);
-    fs.rmSync(path.join(dir, 'contracts/surfaces.json'));
 
     // Restore v2 and prove real ABI changes DO fail closed
     const domains2 = hashContractsDir(dir, cfg).domains;

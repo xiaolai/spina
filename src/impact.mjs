@@ -27,7 +27,7 @@ import { cleanGitEnv } from './lifecycle.mjs';
 import { parseToml } from './toml.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
-const STORE_OR_GO_EXT_RE = /\.(?:swift|kt|ets|cs|ts|tsx|js|jsx|java|go|rs)$/;
+const STORE_OR_GO_FILE_RE = /(?:(?:Store|_store)(?:Helper|Manager|Ext|Impl|Service|Actions|Logic|ViewModel|[+._-][^/\\]*)?\.(?:swift|kt|ets|cs|ts|tsx|js|java|go|rs)|\.go)$/;
 const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm)$/;
 const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm|css|html|rs)$/;
 
@@ -414,7 +414,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     if (prebuiltRef.files.has(rel)) {
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
     }
-    if (STORE_OR_GO_EXT_RE.test(rel)) {
+    if (STORE_OR_GO_FILE_RE.test(path.posix.basename(rel))) {
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
     }
 
@@ -534,7 +534,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       for (const pl of platHits) {
         if (config.platforms.includes(pl)) affectedPlatforms.add(pl);
       }
-      if (STORE_OR_GO_EXT_RE.test(rel)) requiredInvariants.add('INV_ONE_OWNER_RATCHET');
+      if (STORE_OR_GO_FILE_RE.test(path.posix.basename(rel))) requiredInvariants.add('INV_ONE_OWNER_RATCHET');
       if (CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
       if (config.adaptive?.enabled && UI_EXT_RE.test(rel)) requiredInvariants.add('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
