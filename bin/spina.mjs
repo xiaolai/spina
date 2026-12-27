@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Spina v0.4.1 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
+ * Spina v0.5.0 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
  * Declarative noun-verb command table. Zero runtime dependencies in shipped apps;
  * bundles pure-JS TypeScript 5.9.3 parser (Apache-2.0) for static AST consumption checks. Zero `--skip-*` flags.
  */
