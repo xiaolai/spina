@@ -51,6 +51,7 @@ export const CHECK_EXPLAIN = Object.freeze({
   INV_ADAPTIVE_NO_DEVICE_HARDCODE: 'Replace device-model/screen checks with adaptive window size class APIs.',
   INV_VARIANCE_HONESTY: 'Fix contracts/variances.json (strict schema, non-wildcard existing platform-scoped files, unique id, valid unexpired review_by when permanent=false).',
   INV_CONTRACT_CONSUMPTION: 'Consume generated artifacts from non-test platform code or update [renderers.<platform>] consumption_check (release fails closed on unprovisioned or 0 refs).',
+  INV_EVIDENCE_COVERAGE: 'Define [evidence_targets.<id>] in spina.toml and contracts/coverage.json, then run "spina gate run --mode release" (or supply exact-input --evidence-receipts).',
   INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
 });
 

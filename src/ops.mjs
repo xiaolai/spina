@@ -15,6 +15,7 @@ import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
+import { getEvidenceStatus } from './evidence.mjs';
 import { assertNoSymlinkEscape, checkAbiManifestFreshness, formatSpinaToml, inventoryRepo, sha256String } from './hash.mjs';
 import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, isLockPatchCompatible, isPatchBannerEquivalent, isSamePatchLineage, stripGeneratedBanner } from './lifecycle.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
@@ -283,6 +284,7 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
       const updated = { ...config, spina_version: SPINA_VERSION };
       Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
       Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
+      Object.defineProperty(updated, '_hasEvidenceSec', { value: config._hasEvidenceSec });
       Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
       Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
       writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
@@ -383,10 +385,11 @@ export function runStatus(repoRoot) {
   const diff = runDiff(repoRoot);
   const ratchet = ratchetStatus(repoRoot);
   const abi = inspectAbiFreshness(repoRoot, config);
+  const evidence = getEvidenceStatus(repoRoot);
   const lockCommit = latestLockCommit(repoRoot);
   const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
   return {
-    ok: diff.ok && ratchet.ok && abi.status !== 'FAIL',
+    ok: diff.ok && ratchet.ok && abi.status !== 'FAIL' && evidence.ok,
     app_name: config.app_name,
     archetype: config.archetype,
     platforms: config.platforms,
@@ -401,8 +404,14 @@ export function runStatus(repoRoot) {
     drift_summary: diff.ok ? diff.summary : null,
     ratchet: ratchet.summary ?? null,
     abi: { status: abi.status, verified_platforms: abi.verified_platforms },
+    coverage: {
+      mode: evidence.mode,
+      strict_coverage: evidence.strict_coverage,
+      counts: evidence.counts,
+      unsupported_platforms: evidence.unsupported_platforms,
+    },
     last_lock_commit: lockCommit,
-    errors: [...(diff.ok ? [] : diff.errors), ...(ratchet.ok ? [] : ratchet.errors), ...abi.errors],
+    errors: [...(diff.ok ? [] : diff.errors), ...(ratchet.ok ? [] : ratchet.errors), ...abi.errors, ...(evidence.errors ?? [])],
   };
 }
 

@@ -14,6 +14,7 @@ import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
 import { hashContractsDir, sha256String } from './hash.mjs';
 import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
+import { runEvidence } from './evidence.mjs';
 import { isPlainObject, writeFileAtomicExcl } from './utils.mjs';
 
 const HOOK_MARKER = '# spina-managed-hook';
@@ -24,13 +25,19 @@ export function gitState(repoRoot) {
     const inside = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (inside !== 'true') return { inGit: false, repoSha: null, dirty: true, projectRoot: null };
+    if (inside !== 'true') return { inGit: false, repoSha: null, treeSha: null, dirty: true, projectRoot: null };
   } catch {
-    return { inGit: false, repoSha: null, dirty: true, projectRoot: null };
+    return { inGit: false, repoSha: null, treeSha: null, dirty: true, projectRoot: null };
   }
   let repoSha = null;
   try {
     repoSha = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || null;
+  } catch {}
+  let treeSha = null;
+  try {
+    treeSha = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD^{tree}'], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim() || null;
   } catch {}
@@ -48,14 +55,14 @@ export function gitState(repoRoot) {
     }).replace(/\r?\n$/, '');
     projectRoot = gitPrefix.replace(/\/+$/, '') || '.';
   } catch {}
-  return { inGit: true, repoSha, dirty, projectRoot };
+  return { inGit: true, repoSha, treeSha, dirty, projectRoot };
 }
 
 const REQUIRED_RECEIPT_KEYS = [
   'schema_version', 'repo_sha', 'dirty', 'spina_version', 'contract_sha256',
   'mode', 'verdict', 'invariant_fail', 'cell_counts', 'unprovisioned_cells', 'digest_sha256',
 ];
-const OPTIONAL_RECEIPT_KEYS = new Set(['renderer_tests']);
+const OPTIONAL_RECEIPT_KEYS = new Set(['renderer_tests', 'evidence_targets', 'coverage']);
 const ALLOWED_RECEIPT_KEYS = new Set([...REQUIRED_RECEIPT_KEYS, ...OPTIONAL_RECEIPT_KEYS]);
 
 function isExistingSpinaReceipt(abs) {
@@ -66,6 +73,8 @@ function isExistingSpinaReceipt(abs) {
     if (!keys.every((k) => ALLOWED_RECEIPT_KEYS.has(k))) return false;
     if (!REQUIRED_RECEIPT_KEYS.every((k) => Object.hasOwn(doc, k))) return false;
     if (Object.hasOwn(doc, 'renderer_tests') && (!Array.isArray(doc.renderer_tests) || !doc.renderer_tests.every(isPlainObject))) return false;
+    if (Object.hasOwn(doc, 'evidence_targets') && (!Array.isArray(doc.evidence_targets) || !doc.evidence_targets.every(isPlainObject))) return false;
+    if (Object.hasOwn(doc, 'coverage') && !isPlainObject(doc.coverage)) return false;
     if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'release')) return false;
     if (typeof doc.dirty !== 'boolean' || typeof doc.invariant_fail !== 'boolean') return false;
     if (typeof doc.spina_version !== 'string' || !GATE_RECEIPT_VERDICT_NAMES.includes(doc.verdict)) return false;
@@ -118,9 +127,15 @@ function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, 
   return null;
 }
 
-/** Safely write a receipt JSON without clobbering symlinks, directories, or non-receipt files. */
-export function writeReceiptSafe(receiptPath, receiptObj) {
+/** Safely write a receipt JSON without clobbering symlinks, directories, non-receipt files, or `contracts/`. */
+export function writeReceiptSafe(receiptPath, receiptObj, { repoRoot = null } = {}) {
   const abs = path.resolve(receiptPath);
+  if (repoRoot) {
+    const contractsRoot = path.resolve(repoRoot, 'contracts');
+    if (abs === contractsRoot || abs.startsWith(contractsRoot + path.sep)) {
+      throw new Error(`Refusing to write receipt inside contracts/ (circular binding): ${abs}`);
+    }
+  }
   let st = null;
   try { st = fs.lstatSync(abs); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
   if (st !== null) {
@@ -132,11 +147,25 @@ export function writeReceiptSafe(receiptPath, receiptObj) {
   return abs;
 }
 
-export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRenderers = false, rendererReceiptsPath = null } = {}) {
-  const check = runCheck(repoRoot, { mode });
+export function runGate(repoRoot, {
+  mode = 'dev',
+  receiptPath = null,
+  runRenderers = false,
+  rendererReceiptsPath = null,
+  runEvidence: shouldRunEvidence = false,
+  evidenceReceiptsPath = null,
+} = {}) {
   const cfgRes = loadSpinaConfig(repoRoot);
   const config = cfgRes.ok ? cfgRes.config : null;
   const gs = gitState(repoRoot);
+  let hasCoverageOptIn = false;
+  if (config) {
+    try { fs.lstatSync(path.join(repoRoot, 'contracts', 'coverage.json')); hasCoverageOptIn = true; } catch {}
+    if (config.evidence?.strict === true || (config.evidence_targets && Object.keys(config.evidence_targets).length > 0)) {
+      hasCoverageOptIn = true;
+    }
+  }
+  const check = runCheck(repoRoot, { mode, skipEvidence: hasCoverageOptIn });
   let contractSha = null;
   try { contractSha = hashContractsDir(repoRoot, config).contractSha256; } catch {}
 
@@ -152,6 +181,41 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
   const errors = [...(check.errors ?? [])];
   if (mode === 'release' && gs.dirty) {
     errors.push('spina gate run --mode release: working tree is dirty or outside git (fail closed)');
+  }
+
+  let evidenceRes = null;
+  if (hasCoverageOptIn && config) {
+    const executeEvidence = evidenceReceiptsPath
+      ? Boolean(shouldRunEvidence)
+      : (mode === 'release' || Boolean(shouldRunEvidence));
+    evidenceRes = runEvidence(repoRoot, config, {
+      mode,
+      execute: executeEvidence,
+      receiptsPath: evidenceReceiptsPath,
+      receiptOutPath: receiptPath,
+      gs,
+    });
+    warnings.push(...(evidenceRes.warnings ?? []));
+    errors.push(...(evidenceRes.errors ?? []));
+
+    const { digest_sha256: _oldEvDigest, ...baseEvBody } = receipt;
+    const evDirty = Boolean(baseEvBody.dirty || evidenceRes.dirty_after);
+    const evInvFail = Boolean(baseEvBody.invariant_fail || !evidenceRes.ok);
+    const evUnprov = (evidenceRes.unprovisioned_checks?.length ?? 0) > 0;
+    const evVerdict = (baseEvBody.verdict === 'FAIL' || !evidenceRes.ok || (mode === 'release' && (evDirty || evUnprov)))
+      ? 'FAIL'
+      : (baseEvBody.verdict === 'PASS_WITH_UNPROVISIONED' || evUnprov)
+        ? 'PASS_WITH_UNPROVISIONED'
+        : 'PASS';
+    const nextEvBody = {
+      ...baseEvBody,
+      dirty: evDirty,
+      invariant_fail: evInvFail,
+      verdict: evVerdict,
+      evidence_targets: evidenceRes.entries,
+      coverage: evidenceRes.coverage,
+    };
+    receipt = { ...nextEvBody, digest_sha256: canonicalJsonDigest(nextEvBody) };
   }
 
   const configuredRenderers = config
@@ -279,7 +343,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
 
   let writtenReceipt = null;
   if (receiptPath) {
-    try { writtenReceipt = writeReceiptSafe(receiptPath, receipt); }
+    try { writtenReceipt = writeReceiptSafe(receiptPath, receipt, { repoRoot }); }
     catch (err) { errors.push(`Failed writing receipt: ${err.message}`); }
   }
   const ok = receipt.verdict !== 'FAIL' && errors.length === 0;
@@ -288,6 +352,7 @@ export function runGate(repoRoot, { mode = 'dev', receiptPath = null, runRendere
     mode,
     verdict: receipt.verdict,
     receipt,
+    ...(evidenceRes ? { coverage: evidenceRes.coverage } : {}),
     receipt_path: writtenReceipt,
     warnings,
     errors,
@@ -490,7 +555,7 @@ export function readLedger(repoRoot, { limit = 20 } = {}) {
   }
   let logOut = '';
   try {
-    logOut = execFileSync('git', ['-C', repoRoot, 'log', '-n', String(max), '--format=%H%x1f%aI%x1f%s', '--', 'spina.lock', 'spina.ratchet.json'], {
+    logOut = execFileSync('git', ['-C', repoRoot, 'log', '-n', String(max), '--format=%H%x1f%aI%x1f%s', '--', 'spina.lock', 'spina.ratchet.json', 'contracts/coverage.json'], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch (err) {

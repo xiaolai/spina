@@ -87,7 +87,7 @@ function parseValue(raw, lineNo) {
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const DOTTED_TABLE_PARENTS = new Set(['renderers']);
+const DOTTED_TABLE_PARENTS = new Set(['renderers', 'evidence_targets']);
 const SECTION_SEG_RE = /^[a-zA-Z0-9_-]+$/;
 
 export function parseToml(text) {

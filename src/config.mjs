@@ -41,6 +41,8 @@ const TOP_LEVEL_KEYS = new Set([
   'viewports',
   'ui_surfaces',
   'renderers',
+  'evidence',
+  'evidence_targets',
   'paths',
   'targets',
 ]);
@@ -60,6 +62,25 @@ const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
 const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
 const TARGET_KEYS = new Set(['linux']);
+const EVIDENCE_KEYS = new Set(['strict']);
+const EVIDENCE_TARGET_KEYS = new Set([
+  'command',
+  'platform',
+  'variant',
+  'scope',
+  'os',
+  'artifacts',
+  'tool_probes',
+  'require_abi',
+  'result_mode',
+  'timeout_sec',
+]);
+const ALLOWED_EVIDENCE_SCOPES = new Set(['fixture', 'native']);
+const ALLOWED_TARGET_OS = new Set(['darwin', 'linux', 'win32']);
+const ALLOWED_RESULT_MODES = new Set(['exit', 'json']);
+const TARGET_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const TOOL_PROBE_RE = /^[a-zA-Z0-9._+-]{1,32}$/;
+const DOC_ONLY_CMD_RE = /\.(?:md|markdown|rst|txt)$/i;
 const PATH_KEYS_SET = new Set(PATH_KEYS);
 const SAFE_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
 const CONTRACT_INCLUDE_RE = /^contracts\/[a-zA-Z0-9._/-]+$/;
@@ -135,6 +156,7 @@ function collectUnknownKeys(raw) {
     ['contracts', CONTRACT_KEYS],
     ['guards', GUARD_KEYS],
     ['adaptive', ADAPTIVE_KEYS],
+    ['evidence', EVIDENCE_KEYS],
     ['paths', PATH_KEYS_SET],
     ['targets', TARGET_KEYS],
   ]) {
@@ -186,6 +208,27 @@ function collectUnknownKeys(raw) {
         }
         for (const k of Object.keys(entry)) {
           if (!RENDERER_KEYS.has(k)) unknown.push(`renderers.${plat}.${k}`);
+        }
+      }
+    }
+  }
+  if (Object.hasOwn(raw, 'evidence_targets')) {
+    const et = raw.evidence_targets;
+    if (!et || typeof et !== 'object' || Array.isArray(et)) {
+      unknown.push('evidence_targets (must be table)');
+    } else {
+      for (const tid of Object.keys(et)) {
+        if (!TARGET_ID_RE.test(tid)) {
+          unknown.push(`evidence_targets.${tid} (invalid target id)`);
+          continue;
+        }
+        const entry = et[tid];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          unknown.push(`evidence_targets.${tid} (must be table)`);
+          continue;
+        }
+        for (const k of Object.keys(entry)) {
+          if (!EVIDENCE_TARGET_KEYS.has(k)) unknown.push(`evidence_targets.${tid}.${k}`);
         }
       }
     }
@@ -251,6 +294,10 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const uiSurfacesRaw = hasUiSurfacesSec ? raw.ui_surfaces : {};
   const hasRenderersSec = Object.hasOwn(raw, 'renderers') && raw.renderers && typeof raw.renderers === 'object' && !Array.isArray(raw.renderers);
   const renderersRaw = hasRenderersSec ? raw.renderers : {};
+  const hasEvidenceSec = Object.hasOwn(raw, 'evidence') && raw.evidence && typeof raw.evidence === 'object' && !Array.isArray(raw.evidence);
+  const evidenceRaw = hasEvidenceSec ? raw.evidence : {};
+  const hasEvidenceTargetsSec = Object.hasOwn(raw, 'evidence_targets') && raw.evidence_targets && typeof raw.evidence_targets === 'object' && !Array.isArray(raw.evidence_targets);
+  const evidenceTargetsRaw = hasEvidenceTargetsSec ? raw.evidence_targets : {};
   const hasPathsSec = Object.hasOwn(raw, 'paths') && raw.paths && typeof raw.paths === 'object' && !Array.isArray(raw.paths);
   const pathsRaw = hasPathsSec ? raw.paths : {};
   const hasTargetsSec = Object.hasOwn(raw, 'targets') && raw.targets && typeof raw.targets === 'object' && !Array.isArray(raw.targets);
@@ -470,6 +517,117 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     }
   }
 
+  const evidence = {};
+  if (hasEvidenceSec && Object.hasOwn(evidenceRaw, 'strict')) {
+    if (typeof evidenceRaw.strict !== 'boolean') {
+      errors.push('evidence.strict must be a boolean');
+    } else {
+      evidence.strict = evidenceRaw.strict;
+    }
+  }
+
+  const evidenceTargets = {};
+  if (hasEvidenceTargetsSec) {
+    for (const [tid, entry] of Object.entries(evidenceTargetsRaw)) {
+      if (!TARGET_ID_RE.test(tid) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const prefix = `evidence_targets.${tid}`;
+      let okEntry = true;
+      const cmd = entry.command;
+      if (typeof cmd !== 'string' || cmd.trim() === '' || cmd.includes('\0')) {
+        errors.push(`${prefix}.command must be a non-empty string with no NUL bytes`);
+        okEntry = false;
+      } else if (!/\s/.test(cmd.trim()) && DOC_ONLY_CMD_RE.test(cmd.trim())) {
+        errors.push(`${prefix}.command cannot be a bare documentation file (${JSON.stringify(cmd)})`);
+        okEntry = false;
+      }
+      if (!ALL_PLATFORMS.includes(entry.platform)) {
+        errors.push(`${prefix}.platform must be one of: ${ALL_PLATFORMS.join(', ')}`);
+        okEntry = false;
+      } else if (!platforms.includes(entry.platform)) {
+        errors.push(`${prefix}.platform targets "${entry.platform}" which is not enabled in platforms`);
+        okEntry = false;
+      }
+      if (!ALLOWED_EVIDENCE_SCOPES.has(entry.scope)) {
+        errors.push(`${prefix}.scope must be "fixture" or "native" (got ${JSON.stringify(entry.scope)})`);
+        okEntry = false;
+      }
+      const variant = Object.hasOwn(entry, 'variant') ? entry.variant : 'default';
+      if (typeof variant !== 'string' || !VIEWPORT_SLUG_RE.test(variant)) {
+        errors.push(`${prefix}.variant must match ${VIEWPORT_SLUG_RE} (got ${JSON.stringify(variant)})`);
+        okEntry = false;
+      }
+      let osList = null;
+      if (Object.hasOwn(entry, 'os')) {
+        if (!Array.isArray(entry.os) || entry.os.length === 0 || !entry.os.every((o) => ALLOWED_TARGET_OS.has(o))) {
+          errors.push(`${prefix}.os must be a non-empty array of: darwin, linux, win32`);
+          okEntry = false;
+        } else {
+          osList = [...new Set(entry.os)];
+        }
+      }
+      const artifacts = [];
+      if (Object.hasOwn(entry, 'artifacts')) {
+        if (!Array.isArray(entry.artifacts)) {
+          errors.push(`${prefix}.artifacts must be an array of repo-relative file paths`);
+          okEntry = false;
+        } else {
+          for (const a of entry.artifacts) {
+            if (typeof a !== 'string' || a.trim() === '' || a !== a.trim() || a.includes('\\') || a.startsWith('-') || path.isAbsolute(a) || path.win32.isAbsolute(a) || /^[a-zA-Z]:/.test(a) || a.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') || !SAFE_PATH_RE.test(a)) {
+              errors.push(`${prefix}.artifacts entry must be a safe repo-relative path: ${JSON.stringify(a)}`);
+              okEntry = false;
+            } else if (a.toLowerCase() === 'contracts' || a.toLowerCase().startsWith('contracts/')) {
+              errors.push(`${prefix}.artifacts entry cannot reside inside contracts/: ${JSON.stringify(a)}`);
+              okEntry = false;
+            } else {
+              artifacts.push(a);
+            }
+          }
+        }
+      }
+      const toolProbes = [];
+      if (Object.hasOwn(entry, 'tool_probes')) {
+        if (!Array.isArray(entry.tool_probes) || !entry.tool_probes.every((t) => typeof t === 'string' && TOOL_PROBE_RE.test(t))) {
+          errors.push(`${prefix}.tool_probes must be an array of safe executable names`);
+          okEntry = false;
+        } else {
+          toolProbes.push(...new Set(entry.tool_probes));
+        }
+      }
+      const requireAbi = Object.hasOwn(entry, 'require_abi') ? entry.require_abi : false;
+      if (typeof requireAbi !== 'boolean') {
+        errors.push(`${prefix}.require_abi must be a boolean`);
+        okEntry = false;
+      } else if (requireAbi && (archetypeStr !== 'inproc' || (core.bridge ?? 'cabi-bytes') !== 'cabi-bytes')) {
+        errors.push(`${prefix}.require_abi = true requires archetype = "inproc" with bridge = "cabi-bytes"`);
+        okEntry = false;
+      }
+      const resultMode = Object.hasOwn(entry, 'result_mode') ? entry.result_mode : 'exit';
+      if (!ALLOWED_RESULT_MODES.has(resultMode)) {
+        errors.push(`${prefix}.result_mode must be "exit" or "json" (got ${JSON.stringify(resultMode)})`);
+        okEntry = false;
+      }
+      const timeoutSec = Object.hasOwn(entry, 'timeout_sec') ? entry.timeout_sec : 300;
+      if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
+        errors.push(`${prefix}.timeout_sec must be an integer in [1, 3600]`);
+        okEntry = false;
+      }
+      if (okEntry) {
+        evidenceTargets[tid] = {
+          command: cmd.trim(),
+          platform: entry.platform,
+          variant,
+          scope: entry.scope,
+          ...(osList ? { os: osList } : {}),
+          artifacts: [...new Set(artifacts)],
+          tool_probes: toolProbes,
+          require_abi: requireAbi,
+          result_mode: resultMode,
+          timeout_sec: timeoutSec,
+        };
+      }
+    }
+  }
+
   if (core.audio_rt !== undefined && typeof core.audio_rt !== 'boolean') {
     errors.push('core.audio_rt must be a boolean');
   }
@@ -589,6 +747,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     viewports,
     ui_surfaces: uiSurfaces,
     renderers,
+    evidence,
+    evidence_targets: evidenceTargets,
     paths: resolvedPaths,
     targets: resolvedTargets,
   };
@@ -597,6 +757,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const errorCode = errors.length > 0 && rawCode === ERROR_CODES.OK ? ERROR_CODES.ERR_VALIDATION : rawCode;
   Object.defineProperty(expanded, '_explicitTcc', { value: hasMacosTcc === 1 });
   Object.defineProperty(expanded, '_hasAdaptiveSec', { value: hasAdaptiveSec });
+  Object.defineProperty(expanded, '_hasEvidenceSec', { value: hasEvidenceSec });
   Object.defineProperty(expanded, '_hasPathsSec', { value: hasPathsSec });
   Object.defineProperty(expanded, '_hasTargetsSec', { value: hasTargetsSec });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });

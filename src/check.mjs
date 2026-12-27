@@ -13,6 +13,7 @@ import { checkPlatformBoundary } from './check-boundary.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { checkConsumption, checkVariances } from './contract-guard.mjs';
 import { runImpact } from './impact.mjs';
+import { runEvidence } from './evidence.mjs';
 
 const ALL_INVARIANT_IDS = [
   'INV_SPINA_CLEAN_GEN',
@@ -24,7 +25,7 @@ const ALL_INVARIANT_IDS = [
   'INV_CONTRACT_CONSUMPTION',
 ];
 
-export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnly = false, base = null } = {}) {
+export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnly = false, base = null, evidenceReceiptsPath = null, skipEvidence = false } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
     return {
       ok: false,
@@ -32,6 +33,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
       errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`],
       invariants: {},
       cell_matrix: null,
+      coverage: null,
     };
   }
   if (changedOnly && mode === 'release') {
@@ -63,6 +65,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
         SCHEMA_VALID: { ok: false, errors: cfgResult.errors },
       },
       cell_matrix: null,
+      coverage: null,
     };
   }
 
@@ -119,7 +122,31 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
     INV_CONTRACT_CONSUMPTION: consumption,
   };
 
-  const matrix = changedOnly && requiredSet.size === 0
+  let evidenceRes = null;
+  if (!skipEvidence) {
+    if (!changedOnly || Boolean(evidenceReceiptsPath) || requiredSet.has('INV_EVIDENCE_COVERAGE')) {
+      evidenceRes = runEvidence(repoRoot, config, {
+        mode,
+        execute: false,
+        receiptsPath: evidenceReceiptsPath,
+      });
+      invariantResults.INV_EVIDENCE_COVERAGE = {
+        invariant: 'INV_EVIDENCE_COVERAGE',
+        ok: evidenceRes.ok,
+        verdict: evidenceRes.verdict,
+        ...(evidenceRes.skipped_reason ? { skipped_reason: evidenceRes.skipped_reason } : {}),
+        mode: evidenceRes.mode,
+        strict_coverage: evidenceRes.strict_coverage,
+        unprovisioned_checks: evidenceRes.unprovisioned_checks,
+        warnings: evidenceRes.warnings,
+        errors: evidenceRes.errors,
+      };
+    } else {
+      invariantResults.INV_EVIDENCE_COVERAGE = skipResult('INV_EVIDENCE_COVERAGE');
+    }
+  }
+
+  const matrix = changedOnly && requiredSet.size === 0 && !evidenceRes
     ? {
         ok: true,
         verdict: 'PASS',
@@ -159,6 +186,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
     platforms: config.platforms,
     invariants: invariantResults,
     cell_matrix: matrix,
+    ...(evidenceRes ? { coverage: evidenceRes.coverage } : {}),
     errors: allErrors,
   };
 }

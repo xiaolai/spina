@@ -485,6 +485,29 @@ export function formatSpinaToml(config) {
       if (hasTc) lines.push(`test_cmd = ${JSON.stringify(entry.test_cmd)}`);
     }
   }
+  if (config._hasEvidenceSec || (config.evidence && typeof config.evidence.strict === 'boolean')) {
+    lines.push('');
+    lines.push('[evidence]');
+    if (typeof config.evidence?.strict === 'boolean') lines.push(`strict = ${config.evidence.strict ? 'true' : 'false'}`);
+  }
+  if (config.evidence_targets && typeof config.evidence_targets === 'object') {
+    for (const tid of Object.keys(config.evidence_targets).sort(cmpCodeUnit)) {
+      const t = config.evidence_targets[tid];
+      if (!t || typeof t !== 'object') continue;
+      lines.push('');
+      lines.push(`[evidence_targets.${tid}]`);
+      lines.push(`command = ${JSON.stringify(t.command)}`);
+      lines.push(`platform = ${JSON.stringify(t.platform)}`);
+      if (t.variant && t.variant !== 'default') lines.push(`variant = ${JSON.stringify(t.variant)}`);
+      lines.push(`scope = ${JSON.stringify(t.scope)}`);
+      if (Array.isArray(t.os) && t.os.length > 0) lines.push(`os = [${t.os.map((o) => JSON.stringify(o)).join(', ')}]`);
+      if (Array.isArray(t.artifacts) && t.artifacts.length > 0) lines.push(`artifacts = [${t.artifacts.map((a) => JSON.stringify(a)).join(', ')}]`);
+      if (Array.isArray(t.tool_probes) && t.tool_probes.length > 0) lines.push(`tool_probes = [${t.tool_probes.map((p) => JSON.stringify(p)).join(', ')}]`);
+      if (t.require_abi === true) lines.push('require_abi = true');
+      if (t.result_mode && t.result_mode !== 'exit') lines.push(`result_mode = ${JSON.stringify(t.result_mode)}`);
+      if (typeof t.timeout_sec === 'number' && t.timeout_sec !== 300) lines.push(`timeout_sec = ${t.timeout_sec}`);
+    }
+  }
   const customPaths = config.paths
     ? Object.entries(config.paths).filter(([k, v]) => config._hasPathsSec || v !== DEFAULT_PATHS[k])
     : [];

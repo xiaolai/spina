@@ -23,19 +23,20 @@ const GLOB_META_RE = /[*?[\]{}]/;
 
 const TOML_TOP_LEVEL_KEYS = new Set([
   'schema_version', 'spina_version', 'app_name', 'archetype', 'platforms',
-  'core', 'contracts', 'guards', 'adaptive', 'viewports', 'ui_surfaces', 'renderers', 'paths',
+  'core', 'contracts', 'guards', 'adaptive', 'viewports', 'ui_surfaces', 'renderers', 'evidence', 'evidence_targets', 'paths',
 ]);
 const TOML_SECTION_KEYS = {
   core: new Set(['bridge', 'audio_rt', 'transport', 'macos_unified_tcc', 'timeline_diff']),
   contracts: new Set(['tokens', 'i18n', 'schema']),
   guards: new Set(['ratchet_file', 'leak_patterns_ref']),
   adaptive: new Set(['enabled', 'contract', 'compact_height_max']),
+  evidence: new Set(['strict']),
   paths: new Set(['apple', 'android', 'harmony', 'windows', 'linux', 'web', 'core', 'core_rt', 'daemon']),
 };
 const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
 const ALLOWED_CONSUMPTION_POLICIES = new Set(['unprovisioned', 'warn', 'enforce']);
 const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
-const DOTTED_TABLE_PARENTS = new Set(['renderers']);
+const DOTTED_TABLE_PARENTS = new Set(['renderers', 'evidence_targets']);
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
 const ALLOWED_BRIDGES = new Set(['cabi-bytes', 'uniffi']);
 const ALLOWED_TRANSPORTS = new Set(['loopback-http', 'uds']);
@@ -61,7 +62,7 @@ const RECEIPT_REQUIRED_KEYS = [
   'schema_version', 'repo_sha', 'dirty', 'spina_version', 'contract_sha256',
   'mode', 'verdict', 'invariant_fail', 'cell_counts', 'unprovisioned_cells', 'digest_sha256',
 ];
-const RECEIPT_ALLOWED_KEYS = new Set([...RECEIPT_REQUIRED_KEYS, 'renderer_tests']);
+const RECEIPT_ALLOWED_KEYS = new Set([...RECEIPT_REQUIRED_KEYS, 'renderer_tests', 'evidence_targets', 'coverage']);
 const GATE_VERDICTS = new Set(['PASS', 'FAIL', 'PASS_WITH_UNPROVISIONED']);
 const RATCHET_ALLOWED_KEYS = new Set(['schema_version', 'store_files', 'store_aggregates', 'go_files']);
 const RATCHET_CEILINGS = { store_files: 500, store_aggregates: 1200, go_files: 1000 };
@@ -756,6 +757,12 @@ function verifyGateReceiptIntegrity(doc, dupKey) {
   if (Object.hasOwn(doc, 'renderer_tests') && (!Array.isArray(doc.renderer_tests) || !doc.renderer_tests.every(isPlainObject))) {
     return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid renderer_tests in Spina gate receipt.' };
   }
+  if (Object.hasOwn(doc, 'evidence_targets') && (!Array.isArray(doc.evidence_targets) || !doc.evidence_targets.every(isPlainObject))) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid evidence_targets in Spina gate receipt.' };
+  }
+  if (Object.hasOwn(doc, 'coverage') && !isPlainObject(doc.coverage)) {
+    return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Invalid coverage in Spina gate receipt.' };
+  }
   if (typeof doc.digest_sha256 !== 'string' || !HEX64_RE.test(doc.digest_sha256)) {
     return { ok: false, id: 'SPINA-RECEIPT-TAMPERED', detail: 'Missing or malformed digest_sha256 in Spina gate receipt.' };
   }
@@ -1203,8 +1210,17 @@ function inspectGateReceipt(doc, dupKey) {
   };
   const rendererFail = rendererTests.some((rt) => rendererStatus(rt) === 'FAIL');
   const rendererUnprov = rendererTests.some((rt) => rendererStatus(rt) === 'UNPROVISIONED');
-  const hasAnyUnprov = unprovCount > 0 || doc.unprovisioned_cells.length > 0 || rendererUnprov;
-  const expectedFail = cellFailCount > 0 || doc.invariant_fail || rendererFail || (doc.mode === 'release' && (hasAnyUnprov || doc.dirty));
+  const evidenceTargets = Array.isArray(doc.evidence_targets) ? doc.evidence_targets : [];
+  const evidenceFail = evidenceTargets.some((et) => (
+    et.status === 'fail'
+    || (et.status === 'pass' && (et.ok !== true || et.executed !== true || et.exit_code !== 0))
+    || (et.status !== 'pass' && et.ok === true)
+  ));
+  const evidenceUnprov = doc.coverage?.mode === 'strict'
+    && doc.coverage?.strict_coverage === false
+    && evidenceTargets.some((et) => et.status === 'skipped');
+  const hasAnyUnprov = unprovCount > 0 || doc.unprovisioned_cells.length > 0 || rendererUnprov || evidenceUnprov;
+  const expectedFail = cellFailCount > 0 || doc.invariant_fail || rendererFail || evidenceFail || (doc.mode === 'release' && (hasAnyUnprov || doc.dirty));
   const expectedVerdict = expectedFail
     ? 'FAIL'
     : (hasAnyUnprov ? 'PASS_WITH_UNPROVISIONED' : 'PASS');
