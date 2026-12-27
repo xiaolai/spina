@@ -290,14 +290,39 @@ test('spina impact --json and spina check --changed-only scope checks accurately
     assert.match(dmChk.errors.join('\n'), /raw-url/i);
     assert.deepEqual(dmChk.impact.affected_platforms, ['web']);
 
-    // 3b. Legacy roots (clients/ios/, macos/), .rs/.ts stores, stray managed files, deleted variance file, contracts.include
+    // 3b. Isolate each repaired selector independently so no unrelated file masks a regression
+    fs.rmSync(path.join(dmDir, 'web/src/app.ts'));
     wf(dmDir, 'clients/ios/Bad.swift', '// packaging/macos-tcc/libx.dylib\n');
+    const iosImp = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(iosImp.required_invariants.includes('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP'));
+    fs.rmSync(path.join(dmDir, 'clients'), { recursive: true, force: true });
+
     wf(dmDir, 'linux/src/AppStore.rs', 'let a = 1;\n');
+    const rsImp = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(rsImp.required_invariants.includes('INV_ONE_OWNER_RATCHET'));
+    fs.rmSync(path.join(dmDir, 'linux'), { recursive: true, force: true });
+
     wf(dmDir, 'web/generated/stray.ts', '// stray\n');
-    const dmImpExtra = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
-    assert.ok(dmImpExtra.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
-    assert.ok(dmImpExtra.required_invariants.includes('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP'));
-    assert.ok(dmImpExtra.required_invariants.includes('INV_ONE_OWNER_RATCHET'));
+    const strayImp = runImpact(dmDir, { base: dmBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(strayImp.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
+    fs.rmSync(path.join(dmDir, 'web/generated/stray.ts'));
+
+    // .mjs adaptive source edit triggers INV_ADAPTIVE_NO_DEVICE_HARDCODE
+    const adpDir = initGitApp(root, 'impact-adp', ['--archetype', 'daemon', '--platforms', 'web', '--adaptive']);
+    const adpBase = git(adpDir, ['rev-parse', 'HEAD']);
+    wf(adpDir, 'web/src/core.mjs', 'export const ua = navigator.userAgent;\n');
+    const adpImp = runImpact(adpDir, { base: adpBase, head: 'HEAD', includeWorkingTree: true });
+    assert.ok(adpImp.required_invariants.includes('INV_ADAPTIVE_NO_DEVICE_HARDCODE'));
+
+    // Committed impact with literal HEAD must ignore uncommitted spina.toml changes
+    wf(adpDir, 'web/src/committed.ts', 'export const ok = 1;\n');
+    git(adpDir, ['add', 'web/src/committed.ts']);
+    git(adpDir, ['commit', '-q', '--no-verify', '-m', 'committed web edit']);
+    const adpPrevToml = fs.readFileSync(path.join(adpDir, 'spina.toml'), 'utf8');
+    fs.writeFileSync(path.join(adpDir, 'spina.toml'), adpPrevToml + '\n[paths]\nweb = "apps/web"\n');
+    const impLiteralHead = runImpact(adpDir, { base: adpBase, head: 'HEAD' });
+    assert.deepEqual(impLiteralHead.affected_platforms, ['web']);
+    fs.writeFileSync(path.join(adpDir, 'spina.toml'), adpPrevToml);
 
     // 4. ABI_OUTPUT_CHANGED when only abi-verified.json changes MUST run real ABI cells (never 0-cell PASS!)
     const head1 = git(dir, ['rev-parse', 'HEAD']);
@@ -317,10 +342,6 @@ test('spina impact --json and spina check --changed-only scope checks accurately
       schema_version: 1,
       variances: [{ id: 'v-sidebar-01', platform: 'macos', files: ['apple/Sources/Sidebar.swift'], contract_key: 'tokens.space.md', reason: 'Sidebar width variance.', permanent: true }],
     }) + '\n');
-    fs.rmSync(path.join(dmDir, 'clients'), { recursive: true, force: true });
-    fs.rmSync(path.join(dmDir, 'linux'), { recursive: true, force: true });
-    fs.rmSync(path.join(dmDir, 'web/generated/stray.ts'));
-    fs.rmSync(path.join(dmDir, 'web/src/app.ts'));
     assert.equal(runGen(dmDir).ok, true);
     git(dmDir, ['add', '-A']);
     git(dmDir, ['commit', '-q', '--no-verify', '-m', 'add variance']);
@@ -435,6 +456,11 @@ test('[targets].linux = rust|ts|none controls Linux code emission and updates ge
     assert.equal(fs.existsSync(path.join(dir, 'linux/generated/spina_defaults.rs')), false);
     assert.ok(fs.existsSync(path.join(dir, 'linux/generated/spina-tokens.generated.css')));
     assert.ok(fs.existsSync(path.join(dir, 'linux/generated/po/en.po')));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'generated/ffi-coverage.json'), 'utf8')).platforms.includes('linux'), false);
+    const noneDomains = hashContractsDir(dir, { adaptive: { enabled: true, contract: 'contracts/adaptive.json' } }).domains;
+    wf(dir, 'generated/abi-verified.json', JSON.stringify({ manifest_version: 2, abi_version: CABI_BYTES_ABI_VERSION, abi_sha256: noneDomains.abi_sha256, schema_sha256: noneDomains.schema_sha256, abi_surface_sha256: hashAbiSurface(dir), platforms: {} }) + '\n');
+    assert.equal(verifyAbi(dir).unprovisioned.some((u) => u.platform === 'linux'), false);
+    fs.rmSync(path.join(dir, 'generated/abi-verified.json'));
     assert.equal(runGen(dir, { check: true }).ok, true);
 
     // Invalid targets.linux fails validation
@@ -468,8 +494,8 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     assert.equal(lock.lock_schema_version, LOCK_SCHEMA_VERSION);
     assert.equal(lock.spina_version, SPINA_VERSION);
 
-    // Simulate an actual sibling patch release (0.4.99 vs current CLI) across banners AND lockfile
-    const patchVer = '0.4.99';
+    // Simulate an actual sibling patch release (0.5.99 vs current CLI) across banners AND lockfile
+    const patchVer = '0.5.99';
     const patchGen = { ...lock.generated };
     for (const rel of Object.keys(patchGen)) {
       const abs = path.join(dir, rel);
@@ -488,6 +514,7 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     const diffRes = runDiff(dir);
     assert.equal(diffRes.lock_status, 'CLEAN');
     assert.equal(diffRes.lock_update_needed, false);
+    assert.equal(diffRes.summary.BANNER_ONLY, 0);
     assert.equal(runUpgrade(dir, { check: true }).ok, true);
 
     // spina gen must NOT rewrite spina.lock or generated files when only patch version differs
@@ -504,7 +531,7 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     fs.writeFileSync(cssAbs, origCss);
 
     // Minor version mismatch fails patch lineage check
-    fs.writeFileSync(lockPath, JSON.stringify({ ...patchLock, spina_version: '0.3.99' }, null, 2) + '\n');
+    fs.writeFileSync(lockPath, JSON.stringify({ ...patchLock, spina_version: '0.4.99' }, null, 2) + '\n');
     assert.equal(runGen(dir, { check: true }).ok, false);
     assert.equal(runUpgrade(dir, { check: true }).ok, false);
 
@@ -517,7 +544,7 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     // Explicit spina.toml spina_version pin mismatch still fails upgrade --check
     fs.writeFileSync(lockPath, patchLockText);
     const tomlPath = path.join(dir, 'spina.toml');
-    fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.4.99"'));
+    fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.5.99"'));
     assert.equal(runUpgrade(dir, { check: true }).ok, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

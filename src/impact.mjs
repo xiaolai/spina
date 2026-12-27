@@ -29,7 +29,7 @@ import { isPlainObject, readJsonSafe } from './utils.mjs';
 
 const STORE_OR_GO_EXT_RE = /\.(?:swift|kt|ets|cs|ts|tsx|js|jsx|java|go|rs)$/;
 const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm)$/;
-const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|js|jsx|java|css|html|rs)$/;
+const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm|css|html|rs)$/;
 
 function resolveCommit(repoRoot, ref, label, env) {
   if (typeof ref !== 'string' || ref.trim() === '' || ref.startsWith('-')) {
@@ -73,15 +73,8 @@ function readGitBlob(repoRoot, ref, rel, env) {
   }
 }
 
-function loadConfigForImpact(repoRoot, headRef, headSha, includeWorkingTree, env) {
-  let curHead = null;
-  try {
-    curHead = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {}
-  const useWorkingTree = includeWorkingTree || (headRef === 'HEAD' && curHead === headSha);
-  if (useWorkingTree) {
+function loadConfigForImpact(repoRoot, headSha, includeWorkingTree, env) {
+  if (includeWorkingTree) {
     const res = loadSpinaConfig(repoRoot);
     return { ...res, useWorkingTree: true };
   }
@@ -283,7 +276,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     };
   }
 
-  const cfgRes = loadConfigForImpact(repoRoot, head, headRes.sha, includeWorkingTree, env);
+  const cfgRes = loadConfigForImpact(repoRoot, headRes.sha, includeWorkingTree, env);
   if (!cfgRes.ok) {
     return {
       ok: false,

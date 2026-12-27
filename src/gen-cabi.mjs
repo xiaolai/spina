@@ -178,7 +178,7 @@ export function generateCabi(config, abiSha256) {
         bridge: 'cabi-bytes',
         abi_version: CABI_BYTES_ABI_VERSION,
         symbols: [...CABI_BYTES_SYMBOLS],
-        platforms: config.platforms,
+        platforms: config.platforms.filter((pl) => !(pl === 'linux' && (config.targets?.linux ?? 'rust') === 'none')),
         abi_sha256: abiSha256,
       }, null, 2) + '\n',
     },

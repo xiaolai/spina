@@ -131,6 +131,7 @@ export function runDiff(repoRoot) {
   const aggContractChanged = lock && (legacyNoMdSha ?? lock.contract_sha256) !== bundle.contractSha256 ? 1 : 0;
 
   let lockStatus = 'NEW_FILE';
+  const patchCleanFiles = new Set();
   if (!lockLoaded.missing) {
     try {
       assertNoSymlinkEscape(repoRoot, lockPath);
@@ -144,13 +145,17 @@ export function runDiff(repoRoot) {
           if (!fs.lstatSync(abs).isFile()) return false;
           const diskText = fs.readFileSync(abs, 'utf8');
           if (sha256String(diskText) !== lockedSha) return false;
-          return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+          if (!isPatchBannerEquivalent(rel, diskText, genText, dv, bv)) return false;
+          patchCleanFiles.add(rel);
+          return true;
         } catch {
           return false;
         }
       });
+      if (!patchOk) patchCleanFiles.clear();
       lockStatus = (diskLockText === bundle.lockContent || patchOk) ? 'CLEAN' : 'UPDATE';
     } catch {
+      patchCleanFiles.clear();
       lockStatus = 'UPDATE';
     }
   }
@@ -197,7 +202,7 @@ export function runDiff(repoRoot) {
       ? (lock.domains[domainField] !== bundle.domains[domainField] ? 1 : 0)
       : aggContractChanged;
     const code = classifyUpgradeDrift(bannerChanged, contractChanged, semanticChanged, localEdit);
-    const status = DRIFT_STATUS_NAMES[code];
+    const status = (code === 1 && patchCleanFiles.has(item.relPath)) ? 'CLEAN' : DRIFT_STATUS_NAMES[code];
     summary[status]++;
     entries.push({ path: item.relPath, status });
   }

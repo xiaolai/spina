@@ -313,7 +313,7 @@ export function verifyAbi(repoRoot) {
     else verified.push(plat);
   }
   const unprovisioned = config.platforms
-    .filter((pl) => !Object.hasOwn(doc.platforms, pl))
+    .filter((pl) => !Object.hasOwn(doc.platforms, pl) && !(pl === 'linux' && (config.targets?.linux ?? 'rust') === 'none'))
     .map((pl) => ({ platform: pl, reason: 'no verified artifact recorded in generated/abi-verified.json' }));
   return {
     ok: errors.length === 0,
