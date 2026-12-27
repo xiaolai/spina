@@ -125,7 +125,7 @@
           },
           {
             "key": "unprovisioned_cells",
-            "label": "Unprovisioned Cells",
+            "label": "Unprovisioned",
             "kind": "number",
             "readOnly": true
           },

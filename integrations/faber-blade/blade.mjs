@@ -32,6 +32,10 @@ const TOML_SECTION_KEYS = {
   adaptive: new Set(['enabled', 'contract', 'compact_height_max']),
   paths: new Set(['apple', 'android', 'harmony', 'windows', 'linux', 'web', 'core', 'core_rt', 'daemon']),
 };
+const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
+const ALLOWED_CONSUMPTION_POLICIES = new Set(['unprovisioned', 'warn', 'enforce']);
+const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
+const DOTTED_TABLE_PARENTS = new Set(['renderers']);
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
 const ALLOWED_BRIDGES = new Set(['cabi-bytes', 'uniffi']);
 const ALLOWED_TRANSPORTS = new Set(['loopback-http', 'uds']);
@@ -412,10 +416,56 @@ function parseTomlScalar(raw) {
   throw new Error(`Unsupported TOML value: ${s.slice(0, 48)}`);
 }
 
+function isBalancedGlob(g) {
+  let braceDepth = 0;
+  let inBracket = false;
+  let clsChars = '';
+  let sawNeg = false;
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (inBracket) {
+      if (c === ']' && clsChars.length > 0) {
+        for (let k = 0; k < clsChars.length; k++) {
+          if (k + 2 < clsChars.length && clsChars[k + 1] === '-') {
+            if (clsChars.charCodeAt(k) > clsChars.charCodeAt(k + 2)) return false;
+            k += 2;
+          }
+        }
+        inBracket = false;
+        clsChars = '';
+      } else if (clsChars.length === 0 && !sawNeg && (c === '!' || c === '^')) {
+        sawNeg = true;
+      } else {
+        clsChars += c;
+      }
+      continue;
+    }
+    if (c === '[') { inBracket = true; clsChars = ''; sawNeg = false; }
+    else if (c === ']') return false;
+    else if (c === '{') braceDepth++;
+    else if (c === '}') { if (braceDepth === 0) return false; braceDepth--; }
+  }
+  return !inBracket && braceDepth === 0;
+}
+
+function isValidUiSurfaceGlob(g) {
+  if (
+    typeof g !== 'string' || g.trim() === '' || g !== g.trim()
+    || g.includes('\0') || g.includes('\\') || g.startsWith('/') || g.startsWith('-')
+    || g.endsWith('/') || /^[a-zA-Z]:/.test(g)
+  ) {
+    return false;
+  }
+  const parts = g.split('/');
+  if (parts.some((seg) => seg === '' || seg === '.' || seg === '..')) return false;
+  return isBalancedGlob(g);
+}
+
 function parseSimpleToml(text) {
   const root = {};
   let section = root;
   const seenTables = new Set();
+  const implicitParents = new Set();
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   for (let idx = 0; idx < lines.length; idx++) {
     let line = stripTomlComment(lines[idx]).trim();
@@ -424,19 +474,43 @@ function parseSimpleToml(text) {
       const m = /^\[([a-zA-Z0-9_.-]+)\]$/.exec(line);
       if (!m) return { ok: false, error: `Line ${idx + 1}: invalid TOML table header` };
       const tableName = m[1];
-      if (seenTables.has(tableName)) return { ok: false, error: `Line ${idx + 1}: duplicate TOML table [${tableName}]` };
-      seenTables.add(tableName);
-      let cursor = root;
-      const parts = tableName.split('.');
-      for (const p of parts) {
-        if (!p || p === '__proto__' || p === 'constructor' || p === 'prototype') {
-          return { ok: false, error: `Line ${idx + 1}: forbidden TOML key "${p}"` };
+      if (tableName.includes('.')) {
+        const parts = tableName.split('.');
+        if (
+          parts.length !== 2
+          || !/^[a-zA-Z0-9_-]+$/.test(parts[0])
+          || !/^[a-zA-Z0-9_-]+$/.test(parts[1])
+          || parts[0] === '__proto__' || parts[0] === 'constructor' || parts[0] === 'prototype'
+          || parts[1] === '__proto__' || parts[1] === 'constructor' || parts[1] === 'prototype'
+          || !DOTTED_TABLE_PARENTS.has(parts[0])
+        ) {
+          return { ok: false, error: `Line ${idx + 1}: invalid TOML table header [${tableName}]` };
         }
-        if (!Object.hasOwn(cursor, p)) cursor[p] = {};
-        if (!isPlainObject(cursor[p])) return { ok: false, error: `Line ${idx + 1}: table [${tableName}] conflicts with scalar key` };
-        cursor = cursor[p];
+        const [parent, child] = parts;
+        if (Object.hasOwn(root, parent) && !implicitParents.has(parent)) {
+          return { ok: false, error: `Line ${idx + 1}: duplicate or colliding TOML table [${tableName}]` };
+        }
+        if (!implicitParents.has(parent)) {
+          root[parent] = {};
+          implicitParents.add(parent);
+        }
+        if (Object.hasOwn(root[parent], child)) {
+          return { ok: false, error: `Line ${idx + 1}: duplicate TOML table [${tableName}]` };
+        }
+        seenTables.add(tableName);
+        root[parent][child] = {};
+        section = root[parent][child];
+        continue;
       }
-      section = cursor;
+      if (!/^[a-zA-Z0-9_-]+$/.test(tableName) || tableName === '__proto__' || tableName === 'constructor' || tableName === 'prototype') {
+        return { ok: false, error: `Line ${idx + 1}: invalid TOML table header [${tableName}]` };
+      }
+      if (seenTables.has(tableName) || Object.hasOwn(root, tableName)) {
+        return { ok: false, error: `Line ${idx + 1}: duplicate TOML table [${tableName}]` };
+      }
+      seenTables.add(tableName);
+      root[tableName] = {};
+      section = root[tableName];
       continue;
     }
     const eqIdx = line.indexOf('=');
@@ -490,6 +564,9 @@ function isSpinaTomlMarkers(text, baseName) {
     /(?:^|\n)\s*\[contracts\]/,
     /(?:^|\n)\s*\[guards\]/,
     /(?:^|\n)\s*\[adaptive\]/,
+    /(?:^|\n)\s*\[viewports\]/,
+    /(?:^|\n)\s*\[ui_surfaces\]/,
+    /(?:^|\n)\s*\[renderers(?:\.[a-z0-9_-]+)?\]/,
   ];
   const hits = markers.filter((re) => re.test(text)).length;
   if (baseName.toLowerCase() === 'spina.toml') return hasAppName || hits >= 2;
@@ -852,22 +929,38 @@ function inspectReviewSnapshot(doc, dupKey) {
     }
   }
 
-  // Drift summary items from `diff.entries`.
+  // Compact drift summary row in `view.items` (all file-by-file findings & anchors stay in `findings[]` and `overlays[]`).
   const diffEntries = Array.isArray(diffObj.entries) ? diffObj.entries : [];
   const driftedEntries = diffEntries.filter((e) => isPlainObject(e) && e.status && e.status !== 'CLEAN');
-  for (const entry of driftedEntries.slice(0, 120)) {
-    const rel = String(entry.path || '');
-    const dAnchor = safeRelPath(rel) ? extAnchor(`drift/${sanitizeAnchorSeg(rel)}`) : extAnchor('drift/unknown');
+  const driftSummaryObj = isPlainObject(diffObj.summary) ? diffObj.summary : (isPlainObject(statusObj.drift_summary) ? statusObj.drift_summary : {});
+  const driftCountFromSummary = Object.entries(driftSummaryObj)
+    .filter(([k]) => k !== 'CLEAN')
+    .reduce((acc, [, v]) => acc + (Number.isInteger(v) ? v : 0), 0);
+  const totalDrifted = Math.max(driftedEntries.length, driftCountFromSummary);
+  if (totalDrifted > 0) {
+    const byStatus = new Map();
+    for (const entry of driftedEntries) {
+      const st = String(entry.status);
+      byStatus.set(st, (byStatus.get(st) || 0) + 1);
+    }
+    if (byStatus.size === 0) {
+      for (const [k, v] of Object.entries(driftSummaryObj)) {
+        if (k !== 'CLEAN' && Number.isInteger(v) && v > 0) byStatus.set(k, v);
+      }
+    }
+    const breakdown = [...byStatus.entries()].map(([k, v]) => `${k}: ${v}`).join(', ');
     items.push({
       kind: 'drift',
-      id: `drift:${rel}`,
-      title: rel || 'unknown',
-      status: String(entry.status),
-      anchor: dAnchor,
+      id: 'drift:summary',
+      title: `${totalDrifted} drifted artifact(s)${breakdown ? ` (${breakdown})` : ''}`,
+      status: `${totalDrifted} DRIFTED`,
+      count: totalDrifted,
+      breakdown: Object.fromEntries(byStatus),
+      anchor: extAnchor('drift/summary'),
     });
   }
 
-  // Unprovisioned cells -> advisory in dev mode, blocking in release mode.
+  // Unprovisioned cells -> all per-cell findings & anchors stay in `findings[]`/`overlays[]`, while `view.items` stays concise.
   const unprovCells = cells.filter((c) => isPlainObject(c) && c.status === 'UNPROVISIONED');
   for (const cell of unprovCells) {
     const row = sanitizeAnchorSeg(cell.row, 'row');
@@ -880,13 +973,18 @@ function inspectReviewSnapshot(doc, dupKey) {
       severity: mode === 'release' ? 'blocking' : 'advisory',
       detail: `UNPROVISIONED cell ${cell.axis || 'matrix'}:${cell.row}/${cell.col}${tool}.`,
     });
+  }
+  if (unprovCells.length > 0) {
+    const missingTools = [...new Set(unprovCells.map((c) => c.missing_toolchain).filter(Boolean))];
+    const toolSuffix = missingTools.length > 0 ? ` — missing: ${missingTools.join(', ')}` : '';
     items.push({
       kind: 'cell',
-      id: `cell:${row}/${col}`,
-      title: `${cell.row}/${cell.col}`,
+      id: 'cell:unprovisioned-summary',
+      title: `${unprovCells.length} unprovisioned cell(s)${toolSuffix}`,
       status: 'UNPROVISIONED',
-      missingToolchain: cell.missing_toolchain || '',
-      anchor: cAnchor,
+      count: unprovCells.length,
+      missingToolchains: missingTools,
+      anchor: extAnchor('cell/unprovisioned'),
     });
   }
 
@@ -914,18 +1012,29 @@ function inspectReviewSnapshot(doc, dupKey) {
     });
   }
   if (variancesObj && Array.isArray(variancesObj.variances)) {
-    for (let vi = 0; vi < Math.min(variancesObj.variances.length, 60); vi++) {
-      const ve = variancesObj.variances[vi];
-      if (!isPlainObject(ve)) continue;
-      const vid = sanitizeAnchorSeg(ve.id, `index-${vi}`);
+    if (variancesObj.variances.length > 8) {
       items.push({
         kind: 'variance',
-        id: `variance:${vid}`,
-        title: String(ve.id || `variance[${vi}]`),
-        platform: String(ve.platform || ''),
-        status: ve.permanent ? 'PERMANENT' : String(ve.review_by || 'TEMP'),
-        anchor: extAnchor(`variance/${vid}`),
+        id: 'variance:summary',
+        title: `${variancesObj.variances.length} variance waiver(s) declared`,
+        status: 'CONFIGURED',
+        count: variancesObj.variances.length,
+        anchor: extAnchor('variance/summary'),
       });
+    } else {
+      for (let vi = 0; vi < variancesObj.variances.length; vi++) {
+        const ve = variancesObj.variances[vi];
+        if (!isPlainObject(ve)) continue;
+        const vid = sanitizeAnchorSeg(ve.id, `index-${vi}`);
+        items.push({
+          kind: 'variance',
+          id: `variance:${vid}`,
+          title: String(ve.id || `variance[${vi}]`),
+          platform: String(ve.platform || ''),
+          status: ve.permanent ? 'PERMANENT' : String(ve.review_by || 'TEMP'),
+          anchor: extAnchor(`variance/${vid}`),
+        });
+      }
     }
   } else if (variancesObj && typeof variancesObj._error === 'string') {
     findings.push({
@@ -1083,8 +1192,13 @@ function inspectGateReceipt(doc, dupKey) {
   const unprovCount = doc.cell_counts.unprovisioned;
   const rendererTests = Array.isArray(doc.renderer_tests) ? doc.renderer_tests : [];
   const rendererStatus = (rt) => {
+    if (rt.status === 'UNPROVISIONED') {
+      return ((rt.ok === null || rt.ok === undefined) && (rt.exit_code === null || rt.exit_code === undefined))
+        ? 'UNPROVISIONED'
+        : 'FAIL';
+    }
+    if (rt.status !== undefined && rt.status !== 'PASS') return 'FAIL';
     if (rt.ok === true && rt.exit_code === 0) return 'PASS';
-    if (rt.status === 'UNPROVISIONED' && rt.ok === null && rt.exit_code === null) return 'UNPROVISIONED';
     return 'FAIL';
   };
   const rendererFail = rendererTests.some((rt) => rendererStatus(rt) === 'FAIL');
@@ -1153,12 +1267,15 @@ function inspectGateReceipt(doc, dupKey) {
       severity: doc.mode === 'release' ? 'blocking' : 'advisory',
       detail: `UNPROVISIONED cell ${cell.axis || 'matrix'}:${cell.row}/${cell.col}${cell.missing_toolchain ? ` (missing ${cell.missing_toolchain})` : ''}.`,
     });
+  }
+  if (doc.unprovisioned_cells.length > 0) {
     items.push({
       kind: 'cell',
-      id: `cell:${row}/${col}`,
-      title: `${cell.row}/${cell.col}`,
+      id: 'cell:unprovisioned-summary',
+      title: `${doc.unprovisioned_cells.length} unprovisioned cell(s)`,
       status: 'UNPROVISIONED',
-      anchor: cAnchor,
+      count: doc.unprovisioned_cells.length,
+      anchor: extAnchor('cell/unprovisioned'),
     });
   }
   for (const rt of doc.renderer_tests || []) {
@@ -1301,6 +1418,91 @@ function inspectSpinaToml(parsed, fileName) {
       findings.push({ id: 'SPINA-TOML-ARCHETYPE', anchor: extAnchor('toml/macos_unified_tcc'), severity: 'blocking', detail: 'core.macos_unified_tcc = true requires "macos" in platforms.' });
     }
   }
+  if (Object.hasOwn(cfg, 'viewports')) {
+    if (!isPlainObject(cfg.viewports)) {
+      findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/viewports'), severity: 'blocking', detail: '[viewports] must be a table.' });
+    } else {
+      for (const [plat, list] of Object.entries(cfg.viewports)) {
+        if (!ALL_PLATFORMS.has(plat)) {
+          findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/viewports/${sanitizeAnchorSeg(plat)}`), severity: 'blocking', detail: `Unknown key "viewports.${plat}" in spina.toml.` });
+          continue;
+        }
+        if (Array.isArray(platforms) && !platforms.includes(plat)) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/viewports/${plat}`), severity: 'blocking', detail: `viewports.${plat} targets platform "${plat}" which is not enabled in platforms.` });
+          continue;
+        }
+        if (!Array.isArray(list) || list.length === 0) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/viewports/${plat}`), severity: 'blocking', detail: `viewports.${plat} must be a non-empty array of viewport slugs.` });
+          continue;
+        }
+        const seenSlugs = new Set();
+        for (const slug of list) {
+          if (typeof slug !== 'string' || !VIEWPORT_SLUG_RE.test(slug)) {
+            findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/viewports/${plat}`), severity: 'blocking', detail: `Invalid viewport slug ${JSON.stringify(slug)} in viewports.${plat}.` });
+          } else if (seenSlugs.has(slug)) {
+            findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/viewports/${plat}`), severity: 'blocking', detail: `Duplicate viewport slug ${JSON.stringify(slug)} in viewports.${plat}.` });
+          }
+          seenSlugs.add(slug);
+        }
+      }
+    }
+  }
+  if (Object.hasOwn(cfg, 'ui_surfaces')) {
+    if (!isPlainObject(cfg.ui_surfaces)) {
+      findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/ui_surfaces'), severity: 'blocking', detail: '[ui_surfaces] must be a table.' });
+    } else {
+      for (const [plat, list] of Object.entries(cfg.ui_surfaces)) {
+        if (!ALL_PLATFORMS.has(plat)) {
+          findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/ui_surfaces/${sanitizeAnchorSeg(plat)}`), severity: 'blocking', detail: `Unknown key "ui_surfaces.${plat}" in spina.toml.` });
+          continue;
+        }
+        if (Array.isArray(platforms) && !platforms.includes(plat)) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/ui_surfaces/${plat}`), severity: 'blocking', detail: `ui_surfaces.${plat} targets platform "${plat}" which is not enabled in platforms.` });
+          continue;
+        }
+        if (!Array.isArray(list) || list.length === 0) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/ui_surfaces/${plat}`), severity: 'blocking', detail: `ui_surfaces.${plat} must be a non-empty array of repo-relative globs.` });
+          continue;
+        }
+        for (const glob of list) {
+          if (!isValidUiSurfaceGlob(glob)) {
+            findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/ui_surfaces/${plat}`), severity: 'blocking', detail: `Invalid glob ${JSON.stringify(glob)} in ui_surfaces.${plat} (must be a safe repo-relative glob).` });
+          }
+        }
+      }
+    }
+  }
+  if (Object.hasOwn(cfg, 'renderers')) {
+    if (!isPlainObject(cfg.renderers)) {
+      findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor('toml/renderers'), severity: 'blocking', detail: '[renderers] must be a table.' });
+    } else {
+      for (const [plat, entry] of Object.entries(cfg.renderers)) {
+        if (!ALL_PLATFORMS.has(plat)) {
+          findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/renderers/${sanitizeAnchorSeg(plat)}`), severity: 'blocking', detail: `Unknown key "renderers.${plat}" in spina.toml.` });
+          continue;
+        }
+        if (Array.isArray(platforms) && !platforms.includes(plat)) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/renderers/${plat}`), severity: 'blocking', detail: `renderers.${plat} targets platform "${plat}" which is not enabled in platforms.` });
+          continue;
+        }
+        if (!isPlainObject(entry)) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/renderers/${plat}`), severity: 'blocking', detail: `[renderers.${plat}] must be a table.` });
+          continue;
+        }
+        for (const rk of Object.keys(entry)) {
+          if (!RENDERER_KEYS.has(rk)) {
+            findings.push({ id: 'SPINA-TOML-UNKNOWN-KEY', anchor: extAnchor(`toml/renderers/${plat}/${sanitizeAnchorSeg(rk)}`), severity: 'blocking', detail: `Unknown key "renderers.${plat}.${rk}" in spina.toml.` });
+          }
+        }
+        if (Object.hasOwn(entry, 'consumption_check') && (typeof entry.consumption_check !== 'string' || !ALLOWED_CONSUMPTION_POLICIES.has(entry.consumption_check))) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/renderers/${plat}/consumption_check`), severity: 'blocking', detail: `Invalid renderers.${plat}.consumption_check ${JSON.stringify(entry.consumption_check)} (allowed: unprovisioned, warn, enforce).` });
+        }
+        if (Object.hasOwn(entry, 'test_cmd') && (typeof entry.test_cmd !== 'string' || entry.test_cmd.trim() === '' || entry.test_cmd.includes('\0'))) {
+          findings.push({ id: 'SPINA-TOML-SCHEMA', anchor: extAnchor(`toml/renderers/${plat}/test_cmd`), severity: 'blocking', detail: `renderers.${plat}.test_cmd must be a non-empty string with no NUL bytes.` });
+        }
+      }
+    }
+  }
   for (const p of Array.isArray(platforms) ? platforms : []) {
     items.push({ kind: 'platform', id: `platform:${p}`, title: String(p), status: ALL_PLATFORMS.has(p) ? 'CONFIGURED' : 'INVALID', anchor: extAnchor(`platform/${sanitizeAnchorSeg(p)}`) });
   }
@@ -1345,28 +1547,42 @@ function inspectSpinaLock(doc, dupKey, fileName) {
   } else {
     const genEntries = Object.entries(doc.generated);
     genCount = genEntries.length;
+    let genInvalid = 0;
     for (let i = 0; i < genEntries.length; i++) {
       const [rel, sha] = genEntries[i];
       const validSha = typeof sha === 'string' && HEX64_RE.test(sha);
-      if (i < 120) {
-        items.push({ kind: 'lock-entry', id: `lock:${rel}`, title: rel, status: validSha ? 'LOCKED' : 'INVALID', anchor: codeAnchor(rel, 1) || extAnchor(`lock/${sanitizeAnchorSeg(rel)}`) });
-      }
       if (!validSha) {
+        genInvalid++;
         findings.push({ id: 'SPINA-LOCK-HASH', anchor: extAnchor(`lock/${sanitizeAnchorSeg(rel)}`), severity: 'blocking', detail: `Invalid SHA-256 digest for generated entry "${rel}".` });
       }
     }
+    items.push({
+      kind: 'lock-entry',
+      id: 'lock:generated-summary',
+      title: `${genCount} generated artifact(s) locked`,
+      status: genInvalid > 0 ? 'INVALID' : 'LOCKED',
+      count: genCount,
+      anchor: extAnchor('lock/generated'),
+    });
   }
-  for (const mapName of ['domains', 'contracts', 'docs']) {
+  for (const mapName of ['domains', 'contracts', 'docs', 'prebuilt_artifacts']) {
     if (!Object.hasOwn(doc, mapName)) continue;
     if (!isPlainObject(doc[mapName])) {
       findings.push({ id: 'SPINA-LOCK-SCHEMA', anchor: extAnchor(`lock/${mapName}`), severity: 'blocking', detail: `Field "${mapName}" in spina.lock must be an object.` });
       continue;
     }
     for (const [k, v] of Object.entries(doc[mapName])) {
+      if ((mapName === 'contracts' || mapName === 'docs' || mapName === 'prebuilt_artifacts') && !safeRelPath(k)) {
+        findings.push({ id: 'SPINA-LOCK-SCHEMA', anchor: extAnchor(`lock/${mapName}/${sanitizeAnchorSeg(k)}`), severity: 'blocking', detail: `Unsafe repo-relative path "${k}" in ${mapName}.` });
+      }
       if (typeof v !== 'string' || !HEX64_RE.test(v)) {
         findings.push({ id: 'SPINA-LOCK-HASH', anchor: extAnchor(`lock/${mapName}/${sanitizeAnchorSeg(k)}`), severity: 'blocking', detail: `Invalid SHA-256 digest in ${mapName}.${k}.` });
       }
     }
+  }
+  const hasNonEmptyDocs = isPlainObject(doc.docs) && Object.keys(doc.docs).length > 0;
+  if (hasNonEmptyDocs && (doc.docs_sha256 === null || doc.docs_sha256 === undefined)) {
+    findings.push({ id: 'SPINA-LOCK-SCHEMA', anchor: extAnchor('lock/docs_sha256'), severity: 'blocking', detail: 'Non-empty docs map in spina.lock requires a non-null docs_sha256 digest.' });
   }
   if (Object.hasOwn(doc, 'docs_sha256') && doc.docs_sha256 !== null && (typeof doc.docs_sha256 !== 'string' || !HEX64_RE.test(doc.docs_sha256))) {
     findings.push({ id: 'SPINA-LOCK-HASH', anchor: extAnchor('lock/docs_sha256'), severity: 'blocking', detail: 'Invalid docs_sha256 digest in spina.lock.' });
@@ -1625,7 +1841,7 @@ function buildMetricsFromMeta(meta) {
     { id: 'dirty', label: 'Dirty Working Tree', value: String(Boolean(meta.dirty)), status: meta.dirty ? (meta.mode === 'release' ? 'fail' : 'warn') : 'pass' },
     { id: 'invariants_failed', label: 'Failed Invariants', value: invFailStr, status: invFailStatus },
     { id: 'drift_files', label: 'Drifted Files', value: String(meta.drift_files), status: meta.drift_files > 0 ? 'warn' : 'pass' },
-    { id: 'unprovisioned_cells', label: 'Unprovisioned Cells', value: String(meta.unprovisioned_cells), status: meta.unprovisioned_cells > 0 ? (meta.mode === 'release' ? 'fail' : 'warn') : 'pass' },
+    { id: 'unprovisioned_cells', label: 'Unprovisioned', value: String(meta.unprovisioned_cells), status: meta.unprovisioned_cells > 0 ? (meta.mode === 'release' ? 'fail' : 'warn') : 'pass' },
     { id: 'ratchet_over_cap', label: 'Ratchet Over Cap', value: String(meta.ratchet_over_cap), status: meta.ratchet_over_cap > 0 ? 'fail' : 'pass' },
   ];
 }

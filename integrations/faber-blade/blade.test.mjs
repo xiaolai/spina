@@ -151,6 +151,7 @@ test('opt-in live Claviger snapshot yields valid audit receipt and review-view.v
     assert.equal(insp.status, 'FAIL');
     assert.equal(insp.exitCode, 1);
     assert.ok(insp.blocking > 0);
+    assert.ok(insp.findings.length >= 170, `expected >=170 findings on Claviger, got ${insp.findings.length}`);
     assert.ok(insp.findings.some((f) => f.anchor.startsWith('code:') && f.id === 'INV_SPINA_CLEAN_GEN'));
     assert.ok(insp.findings.some((f) => f.anchor.startsWith('code:') && f.id === 'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP'));
     assert.ok(insp.findings.some((f) => f.anchor.startsWith('ext:spina.contracts:')));
@@ -169,8 +170,12 @@ test('opt-in live Claviger snapshot yields valid audit receipt and review-view.v
     assert.equal(view.surface, 'document');
     assert.equal(view.compareMode, 'structural');
     assert.ok(view.metrics.some((m) => m.id === 'app_name' && m.value === 'claviger'));
+    assert.equal(view.metrics.find((m) => m.id === 'unprovisioned_cells')?.label, 'Unprovisioned');
     assert.ok(view.items.filter((it) => it.kind === 'invariant').length >= 8);
-    assert.ok(view.overlays.length > 0);
+    assert.ok(view.items.length <= 15, `expected compact view.items on Claviger, got ${view.items.length}`);
+    assert.ok(view.items.some((it) => it.kind === 'drift' && it.id === 'drift:summary'));
+    assert.ok(view.items.some((it) => it.kind === 'cell' && it.id === 'cell:unprovisioned-summary'));
+    assert.ok(view.overlays.length >= 170);
 
     // Regression: >64KB render response immediately followed by shutdown must flush completely without truncation.
     const multi = rpcSession([
@@ -266,8 +271,8 @@ test('deterministic local snapshot exercises render IR, adaptive/variances items
     const body = cleanSnapshotBody();
     const drifted = [];
     const errors = [];
-    for (let i = 0; i < 160; i++) {
-      const rel = `apps/web/generated/artifact-${String(i).padStart(3, '0')}-very-long-generated-contract-output.ts`;
+    for (let i = 0; i < 199; i++) {
+      const rel = `apps/web/generated/nested/subdir/artifact-${String(i).padStart(3, '0')}-very-long-generated-contract-output-with-extra-identifying-slug-segment-for-overlay-payload-flush-check.ts`;
       drifted.push({ path: rel, status: 'CONTRACT_DRIFT' });
       errors.push(`Byte-diff drift in generated artifact: ${rel}`);
     }
@@ -278,6 +283,13 @@ test('deterministic local snapshot exercises render IR, adaptive/variances items
       ok: false,
       errors: ['INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "account_id" matched in apps/web/local.js'],
     };
+    const extraUnprov = [
+      { axis: 'toolchain', row: 'android', col: 'kotlinc', status: 'UNPROVISIONED', missing_toolchain: 'kotlinc' },
+      { axis: 'toolchain', row: 'windows', col: 'dotnet', status: 'UNPROVISIONED', missing_toolchain: 'dotnet' },
+      { axis: 'toolchain', row: 'linux', col: 'gtk4', status: 'UNPROVISIONED', missing_toolchain: 'gtk4' },
+    ];
+    body.check.cell_matrix.counts.unprovisioned = extraUnprov.length;
+    body.check.cell_matrix.cells.push(...extraUnprov);
     body.diff.entries = drifted;
     body.diff.summary.CONTRACT_DRIFT = drifted.length;
     body.status.versions.lock = '0.3.0';
@@ -290,6 +302,11 @@ test('deterministic local snapshot exercises render IR, adaptive/variances items
     const snapPath = path.join(dir, 'large.spina-review.json');
     fs.writeFileSync(snapPath, JSON.stringify(signSnapshot(body), null, 2));
 
+    const largeInsp = rpcCall('inspect', { sourcePath: snapPath }).result;
+    assert.ok(largeInsp.findings.length >= 200, `expected all >=200 findings preserved, got ${largeInsp.findings.length}`);
+    assert.equal(largeInsp.findings.filter((f) => f.id === 'INV_SPINA_CLEAN_GEN').length, 199);
+    assert.equal(largeInsp.findings.filter((f) => f.id === 'SPINA-CELL-UNPROVISIONED').length, 3);
+
     const multi = rpcSession([
       { jsonrpc: '2.0', id: 1, method: 'render', params: { sourcePath: snapPath, packet: { packetId: 'pkt_flush', revisionId: 'rev_1' } } },
       { jsonrpc: '2.0', id: 2, method: 'shutdown', params: {} },
@@ -300,8 +317,13 @@ test('deterministic local snapshot exercises render IR, adaptive/variances items
     assert.equal(view.schema, 'review-view.v1');
     assert.equal(view.surface, 'document');
     assert.equal(view.compareMode, 'structural');
+    assert.equal(view.metrics.find((m) => m.id === 'unprovisioned_cells')?.label, 'Unprovisioned');
+    assert.ok(view.items.length <= 15, `expected concise view.items, got ${view.items.length}`);
+    assert.ok(view.items.some((it) => it.kind === 'drift' && it.id === 'drift:summary'));
+    assert.ok(view.items.some((it) => it.kind === 'cell' && it.id === 'cell:unprovisioned-summary'));
     assert.ok(view.items.some((it) => it.kind === 'adaptive'));
     assert.ok(view.items.some((it) => it.kind === 'variance' && it.title === 'web-spacing'));
+    assert.equal(view.overlays.length, 200);
     assert.ok(view.overlays.some((o) => o.anchor === 'code:apps/web/local.js:1-1'));
 
     // Dev-mode UNPROVISIONED verdict must render with status=warn (never pass)
@@ -478,6 +500,26 @@ test('incomplete or explicitly failed snapshots and contradictory gate receipts 
     const rtuInsp = rpcCall('inspect', { sourcePath: rtuPath }).result;
     assert.equal(rtuInsp.status, 'PASS');
     assert.ok(rtuInsp.findings.some((f) => f.id === 'SPINA-RENDERER-UNPROVISIONED' && f.severity === 'advisory'));
+
+    // Contradictory renderer entry with status='UNPROVISIONED' + ok=true + exit_code=0 MUST FAIL (status checked before ok/exit_code)
+    const spoofedUnprovBody = {
+      schema_version: 1,
+      repo_sha: 'c'.repeat(40),
+      dirty: false,
+      spina_version: '0.3.2',
+      contract_sha256: 'd'.repeat(64),
+      mode: 'dev',
+      verdict: 'PASS_WITH_UNPROVISIONED',
+      invariant_fail: false,
+      cell_counts: { total: 1, pass: 1, fail: 0, not_applicable: 0, unprovisioned: 0 },
+      unprovisioned_cells: [],
+      renderer_tests: [{ platform: 'web', status: 'UNPROVISIONED', ok: true, exit_code: 0 }],
+    };
+    const spoofUnprovPath = path.join(dir, 'spoof-unprov-receipt.json');
+    fs.writeFileSync(spoofUnprovPath, JSON.stringify({ ...spoofedUnprovBody, digest_sha256: canonicalJsonDigest(spoofedUnprovBody) }, null, 2));
+    const spoofUnprovInsp = rpcCall('inspect', { sourcePath: spoofUnprovPath }).result;
+    assert.equal(spoofUnprovInsp.status, 'FAIL');
+    assert.ok(spoofUnprovInsp.findings.some((f) => f.id === 'SPINA-RENDERER-FAIL' && f.severity === 'blocking'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -521,6 +563,46 @@ test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json matc
     fs.writeFileSync(badBridge, 'app_name = "demo"\n\n[core]\nbridge = "native"\n');
     assert.equal(rpcCall('inspect', { sourcePath: badBridge }).result.status, 'FAIL');
 
+    // Valid spina.toml with nested [viewports], [ui_surfaces], and [renderers.<plat>] + consumption_check enum -> PASS
+    const nestedToml = path.join(dir, 'nested.toml');
+    fs.writeFileSync(nestedToml, [
+      'schema_version = 1',
+      'app_name = "demo"',
+      'archetype = "inproc"',
+      'platforms = ["macos", "web"]',
+      '',
+      '[viewports]',
+      'macos = ["desktop_compact", "desktop_wide"]',
+      'web = ["mobile_390", "desktop_1440"]',
+      '',
+      '[ui_surfaces]',
+      'web = ["apps/web/src/**/*.{ts,tsx}"]',
+      '',
+      '[renderers.web]',
+      'consumption_check = "enforce"',
+      'test_cmd = "npm test"',
+      '',
+    ].join('\n'));
+    assert.equal(rpcCall('match', { path: nestedToml }).result.matches, true);
+    assert.equal(rpcCall('inspect', { sourcePath: nestedToml }).result.status, 'PASS');
+
+    // Invalid consumption_check enum, unknown renderer key, unconfigured platform, invalid glob -> FAIL
+    const badCc = path.join(dir, 'bad-cc.toml');
+    fs.writeFileSync(badCc, 'app_name = "demo"\nplatforms = ["web"]\n\n[renderers.web]\nconsumption_check = "strict"\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badCc }).result.status, 'FAIL');
+
+    const badRendererPlat = path.join(dir, 'bad-rplat.toml');
+    fs.writeFileSync(badRendererPlat, 'app_name = "demo"\nplatforms = ["web"]\n\n[renderers.ios]\nconsumption_check = "warn"\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badRendererPlat }).result.status, 'FAIL');
+
+    const badVpSlug = path.join(dir, 'bad-vp.toml');
+    fs.writeFileSync(badVpSlug, 'app_name = "demo"\nplatforms = ["web"]\n\n[viewports]\nweb = ["BadSlug!"]\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badVpSlug }).result.status, 'FAIL');
+
+    const badUiGlob = path.join(dir, 'bad-ui.toml');
+    fs.writeFileSync(badUiGlob, 'app_name = "demo"\nplatforms = ["web"]\n\n[ui_surfaces]\nweb = ["../outside/*.ts"]\n');
+    assert.equal(rpcCall('inspect', { sourcePath: badUiGlob }).result.status, 'FAIL');
+
     // Empty valid ratchet {"schema_version": 1} named spina.ratchet.json matches & passes
     const emptyRatchet = path.join(dir, 'spina.ratchet.json');
     fs.writeFileSync(emptyRatchet, JSON.stringify({ schema_version: 1 }));
@@ -528,11 +610,42 @@ test('direct spina.toml, spina.lock, spina.ratchet.json, and variances.json matc
     assert.equal(rpcCall('inspect', { sourcePath: emptyRatchet }).result.status, 'PASS');
     fs.unlinkSync(emptyRatchet);
 
-    // Lock rejects malformed domains / contracts / docs_sha256
+    // Lock rejects malformed domains / contracts / docs_sha256, non-empty docs with docs_sha256: null, and unsafe prebuilt_artifacts
     const badLockMeta = path.join(dir, 'bad-meta.lock');
-    fs.writeFileSync(badLockMeta, JSON.stringify({ spina_version: '0.3.1', contract_sha256: 'e'.repeat(64), generated: {}, domains: [], docs_sha256: 'bad' }));
+    fs.writeFileSync(badLockMeta, JSON.stringify({ spina_version: '0.3.2', contract_sha256: 'e'.repeat(64), generated: {}, domains: [], docs_sha256: 'bad' }));
     assert.equal(rpcCall('match', { path: badLockMeta }).result.matches, true);
     assert.equal(rpcCall('inspect', { sourcePath: badLockMeta }).result.status, 'FAIL');
+
+    const nonEmptyDocsNull = path.join(dir, 'docs-null.lock');
+    fs.writeFileSync(nonEmptyDocsNull, JSON.stringify({
+      spina_version: '0.3.2',
+      contract_sha256: 'e'.repeat(64),
+      docs_sha256: null,
+      docs: { 'contracts/README.md': 'a'.repeat(64) },
+      generated: {},
+      prebuilt_artifacts: {},
+    }));
+    assert.equal(rpcCall('inspect', { sourcePath: nonEmptyDocsNull }).result.status, 'FAIL');
+
+    const emptyDocsNullValid = path.join(dir, 'empty-docs-null.lock');
+    fs.writeFileSync(emptyDocsNullValid, JSON.stringify({
+      spina_version: '0.3.2',
+      contract_sha256: 'e'.repeat(64),
+      docs_sha256: null,
+      docs: {},
+      generated: {},
+      prebuilt_artifacts: { 'apps/web/dist/core.wasm': 'b'.repeat(64) },
+    }));
+    assert.equal(rpcCall('inspect', { sourcePath: emptyDocsNullValid }).result.status, 'PASS');
+
+    const badPrebuiltLock = path.join(dir, 'bad-prebuilt.lock');
+    fs.writeFileSync(badPrebuiltLock, JSON.stringify({
+      spina_version: '0.3.2',
+      contract_sha256: 'e'.repeat(64),
+      generated: {},
+      prebuilt_artifacts: { '../escape.wasm': 'b'.repeat(64) },
+    }));
+    assert.equal(rpcCall('inspect', { sourcePath: badPrebuiltLock }).result.status, 'FAIL');
 
     // Variance rejects reason shorter than 12 trimmed chars
     const shortReason = path.join(dir, 'short-reason-variances.json');
