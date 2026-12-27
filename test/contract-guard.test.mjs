@@ -266,11 +266,11 @@ test('*.md exclusion & domain-scoped hashes eliminate cross-domain codegen churn
     }
     assert.deepEqual(sVar.contents, s0.contents);
 
-    // 3. Editing contracts/presentation.schema.json (other) changes contract_sha256 ONLY (zero domain hash or generated diffs)
+    // 3. Editing contracts/presentation.schema.json (unowned other) leaves contract_sha256, domains, and generated files unchanged
     wf(dir, 'contracts/presentation.schema.json', '{"title":"presentation"}\n');
     assert.equal(runGen(dir).ok, true);
     const sOther = snapshotAll();
-    assert.notEqual(sOther.lock.contract_sha256, sVar.lock.contract_sha256);
+    assert.equal(sOther.lock.contract_sha256, sVar.lock.contract_sha256);
     assert.deepEqual(sOther.lock.domains, sVar.lock.domains);
     assert.deepEqual(sOther.contents, sVar.contents);
 

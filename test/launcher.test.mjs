@@ -71,3 +71,62 @@ test('native macOS launcher resolves symlinks, resists parent ../libexec hijack,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('portable POSIX launcher (spina.sh) resolves chained symlinks, resists ../libexec hijack, forwards args with spaces, and fails on missing payload', {
+  skip: process.platform === 'win32',
+}, () => {
+  const shSrc = path.join(REPO_ROOT, 'packaging', 'launcher', 'spina.sh');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-posix-launcher-'));
+  try {
+    // 1. Cellar layout + chained relative symlink + spaces in args
+    const cellarBin = path.join(root, 'cellar', 'bin', 'spina');
+    fs.mkdirSync(path.dirname(cellarBin), { recursive: true });
+    fs.copyFileSync(shSrc, cellarBin);
+    fs.chmodSync(cellarBin, 0o755);
+    wf(root, 'cellar/libexec/bin/spina.mjs', 'console.log(JSON.stringify({ ok: "cellar-sh", args: process.argv.slice(2) }));\n');
+    const midLink = path.join(root, 'mid', 'spina');
+    fs.mkdirSync(path.dirname(midLink), { recursive: true });
+    fs.symlinkSync('../cellar/bin/spina', midLink);
+    const topLink = path.join(root, 'linked', 'spina');
+    fs.mkdirSync(path.dirname(topLink), { recursive: true });
+    fs.symlinkSync(midLink, topLink);
+    const r1 = spawnSync(topLink, ['impact', '--base', 'main branch ref'], { encoding: 'utf8' });
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.deepEqual(JSON.parse(r1.stdout), { ok: 'cellar-sh', args: ['impact', '--base', 'main branch ref'] });
+
+    // 2. Hostile parent ../libexec ignored when local ./libexec exists
+    const hostileParent = path.join(root, 'hostile');
+    wf(hostileParent, 'libexec/bin/spina.mjs', 'console.log("HIJACKED");\n');
+    const extracted = path.join(hostileParent, 'extracted');
+    fs.mkdirSync(extracted, { recursive: true });
+    const extBin = path.join(extracted, 'spina');
+    fs.copyFileSync(shSrc, extBin);
+    fs.chmodSync(extBin, 0o755);
+    wf(extracted, 'libexec/bin/spina.mjs', 'console.log("LOCAL_SH_OK");\n');
+    const r2 = spawnSync(extBin, [], { encoding: 'utf8' });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.equal(r2.stdout.trim(), 'LOCAL_SH_OK');
+
+    // 3. Non-bin directory must NOT fall back to parent ../libexec/
+    const noLocal = path.join(hostileParent, 'no-local');
+    fs.mkdirSync(noLocal, { recursive: true });
+    const nlBin = path.join(noLocal, 'spina');
+    fs.copyFileSync(shSrc, nlBin);
+    fs.chmodSync(nlBin, 0o755);
+    const r3 = spawnSync(nlBin, [], { encoding: 'utf8' });
+    assert.equal(r3.status, 1);
+    assert.match(r3.stderr, /unable to locate spina\.mjs/);
+
+    // 4. Direct repo-layout bin/spina.mjs beside launcher
+    const direct = path.join(root, 'direct', 'spina');
+    fs.mkdirSync(path.dirname(direct), { recursive: true });
+    fs.copyFileSync(shSrc, direct);
+    fs.chmodSync(direct, 0o755);
+    wf(root, 'direct/bin/spina.mjs', 'console.log("DIRECT_OK");\n');
+    const r4 = spawnSync(direct, [], { encoding: 'utf8' });
+    assert.equal(r4.status, 0, r4.stderr);
+    assert.equal(r4.stdout.trim(), 'DIRECT_OK');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

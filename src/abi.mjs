@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, resolvePaths } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { probeLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
-import { assertNoSymlinkEscape, hashContractsDir, hashCoreSources, inventoryRepo, sha256File } from './hash.mjs';
+import { assertNoSymlinkEscape, checkAbiManifestFreshness, hashAbiSurface, hashContractsDir, inventoryRepo, sha256File } from './hash.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 function hostRustTarget() {
@@ -136,10 +136,10 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
   if (!fs.existsSync(libRs)) return { ok: false, errors: [`Missing Rust entry point: ${p.core}/src/lib.rs`] };
 
   // Pre-build boundary & snapshot checks BEFORE invoking rustc/cargo.
-  let contractShaBefore;
+  let domainsBefore;
   let preSnap;
   try {
-    contractShaBefore = hashContractsDir(repoRoot).contractSha256;
+    domainsBefore = hashContractsDir(repoRoot, config).domains;
     assertNoSymlinkEscape(repoRoot, libRs);
     if (fs.existsSync(cargoToml)) assertNoSymlinkEscape(repoRoot, cargoToml);
     preSnap = snapshotCoreSources(repoRoot, config);
@@ -214,27 +214,36 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
     return { ok: false, built: [], unprovisioned, errors };
   }
 
-  let contractSha, postSnap;
+  let domainsAfter, postSnap, abiSurfaceSha;
   try {
-    contractSha = hashContractsDir(repoRoot).contractSha256;
-    if (contractSha !== contractShaBefore) throw new Error('contracts/ changed during abi build');
+    domainsAfter = hashContractsDir(repoRoot, config).domains;
+    if (domainsAfter.abi_sha256 !== domainsBefore.abi_sha256 || domainsAfter.schema_sha256 !== domainsBefore.schema_sha256) {
+      throw new Error('contracts/ abi or schema domain changed during abi build');
+    }
     postSnap = snapshotCoreSources(repoRoot, config);
     const driftErr = validateCoreSnapshotDrift(preSnap.fileMap, postSnap.fileMap, cargoLockRel, useCargo && !hadCargoLock);
     if (driftErr) throw new Error(driftErr);
+    abiSurfaceSha = hashAbiSurface(repoRoot, config);
   } catch (err) {
     cleanupPaths(staged.map((s) => s.stageAbs));
     return { ok: false, built: [], unprovisioned, errors: [err.message] };
   }
 
-  const coreSha = postSnap.coreSha;
   let mergedPlatforms = { ...built };
-  if (prevManifest && prevManifest.abi_version === CABI_BYTES_ABI_VERSION
-    && prevManifest.contract_sha256 === contractSha && prevManifest.core_sha256 === coreSha
-    && isPlainObject(prevManifest.platforms)) {
-    mergedPlatforms = { ...prevManifest.platforms, ...built };
+  if (prevManifest && prevManifest.abi_version === CABI_BYTES_ABI_VERSION && isPlainObject(prevManifest.platforms)) {
+    let prevFresh = false;
+    try { prevFresh = checkAbiManifestFreshness(prevManifest, repoRoot, config).ok; } catch {}
+    if (prevFresh) mergedPlatforms = { ...prevManifest.platforms, ...built };
   }
   const sortedPlatforms = Object.fromEntries(Object.keys(mergedPlatforms).sort(cmpCodeUnit).map((k) => [k, mergedPlatforms[k]]));
-  const manifest = { abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: contractSha, core_sha256: coreSha, platforms: sortedPlatforms };
+  const manifest = {
+    manifest_version: 2,
+    abi_version: CABI_BYTES_ABI_VERSION,
+    abi_sha256: domainsAfter.abi_sha256,
+    schema_sha256: domainsAfter.schema_sha256,
+    abi_surface_sha256: abiSurfaceSha,
+    platforms: sortedPlatforms,
+  };
 
   // Reversible rename-based commit (survives ENOSPC without clobbering originals).
   const movedBackups = [];
@@ -265,7 +274,18 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
     }
     return { ok: false, built: [], unprovisioned, ...(retainedBackups.length ? { retained_backups: retainedBackups } : {}), errors: [err.message, ...rollbackErrors] };
   }
-  return { ok: true, manifest_path: 'generated/abi-verified.json', abi_version: CABI_BYTES_ABI_VERSION, contract_sha256: contractSha, core_sha256: coreSha, built: Object.keys(built).sort(cmpCodeUnit), unprovisioned, errors: [] };
+  return {
+    ok: true,
+    manifest_path: 'generated/abi-verified.json',
+    manifest_version: 2,
+    abi_version: CABI_BYTES_ABI_VERSION,
+    abi_sha256: domainsAfter.abi_sha256,
+    schema_sha256: domainsAfter.schema_sha256,
+    abi_surface_sha256: abiSurfaceSha,
+    built: Object.keys(built).sort(cmpCodeUnit),
+    unprovisioned,
+    errors: [],
+  };
 }
 
 /** Strictly read-only verification of `generated/abi-verified.json`. */
@@ -279,14 +299,11 @@ export function verifyAbi(repoRoot) {
   const loaded = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json');
   if (!loaded.ok) return { ok: false, verified: [], unprovisioned: [], errors: [loaded.error] };
   const doc = loaded.value;
-  let contractSha, coreSha;
-  try { contractSha = hashContractsDir(repoRoot).contractSha256; coreSha = hashCoreSources(repoRoot, config); }
+  let fresh;
+  try { fresh = checkAbiManifestFreshness(doc, repoRoot, config); }
   catch (err) { return { ok: false, verified: [], unprovisioned: [], errors: [err.message] }; }
 
-  const errors = [];
-  if (doc.abi_version !== CABI_BYTES_ABI_VERSION) errors.push(`abi_version mismatch: ${doc.abi_version} !== ${CABI_BYTES_ABI_VERSION}`);
-  if (doc.contract_sha256 !== contractSha) errors.push('contract_sha256 mismatch (manifest stale)');
-  if (doc.core_sha256 !== coreSha) errors.push('core_sha256 mismatch (core sources modified since build)');
+  const errors = [...fresh.errors];
   if (!isPlainObject(doc.platforms)) return { ok: false, verified: [], unprovisioned: [], errors: [...errors, 'platforms must be a JSON object'] };
 
   const verified = [];
@@ -298,5 +315,15 @@ export function verifyAbi(repoRoot) {
   const unprovisioned = config.platforms
     .filter((pl) => !Object.hasOwn(doc.platforms, pl))
     .map((pl) => ({ platform: pl, reason: 'no verified artifact recorded in generated/abi-verified.json' }));
-  return { ok: errors.length === 0, abi_version: doc.abi_version, contract_sha256: contractSha, core_sha256: coreSha, verified, unprovisioned, errors };
+  return {
+    ok: errors.length === 0,
+    manifest_version: fresh.version,
+    abi_version: doc.abi_version,
+    ...(fresh.version === 2
+      ? { abi_sha256: fresh.abi_sha256, schema_sha256: fresh.schema_sha256, abi_surface_sha256: fresh.abi_surface_sha256 }
+      : { contract_sha256: fresh.contract_sha256, core_sha256: fresh.core_sha256 }),
+    verified,
+    unprovisioned,
+    errors,
+  };
 }

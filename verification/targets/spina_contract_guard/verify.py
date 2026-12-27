@@ -79,7 +79,19 @@ function computeDomainMatrix() {
       && cn.domains.tokens_sha256 === cb.domains.tokens_sha256
       && cn.contractSha256 !== cb.contractSha256
     );
-    return { matrix, customIsolated };
+    // Explicit [contracts].include opts an unowned file into contractSha256 without churning domain hashes.
+    const incCfg = { contracts: { include: ['contracts/custom_other.json'] } };
+    const ib = hashContractsDir(tmp, incCfg);
+    const otherAbs = path.join(tmp, 'contracts/custom_other.json');
+    const prevOther = fs.readFileSync(otherAbs, 'utf8');
+    fs.writeFileSync(otherAbs, '{"v":9}\n', 'utf8');
+    const inx = hashContractsDir(tmp, incCfg);
+    fs.writeFileSync(otherAbs, prevOther, 'utf8');
+    const includeOk = (
+      inx.contractSha256 !== ib.contractSha256
+      && JSON.stringify(inx.domains) === JSON.stringify(ib.domains)
+    );
+    return { matrix, customIsolated: customIsolated && includeOk };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

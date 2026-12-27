@@ -93,6 +93,14 @@ NEGATIVE_CONTROLS = [
         "new": "    } else if file_cat == 0 {\n        if (target_domain == 0) | (target_domain == 7) { 1 } else { 0 }",
         "title": "Prose *.md edit invalidates aggregate contract_sha256",
     },
+    {
+        "id": "nc09_domain_other_churns_contract",
+        "invariant": "DOMAIN_HASH_ISOLATION",
+        "fn": "domain_hash_affected",
+        "old": "    } else if file_cat == 7 {\n        0",
+        "new": "    } else if file_cat == 7 {\n        if target_domain == 0 { 1 } else { 0 }",
+        "title": "Unowned OTHER file under contracts/ invalidates aggregate contract_sha256",
+    },
 ]
 
 
@@ -391,7 +399,7 @@ def main() -> int:
             f"| 1 | `variance_entry_verdict` | `INV_VARIANCE_HONESTY` | Rejects bad schema, dup ID, unscoped/wildcard path, missing file, bad ISO date, expired non-permanent entry |\n"
             f"| 2 | `contract_gate_diff_verdict` | Contract-First Diff Gate | Requires semantic contract diff **and** updated lock, or full valid variance coverage, or explicit audit trailer |\n"
             f"| 3 | `consumption_verdict` | `INV_CONTRACT_CONSUMPTION` | Release mode (`mode=1`) fails closed on `UNPROVISIONED` or `ref_count=0` (even under `warn`) |\n"
-            f"| 4 | `domain_hash_affected` | Domain Hash Isolation | `*.md` (`file_cat=0`) affects only `docs_sha256` (`7`); `OTHER` (`7`) & `VARIANCES` (`6`) never churn `1..5` |\n",
+            f"| 4 | `domain_hash_affected` | Domain Hash Isolation | `*.md` (`file_cat=0`) affects only `docs_sha256` (`7`); unowned `OTHER` (`7`) affects nothing; `VARIANCES` (`6`) never churns `1..5` |\n",
             encoding="utf-8",
         )
         print(f"OK proved {TARGET_ID}: {total_funcs} fns, {total_clauses} ensures, 0 escapes, {len(vectors)} vectors, {len(nc_results)}/{len(nc_results)} negative controls caught", flush=True)

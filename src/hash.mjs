@@ -9,13 +9,15 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   ALL_PLATFORMS,
+  CABI_BYTES_ABI_VERSION,
   CONTRACT_DOMAINS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_PATHS,
+  LOCK_SCHEMA_VERSION,
   SPINA_VERSION,
   resolvePaths,
 } from './constants.mjs';
-import { cmpCodeUnit } from './utils.mjs';
+import { cmpCodeUnit, isPlainObject } from './utils.mjs';
 
 export { cmpCodeUnit };
 
@@ -176,6 +178,22 @@ export function listFilesSorted(dirPath, opts = {}) {
   return opts.includeSymlinks ? inv.ordered : inv.files;
 }
 
+/** True when a repo-relative path under `core/` or `core-rt/` is excluded from the ABI surface hash. */
+export function isAbiSurfaceIgnored(rel, config = null) {
+  const p = resolvePaths(config);
+  const norm = String(rel).split(path.sep).join('/');
+  if (norm === `${p.core}/include/spina_kernel.h` || norm === `${p.core}/generated/spina_defaults.rs`) return true;
+  if (norm.toLowerCase().endsWith('.md')) return true;
+  for (const sub of [p.core, p.core_rt]) {
+    if (!norm.startsWith(`${sub}/`)) continue;
+    const rest = norm.slice(sub.length + 1);
+    const segs = rest.split('/');
+    if (segs.slice(0, -1).some((s) => s === 'tests' || s === 'generated')) return true;
+    return false;
+  }
+  return false;
+}
+
 /** Deterministic SHA-256 over ALL non-ignored files in `core/` and `core-rt/` (or configured `[paths]`). */
 export function hashCoreSources(repoRoot, config = null) {
   const p = resolvePaths(config);
@@ -193,6 +211,98 @@ export function hashCoreSources(repoRoot, config = null) {
     }
   }
   return bundle.digest('hex');
+}
+
+/** Deterministic SHA-256 over the ABI-relevant subset of `core/` and `core-rt/` (excludes `tests/**`, `generated/**`, `*.md`). */
+export function hashAbiSurface(repoRoot, config = null) {
+  const p = resolvePaths(config);
+  const bundle = crypto.createHash('sha256');
+  for (const sub of [p.core, p.core_rt]) {
+    const dir = path.join(repoRoot, sub);
+    const inv = inventoryRepo(dir, { topLevelIgnore: new Set(['target']), alwaysIgnore: new Set(['.git', 'node_modules']) });
+    if (inv.readErrors.length > 0) throw new Error(inv.readErrors[0]);
+    if (inv.symlinks.length > 0) throw new Error(`Symlink rejected in ${sub}/: ${inv.symlinks[0]}`);
+    for (const abs of inv.files) {
+      const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+      if (isAbiSurfaceIgnored(rel, config)) continue;
+      bundle.update(`${rel}\0${sha256File(abs)}\n`, 'utf8');
+    }
+  }
+  return bundle.digest('hex');
+}
+
+/** True when `rel` matches an explicit `[contracts].include` entry. */
+export function isContractPathIncluded(rel, config = null) {
+  const includes = config?.contracts?.include;
+  if (!Array.isArray(includes) || includes.length === 0) return false;
+  const norm = String(rel).split(path.sep).join('/');
+  for (const raw of includes) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const inc = raw.split(path.sep).join('/').replace(/\/+$/, '');
+    if (!inc) continue;
+    if (raw.endsWith('/') ? norm.startsWith(`${inc}/`) : (norm === inc || norm.startsWith(`${inc}/`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Evaluate freshness of a `generated/abi-verified.json` manifest.
+ * v2 binds strictly to `domains.abi_sha256` + `domains.schema_sha256` + `abi_surface_sha256`.
+ * Legacy v1 manifests (without v2 fields) fall back to `contract_sha256` + `core_sha256`.
+ */
+export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
+  if (!isPlainObject(doc)) return { ok: false, version: null, errors: ['generated/abi-verified.json must be a JSON object'] };
+  const errors = [];
+  if (doc.abi_version !== CABI_BYTES_ABI_VERSION) {
+    errors.push(`abi_version mismatch: ${doc.abi_version} !== ${CABI_BYTES_ABI_VERSION}`);
+  }
+  const hasV2 = doc.manifest_version === 2
+    || (typeof doc.abi_sha256 === 'string' && typeof doc.schema_sha256 === 'string' && typeof doc.abi_surface_sha256 === 'string');
+  if (hasV2) {
+    const { domains } = hashContractsDir(repoRoot, config);
+    const abiSurfaceSha = hashAbiSurface(repoRoot, config);
+    if (doc.abi_sha256 !== domains.abi_sha256) errors.push('abi_sha256 mismatch (ABI contract changed since build)');
+    if (doc.schema_sha256 !== domains.schema_sha256) errors.push('schema_sha256 mismatch (schema contract changed since build)');
+    if (doc.abi_surface_sha256 !== abiSurfaceSha) errors.push('abi_surface_sha256 mismatch (core ABI sources modified since build)');
+    return {
+      ok: errors.length === 0,
+      version: 2,
+      abi_sha256: domains.abi_sha256,
+      schema_sha256: domains.schema_sha256,
+      abi_surface_sha256: abiSurfaceSha,
+      errors,
+    };
+  }
+  const contractSha = hashContractsDir(repoRoot, config).contractSha256;
+  const coreSha = hashCoreSources(repoRoot, config);
+  if (doc.contract_sha256 !== contractSha) errors.push('contract_sha256 mismatch (manifest stale)');
+  if (doc.core_sha256 !== coreSha) errors.push('core_sha256 mismatch (core sources modified since build)');
+  return {
+    ok: errors.length === 0,
+    version: 1,
+    contract_sha256: contractSha,
+    core_sha256: coreSha,
+    errors,
+  };
+}
+
+function canonicalSortJson(v) {
+  if (Array.isArray(v)) return v.map(canonicalSortJson);
+  if (isPlainObject(v)) return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonicalSortJson(v[k])]));
+  return v;
+}
+
+/** True when `diskLock` and `bundleLock` agree on `lock_schema_version` and every field except `spina_version`. */
+export function isLockEquivalent(diskLock, bundleLock) {
+  if (!isPlainObject(diskLock) || !isPlainObject(bundleLock)) return false;
+  if (diskLock.lock_schema_version !== LOCK_SCHEMA_VERSION || bundleLock.lock_schema_version !== LOCK_SCHEMA_VERSION) {
+    return false;
+  }
+  const { spina_version: _dv, ...dRest } = diskLock;
+  const { spina_version: _bv, ...bRest } = bundleLock;
+  return JSON.stringify(canonicalSortJson(dRest)) === JSON.stringify(canonicalSortJson(bRest));
 }
 
 /**
@@ -250,12 +360,13 @@ export function hashContractsDir(repoRoot, config = null) {
     if (cat === 0) {
       docHashes[rel] = digest;
       docRows.push([rel, digest]);
-    } else {
+    } else if (cat >= 1 && cat <= 6) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);
-      if (cat >= 1 && cat <= 6) {
-        domainBuckets[CONTRACT_DOMAINS[cat - 1]].push([rel, digest]);
-      }
+      domainBuckets[CONTRACT_DOMAINS[cat - 1]].push([rel, digest]);
+    } else if (isContractPathIncluded(rel, config)) {
+      fileHashes[rel] = digest;
+      contractRows.push([rel, digest]);
     }
   }
 
@@ -326,6 +437,9 @@ export function formatSpinaToml(config) {
   lines.push(`tokens = ${JSON.stringify(config.contracts.tokens)}`);
   lines.push(`i18n = ${JSON.stringify(config.contracts.i18n)}`);
   lines.push(`schema = ${JSON.stringify(config.contracts.schema)}`);
+  if (Array.isArray(config.contracts.include) && config.contracts.include.length > 0) {
+    lines.push(`include = [${config.contracts.include.map((s) => JSON.stringify(s)).join(', ')}]`);
+  }
   lines.push('');
   lines.push('[guards]');
   if (config.guards.ratchet_file) {
@@ -379,6 +493,11 @@ export function formatSpinaToml(config) {
     for (const [k, v] of customPaths) {
       if (config._hasPathsSec || v !== DEFAULT_PATHS[k]) lines.push(`${k} = ${JSON.stringify(v)}`);
     }
+  }
+  if (config._hasTargetsSec || (config.targets?.linux && config.targets.linux !== 'rust')) {
+    lines.push('');
+    lines.push('[targets]');
+    lines.push(`linux = ${JSON.stringify(config.targets?.linux ?? 'rust')}`);
   }
   lines.push('');
   return lines.join('\n');

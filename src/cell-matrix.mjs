@@ -8,8 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT, resolvePaths } from './constants.mjs';
-import { assertNoSymlinkEscape, hashContractsDir, hashCoreSources, sha256File } from './hash.mjs';
+import { CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT, resolvePaths } from './constants.mjs';
+import { assertNoSymlinkEscape, checkAbiManifestFreshness, sha256File } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
@@ -354,10 +354,12 @@ export function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests, { 
   return [...CABI_BYTES_SYMBOLS];
 }
 
-function loadCompiledAbiManifest(repoRoot, contractSha256, coreSha256) {
+function loadCompiledAbiManifest(repoRoot, config) {
   const res = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
   if (!res.ok || res.missing || !isPlainObject(res.value)) return null;
-  if (res.value.abi_version !== CABI_BYTES_ABI_VERSION || res.value.contract_sha256 !== contractSha256 || res.value.core_sha256 !== coreSha256 || !isPlainObject(res.value.platforms)) return null;
+  if (!isPlainObject(res.value.platforms)) return null;
+  const fresh = checkAbiManifestFreshness(res.value, repoRoot, config);
+  if (!fresh.ok) return null;
   const verified = Object.create(null);
   const seenDigests = new Set();
   for (const [p, rec] of Object.entries(res.value.platforms)) {
@@ -367,7 +369,7 @@ function loadCompiledAbiManifest(repoRoot, contractSha256, coreSha256) {
   return verified;
 }
 
-export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null } = {}) {
+export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null, platformsOverride = null, includeCabi = true } = {}) {
   const envOverride = Boolean(process.env.SPINA_TOOLCHAINS_OVERRIDE);
   const injected = toolchains !== null;
   const detected = injected ? { map: toolchains, overrideActive: true } : detectToolchains();
@@ -375,6 +377,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   const cells = [];
   const errors = [];
   const warnings = [];
+  const activePlatforms = (mode === 'dev' && Array.isArray(platformsOverride))
+    ? config.platforms.filter((pl) => platformsOverride.includes(pl))
+    : config.platforms;
+  const runCabi = mode === 'release' ? true : includeCabi;
 
   for (const res of Object.values(invariantResults)) {
     for (const w of res?.warnings ?? []) warnings.push(w);
@@ -415,7 +421,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   };
 
   // 1. (platform × verifier) static/contract matrix
-  for (const platform of config.platforms) {
+  for (const platform of activePlatforms) {
     for (const v of verifierNames) {
       const res = Object.hasOwn(invariantResults, v) ? invariantResults[v] : null;
       if (res && typeof res.skipped_reason === 'string' && res.skipped_reason.trim().length > 0) {
@@ -434,16 +440,14 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
 
   // 2. (c_abi_symbol × platform) — separates declaration vs compiled-symbol verification!
   let abiHashFailed = false;
-  if (config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
+  if (runCabi && config.archetype === 'inproc' && config.core.bridge === 'cabi-bytes') {
     const headerPath = path.join(repoRoot, p.core, 'include', 'spina_kernel.h');
     const headerText = fs.existsSync(headerPath) ? stripComments(fs.readFileSync(headerPath, 'utf8')) : '';
-    let contractSha = '';
-    let coreSha = '';
-    try { contractSha = hashContractsDir(repoRoot, config).contractSha256; coreSha = hashCoreSources(repoRoot, config); } catch (err) {
+    let compiledPlatforms = null;
+    try { compiledPlatforms = loadCompiledAbiManifest(repoRoot, config); } catch (err) {
       abiHashFailed = true;
       errors.push(`INV_NO_SILENT_SKIP: failed hashing contract/core inputs for ABI verification: ${err.message}`);
     }
-    const compiledPlatforms = (contractSha && coreSha) ? loadCompiledAbiManifest(repoRoot, contractSha, coreSha) : null;
     const bridgeFiles = {
       macos: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`,
       ios: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`,
@@ -455,7 +459,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     for (const sym of CABI_BYTES_SYMBOLS) {
       const hdrProtoRe = CABI_PROTO_RES[sym];
       const stubRe = new RegExp(`["']${sym}["']|\\b${sym}\\s*\\(`);
-      for (const platform of config.platforms) {
+      for (const platform of activePlatforms) {
         if (platform === 'linux') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'direct Cargo link in gtk4-rs', true, true));
           continue;

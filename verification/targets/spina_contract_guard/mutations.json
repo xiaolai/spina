@@ -70,5 +70,11 @@
     "file": "src/hash.mjs",
     "old": "  if (norm === adaptiveContractRel) return 3;\n  if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;\n  if (norm.startsWith('contracts/i18n/')) return 2;",
     "new": "  if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;\n  if (norm.startsWith('contracts/i18n/')) return 2;\n  if (norm === adaptiveContractRel) return 3;"
+  },
+  {
+    "id": "m13_domain_other_churns_contract",
+    "file": "src/hash.mjs",
+    "old": "    } else if (isContractPathIncluded(rel, config)) {",
+    "new": "    } else if (cat === 7 || isContractPathIncluded(rel, config)) {"
   }
 ]

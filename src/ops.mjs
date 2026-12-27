@@ -8,14 +8,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CABI_BYTES_ABI_VERSION, SPINA_VERSION, isManagedOutputPath, resolvePaths } from './constants.mjs';
+import { LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, resolvePaths } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { loadAdaptiveContract } from './adaptive.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
-import { assertNoSymlinkEscape, formatSpinaToml, hashContractsDir, hashCoreSources, inventoryRepo, sha256String } from './hash.mjs';
+import { assertNoSymlinkEscape, checkAbiManifestFreshness, formatSpinaToml, inventoryRepo, isLockEquivalent, sha256String } from './hash.mjs';
 import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, stripGeneratedBanner } from './lifecycle.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
@@ -61,27 +61,6 @@ function latestLockCommit(repoRoot) {
   } catch { return null; }
 }
 
-function artifactDomainKey(relPath) {
-  const base = path.posix.basename(relPath);
-  if (
-    base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt'
-    || base === 'SpinaTokens.generated.ets' || base === 'SpinaTokens.generated.xaml'
-    || base === 'spina-tokens.generated.css' || base === 'color.json'
-  ) return 'tokens';
-  if (
-    base === 'Localizable.xcstrings' || base === 'strings.xml' || base === 'Resources.resw'
-    || base === 'string.json' || base.endsWith('.po') || base === 'i18n.generated.json'
-  ) return 'i18n';
-  if (base.includes('Adaptive') || base.includes('adaptive')) return 'adaptive';
-  if (
-    base === 'spina_kernel.h' || base.startsWith('SpinaKernelBridge')
-    || base === 'spina-kernel-bridge.generated.ts'
-    || base === 'ffi-coverage.json' || base === 'ffi-profile.json'
-  ) return 'abi';
-  if (base.includes('Defaults') || base.includes('defaults')) return 'schema';
-  return null;
-}
-
 function inspectAbiFreshness(repoRoot, config) {
   if (config.archetype !== 'inproc' || config.core.bridge !== 'cabi-bytes') {
     return { applicable: false, status: 'NOT_APPLICABLE', verified_platforms: [], errors: [] };
@@ -89,17 +68,15 @@ function inspectAbiFreshness(repoRoot, config) {
   const loaded = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
   if (!loaded.ok) return { applicable: true, status: 'FAIL', verified_platforms: [], errors: [loaded.error] };
   if (loaded.missing) return { applicable: true, status: 'UNPROVISIONED', verified_platforms: [], errors: [] };
-  let contractSha;
-  let coreSha;
+  const doc = loaded.value;
+  let fresh;
   try {
-    contractSha = hashContractsDir(repoRoot, config).contractSha256;
-    coreSha = hashCoreSources(repoRoot, config);
+    fresh = checkAbiManifestFreshness(doc, repoRoot, config);
   } catch (err) {
     return { applicable: true, status: 'FAIL', verified_platforms: [], errors: [err.message] };
   }
-  const doc = loaded.value;
-  if (doc.abi_version !== CABI_BYTES_ABI_VERSION || doc.contract_sha256 !== contractSha || doc.core_sha256 !== coreSha || !isPlainObject(doc.platforms)) {
-    return { applicable: true, status: 'STALE', verified_platforms: [], errors: ['generated/abi-verified.json does not match live abi_version/contract_sha256/core_sha256'] };
+  if (!fresh.ok || !isPlainObject(doc.platforms)) {
+    return { applicable: true, status: 'STALE', verified_platforms: [], errors: fresh.errors.length > 0 ? fresh.errors : ['generated/abi-verified.json platforms must be a JSON object'] };
   }
   const verified = [];
   const failed = [];
@@ -158,7 +135,7 @@ export function runDiff(repoRoot) {
     try {
       assertNoSymlinkEscape(repoRoot, lockPath);
       const diskLockText = fs.readFileSync(lockPath, 'utf8');
-      lockStatus = diskLockText === bundle.lockContent ? 'CLEAN' : 'UPDATE';
+      lockStatus = (diskLockText === bundle.lockContent || isLockEquivalent(lock, bundle.lockObj)) ? 'CLEAN' : 'UPDATE';
     } catch {
       lockStatus = 'UPDATE';
     }
@@ -228,6 +205,7 @@ export function runDiff(repoRoot) {
   return {
     ok: true,
     app_name: config.app_name,
+    lock_schema_version: lock?.lock_schema_version ?? null,
     lock_spina_version: lock?.spina_version ?? null,
     pin_spina_version: config.spina_version ?? null,
     contract_sha256: bundle.contractSha256,
@@ -248,14 +226,17 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
   const config = cfgRes.config;
   const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
   if (!lockLoaded.ok) return { ok: false, errors: [lockLoaded.error] };
+  const lockSchemaVersion = lockLoaded.value?.lock_schema_version ?? null;
   const lockVersion = lockLoaded.value?.spina_version ?? null;
   const pinVersion = config.spina_version ?? null;
 
   if (check) {
     const mismatches = [];
-    if (lockVersion !== SPINA_VERSION) mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) !== CLI (${SPINA_VERSION})`);
+    if (lockSchemaVersion !== LOCK_SCHEMA_VERSION) {
+      mismatches.push(`spina.lock lock_schema_version (${lockSchemaVersion ?? 'missing'}) !== CLI (${LOCK_SCHEMA_VERSION})`);
+    }
     if (pinVersion && pinVersion !== SPINA_VERSION) mismatches.push(`spina.toml spina_version pin (${pinVersion}) !== CLI (${SPINA_VERSION})`);
-    return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_spina_version: lockVersion, pin_spina_version: pinVersion, mismatches, errors: mismatches };
+    return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, mismatches, errors: mismatches };
   }
 
   const diff = runDiff(repoRoot);
@@ -282,6 +263,7 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
       Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
       Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
       Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
+      Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
       writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
     }
     const gen = runGen(repoRoot);

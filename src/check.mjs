@@ -12,13 +12,42 @@ import { checkRtAndWiringIsolation } from './check-rt-wiring.mjs';
 import { checkPlatformBoundary } from './check-boundary.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { checkConsumption, checkVariances } from './contract-guard.mjs';
+import { runImpact } from './impact.mjs';
 
-export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
+const ALL_INVARIANT_IDS = [
+  'INV_SPINA_CLEAN_GEN',
+  'INV_ONE_OWNER_RATCHET',
+  'INV_RT_AND_WIRING_ISOLATION',
+  'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
+  'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
+  'INV_VARIANCE_HONESTY',
+  'INV_CONTRACT_CONSUMPTION',
+];
+
+export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnly = false, base = null } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
     return {
       ok: false,
       mode,
       errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`],
+      invariants: {},
+      cell_matrix: null,
+    };
+  }
+  if (changedOnly && mode === 'release') {
+    return {
+      ok: false,
+      mode,
+      errors: ['--changed-only is forbidden in --mode release (release checks stay full-repo fail-closed)'],
+      invariants: {},
+      cell_matrix: null,
+    };
+  }
+  if (changedOnly && !base) {
+    return {
+      ok: false,
+      mode,
+      errors: ['--changed-only requires --base <ref>'],
       invariants: {},
       cell_matrix: null,
     };
@@ -38,18 +67,50 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   }
 
   const config = cfgResult.config;
-  // Single repository inventory shared across all guards.
-  const inventory = inventoryRepo(repoRoot);
-  const cleanGen = checkCleanGen(repoRoot, config, null, inventory);
-  const oneOwner = checkOneOwnerRatchet(repoRoot, config, { mode, inventory });
-  const rtWiring = checkRtAndWiringIsolation(repoRoot, config, { inventory });
-  const boundary = checkPlatformBoundary(repoRoot, config, { mode, inventory });
-  const adaptive = checkAdaptive(repoRoot, config, { inventory });
-  const variances = checkVariances(repoRoot, config);
-  const consumption = checkConsumption(repoRoot, config, { mode, inventory });
+  let impact = null;
+  let requiredSet = null;
+  if (changedOnly) {
+    impact = runImpact(repoRoot, { base, head: 'HEAD', includeWorkingTree: true });
+    if (!impact.ok) {
+      return {
+        ok: false,
+        mode,
+        app_name: config.app_name,
+        archetype: config.archetype,
+        platforms: config.platforms,
+        impact,
+        errors: impact.errors,
+        invariants: {},
+        cell_matrix: null,
+      };
+    }
+    requiredSet = new Set(impact.required_invariants);
+  }
+
+  const need = (inv) => !requiredSet || requiredSet.has(inv);
+  const skipResult = (inv) => ({
+    invariant: inv,
+    ok: true,
+    verdict: 'NOT_APPLICABLE',
+    skipped_reason: 'outside changed-only impact scope',
+    errors: [],
+  });
+
+  // Single repository inventory shared across all active guards.
+  const anyActive = ALL_INVARIANT_IDS.some(need);
+  const inventory = anyActive ? inventoryRepo(repoRoot) : null;
+  const cleanGen = need('INV_SPINA_CLEAN_GEN') ? checkCleanGen(repoRoot, config, null, inventory) : null;
+  const oneOwner = need('INV_ONE_OWNER_RATCHET') ? checkOneOwnerRatchet(repoRoot, config, { mode, inventory }) : skipResult('INV_ONE_OWNER_RATCHET');
+  const rtWiring = need('INV_RT_AND_WIRING_ISOLATION') ? checkRtAndWiringIsolation(repoRoot, config, { inventory }) : skipResult('INV_RT_AND_WIRING_ISOLATION');
+  const boundary = need('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP') ? checkPlatformBoundary(repoRoot, config, { mode, inventory }) : skipResult('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+  const adaptive = need('INV_ADAPTIVE_NO_DEVICE_HARDCODE') ? checkAdaptive(repoRoot, config, { inventory }) : skipResult('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
+  const variances = need('INV_VARIANCE_HONESTY') ? checkVariances(repoRoot, config) : skipResult('INV_VARIANCE_HONESTY');
+  const consumption = need('INV_CONTRACT_CONSUMPTION') ? checkConsumption(repoRoot, config, { mode, inventory }) : skipResult('INV_CONTRACT_CONSUMPTION');
 
   const invariantResults = {
-    INV_SPINA_CLEAN_GEN: { invariant: 'INV_SPINA_CLEAN_GEN', ok: cleanGen.ok, errors: cleanGen.errors, drifted: cleanGen.drifted },
+    INV_SPINA_CLEAN_GEN: cleanGen
+      ? { invariant: 'INV_SPINA_CLEAN_GEN', ok: cleanGen.ok, errors: cleanGen.errors, drifted: cleanGen.drifted }
+      : { ...skipResult('INV_SPINA_CLEAN_GEN'), drifted: [] },
     INV_ONE_OWNER_RATCHET: oneOwner,
     INV_RT_AND_WIRING_ISOLATION: rtWiring,
     INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: boundary,
@@ -58,7 +119,25 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
     INV_CONTRACT_CONSUMPTION: consumption,
   };
 
-  const matrix = evaluateCellMatrix(repoRoot, config, { mode, invariantResults, toolchains });
+  const matrix = changedOnly && requiredSet.size === 0
+    ? {
+        ok: true,
+        verdict: 'PASS',
+        verdictCode: 0,
+        mode,
+        toolchains_override_active: false,
+        counts: { total: 0, pass: 0, fail: 0, not_applicable: 0, unprovisioned: 0 },
+        cells: [],
+        errors: [],
+        warnings: [],
+      }
+    : evaluateCellMatrix(repoRoot, config, {
+        mode,
+        invariantResults,
+        toolchains,
+        platformsOverride: changedOnly ? impact.affected_platforms : null,
+        includeCabi: changedOnly ? impact.abi_classification !== 'ABI_UNCHANGED' : true,
+      });
   invariantResults.INV_NO_SILENT_SKIP = {
     invariant: 'INV_NO_SILENT_SKIP',
     ok: matrix.ok,
@@ -74,6 +153,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null } = {}) {
   return {
     ok,
     mode,
+    ...(changedOnly ? { changed_only: true, impact } : {}),
     app_name: config.app_name,
     archetype: config.archetype,
     platforms: config.platforms,

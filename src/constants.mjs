@@ -6,6 +6,7 @@
 
 export const SPINA_VERSION = '0.4.1';
 export const SPINA_SCHEMA_VERSION = 1;
+export const LOCK_SCHEMA_VERSION = 2;
 export const CABI_BYTES_ABI_VERSION = 1;
 
 export const ALL_PLATFORMS = Object.freeze([
@@ -27,6 +28,7 @@ export const ALLOWED_TIMELINE_DIFFS = Object.freeze(['none', 'vector-diff']);
 export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'none']);
 export const ALLOWED_I18N = Object.freeze(['json', 'none']);
 export const ALLOWED_SCHEMAS = Object.freeze(['json-lossless', 'protobuf']);
+export const ALLOWED_LINUX_TARGETS = Object.freeze(['rust', 'ts', 'none']);
 export const CONTRACT_DOMAINS = Object.freeze([
   'tokens',
   'i18n',
@@ -125,7 +127,31 @@ export const FORBIDDEN_TIER2_TOKEN_PREFIXES = Object.freeze([
 ]);
 
 /** Canonical managed output path patterns (never bare basenames — Task #3095 P0). */
-export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/ffi-(?:coverage|profile)\.json)$/;
+export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|spina-(?:defaults|adaptive)\.generated\.ts|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
+
+/** Map a generated output repo-relative path to its owning contract domain. */
+export function artifactDomainKey(relPath) {
+  const norm = String(relPath).replace(/\\/g, '/');
+  if (norm === 'generated/manifest.json') return 'manifest';
+  const base = norm.slice(norm.lastIndexOf('/') + 1);
+  if (
+    base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt'
+    || base === 'SpinaTokens.generated.ets' || base === 'SpinaTokens.generated.xaml'
+    || base === 'spina-tokens.generated.css' || base === 'color.json'
+  ) return 'tokens';
+  if (
+    base === 'Localizable.xcstrings' || base === 'strings.xml' || base === 'Resources.resw'
+    || base === 'string.json' || base.endsWith('.po') || base === 'i18n.generated.json'
+  ) return 'i18n';
+  if (base.includes('Adaptive') || base.includes('adaptive')) return 'adaptive';
+  if (
+    base === 'spina_kernel.h' || base.startsWith('SpinaKernelBridge')
+    || base === 'spina-kernel-bridge.generated.ts'
+    || base === 'ffi-coverage.json' || base === 'ffi-profile.json'
+  ) return 'abi';
+  if (base.includes('Defaults') || base.includes('defaults')) return 'schema';
+  return null;
+}
 
 /** Default repository-relative platform & core roots (overridable via `[paths]` in spina.toml). */
 export const DEFAULT_PATHS = Object.freeze({

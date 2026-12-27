@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SPINA_VERSION } from '../src/constants.mjs';
-import { hashCoreSources } from '../src/hash.mjs';
+import { hashAbiSurface, hashCoreSources } from '../src/hash.mjs';
 import { loadSpinaConfig } from '../src/config.mjs';
 import { detectLocalRustTargets } from '../src/cell-matrix.mjs';
 import { runCheck } from '../src/check.mjs';
@@ -139,6 +139,7 @@ test('Real abi build & abi verify compile 7-symbol core/src/lib.rs (host-aware),
     assert.equal(runCli(['init', 'abidemo', '--dir', dir, '--archetype', 'inproc', '--all']).status, 0);
     const cfg = loadSpinaConfig(dir).config;
     const coreShaBefore = hashCoreSources(dir, cfg);
+    const abiSurfaceBefore = hashAbiSurface(dir, cfg);
     const hasSdk = (n) => { if (process.platform !== 'darwin') return false; try { return fs.existsSync(execFileSync('xcrun', ['--sdk', n, '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return false; } };
     const hostTarget = process.platform === 'darwin'
       ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
@@ -155,7 +156,9 @@ test('Real abi build & abi verify compile 7-symbol core/src/lib.rs (host-aware),
     assert.equal(buildRes.status, 0, buildRes.stdout + buildRes.stderr);
     const bJson = JSON.parse(buildRes.stdout);
     assert.deepEqual(bJson.built, expectedBuilt);
-    assert.equal(bJson.core_sha256, coreShaBefore);
+    assert.equal(bJson.manifest_version, 2);
+    assert.equal(bJson.abi_surface_sha256, abiSurfaceBefore);
+    assert.equal(hashAbiSurface(dir, cfg), abiSurfaceBefore);
     assert.equal(hashCoreSources(dir, cfg), coreShaBefore);
     assert.ok(bJson.unprovisioned.some((u) => u.platform === 'android'));
     assert.ok(bJson.unprovisioned.some((u) => u.platform === 'harmony'));
@@ -349,6 +352,7 @@ test('diff 3-way classifier & upgrade (--check, --dry-run, conflict refusal, --p
     const lp = path.join(dir, 'spina.lock');
     const lk = JSON.parse(fs.readFileSync(lp, 'utf8'));
     lk.spina_version = '0.1.1';
+    delete lk.lock_schema_version;
     const { sha256String } = requireHashSync();
     lk.generated[cssRel] = sha256String(oldCss);
     fs.writeFileSync(lp, JSON.stringify(lk, null, 2) + '\n');
@@ -574,6 +578,7 @@ test('Audit R1 regressions: receipt safety, ratchet alias/strict cap/legacy migr
       lk.generated[r] = requireHashSync().sha256String(oldTxt);
     }
     lk.spina_version = '0.1.1';
+    delete lk.lock_schema_version;
     fs.writeFileSync(lp, JSON.stringify(lk, null, 2) + '\n');
     const dXml = JSON.parse(runCli(['diff', '--dir', dir, '--json']).stdout);
     assert.equal(dXml.summary.BANNER_ONLY, 2);

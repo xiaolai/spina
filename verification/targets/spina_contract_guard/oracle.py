@@ -73,11 +73,13 @@ def expected_domain_hash_affected(file_cat: int, target_domain: int) -> int:
         return 0
     if file_cat == 0:
         return 1 if target_domain == 7 else 0
+    if file_cat == 7:
+        return 0
     if target_domain == 0:
         return 1
     if target_domain == 7:
         return 0
-    if file_cat <= 6 and file_cat == target_domain:
+    if file_cat == target_domain:
         return 1
     return 0
 

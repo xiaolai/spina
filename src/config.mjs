@@ -11,6 +11,7 @@ import {
   ALLOWED_BRIDGES,
   ALLOWED_CONSUMPTION_POLICIES,
   ALLOWED_I18N,
+  ALLOWED_LINUX_TARGETS,
   ALLOWED_SCHEMAS,
   ALLOWED_TIMELINE_DIFFS,
   ALLOWED_TOKENS,
@@ -41,6 +42,7 @@ const TOP_LEVEL_KEYS = new Set([
   'ui_surfaces',
   'renderers',
   'paths',
+  'targets',
 ]);
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
@@ -53,12 +55,14 @@ const CORE_KEYS = new Set([
   'timeline_diff',
 ]);
 
-const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema']);
+const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema', 'include']);
 const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
 const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
+const TARGET_KEYS = new Set(['linux']);
 const PATH_KEYS_SET = new Set(PATH_KEYS);
 const SAFE_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
+const CONTRACT_INCLUDE_RE = /^contracts\/[a-zA-Z0-9._/-]+$/;
 const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
 const ADAPTIVE_CONTRACT_RE = /^contracts\/[a-zA-Z0-9._/-]+\.json$/;
 
@@ -132,6 +136,7 @@ function collectUnknownKeys(raw) {
     ['guards', GUARD_KEYS],
     ['adaptive', ADAPTIVE_KEYS],
     ['paths', PATH_KEYS_SET],
+    ['targets', TARGET_KEYS],
   ]) {
     if (Object.hasOwn(raw, sec)) {
       const obj = raw[sec];
@@ -248,6 +253,44 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const renderersRaw = hasRenderersSec ? raw.renderers : {};
   const hasPathsSec = Object.hasOwn(raw, 'paths') && raw.paths && typeof raw.paths === 'object' && !Array.isArray(raw.paths);
   const pathsRaw = hasPathsSec ? raw.paths : {};
+  const hasTargetsSec = Object.hasOwn(raw, 'targets') && raw.targets && typeof raw.targets === 'object' && !Array.isArray(raw.targets);
+  const targetsRaw = hasTargetsSec ? raw.targets : {};
+  const resolvedTargets = { linux: 'rust' };
+  if (hasTargetsSec) {
+    if (Object.hasOwn(targetsRaw, 'linux')) {
+      const lt = targetsRaw.linux;
+      if (typeof lt !== 'string' || !ALLOWED_LINUX_TARGETS.includes(lt)) {
+        errors.push(`Invalid targets.linux: ${JSON.stringify(lt)} (allowed: ${ALLOWED_LINUX_TARGETS.join(', ')})`);
+      } else if (!platforms.includes('linux')) {
+        errors.push('targets.linux targets platform "linux" which is not enabled in platforms');
+      } else {
+        resolvedTargets.linux = lt;
+      }
+    }
+  }
+  const contractsInclude = [];
+  if (Object.hasOwn(contracts, 'include')) {
+    if (!Array.isArray(contracts.include)) {
+      errors.push('contracts.include must be an array of repo-relative paths under contracts/');
+    } else {
+      const seenInc = new Set();
+      for (const inc of contracts.include) {
+        const rawParts = typeof inc === 'string' ? inc.split('/').filter((s, idx, arr) => !(s === '' && idx === arr.length - 1)) : [];
+        const hasBadSeg = rawParts.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git');
+        if (
+          typeof inc !== 'string' || inc.trim() === '' || inc !== inc.trim()
+          || inc.includes('\\') || inc.includes('\0') || hasBadSeg
+          || path.isAbsolute(inc) || path.win32.isAbsolute(inc) || /^[a-zA-Z]:/.test(inc)
+          || inc.startsWith('-') || !CONTRACT_INCLUDE_RE.test(inc)
+        ) {
+          errors.push(`Invalid contracts.include path: ${JSON.stringify(inc)} (expected safe path under contracts/)`);
+        } else if (!seenInc.has(inc)) {
+          seenInc.add(inc);
+          contractsInclude.push(inc);
+        }
+      }
+    }
+  }
   const resolvedPaths = { ...DEFAULT_PATHS };
   if (hasPathsSec) {
     for (const [k, v] of Object.entries(pathsRaw)) {
@@ -530,6 +573,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       tokens: contracts.tokens ?? 'dtcg',
       i18n: contracts.i18n ?? 'json',
       schema: contracts.schema ?? 'json-lossless',
+      include: contractsInclude,
     },
     guards: {
       ratchet_file: typeof guards.ratchet_file === 'string' && guards.ratchet_file.trim() !== '' ? guards.ratchet_file : null,
@@ -546,6 +590,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     ui_surfaces: uiSurfaces,
     renderers,
     paths: resolvedPaths,
+    targets: resolvedTargets,
   };
 
   const rawCode = archCode || shapeCode;
@@ -553,6 +598,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_explicitTcc', { value: hasMacosTcc === 1 });
   Object.defineProperty(expanded, '_hasAdaptiveSec', { value: hasAdaptiveSec });
   Object.defineProperty(expanded, '_hasPathsSec', { value: hasPathsSec });
+  Object.defineProperty(expanded, '_hasTargetsSec', { value: hasTargetsSec });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }

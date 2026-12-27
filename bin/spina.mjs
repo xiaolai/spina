@@ -20,6 +20,7 @@ import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runU
 import { checkHooksInstallable, gitState, initCi, installHooks, readLedger, runGate, writeReceiptSafe } from '../src/gate.mjs';
 import { runGateDiff } from '../src/contract-guard.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
+import { runImpact } from '../src/impact.mjs';
 import { CHECK_EXPLAIN, runReviewSnapshot } from '../src/review-snapshot.mjs';
 
 const COMMANDS = {
@@ -31,7 +32,8 @@ const COMMANDS = {
   adopt: { flags: { '--dry-run': 'dryRun', '--write': 'write', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
   gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  check: { flags: { '--json': 'json', '--explain': 'explain' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt' }, positional: 'none' },
+  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base' }, positional: 'none' },
+  impact: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head' }, positional: 'none' },
   diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   upgrade: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--pin': 'pin', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   doctor: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
@@ -89,7 +91,8 @@ Usage:
                     [--with-hooks] [--dry-run] [--json]
   spina adopt [--dir <p>] [--dry-run | --write] [--json]
   spina gen [--check] [--dry-run] [--dir <p>] [--json]
-  spina check [--mode dev|release] [--only <csv>] [--explain] [--receipt <file>] [--dir <p>] [--json]
+  spina check [--mode dev|release] [--changed-only --base <ref>] [--only <csv>] [--explain] [--receipt <file>] [--dir <p>] [--json]
+  spina impact --base <ref> [--head <ref>] [--dir <p>] [--json]
   spina platform list|add <p...>|remove <p...> [--dir <p>] [--json]   (alias: add-platform)
   spina adaptive init [--compact-height-max <240..720>] | status [--dir <p>] [--json]
   spina ratchet init|status|tighten [--dry-run] [--dir <p>] [--json]
@@ -237,7 +240,9 @@ function main() {
   if (fullCmd === 'check') {
     const mode = opts.mode ?? 'dev';
     if (mode === 'release' && opts.only) { failUsage('--only is forbidden in --mode release (partial release checks are blocked)', opts.json); return; }
-    const res = runCheck(dir, { mode });
+    if (mode === 'release' && opts.changedOnly) { failUsage('--changed-only is forbidden in --mode release (release checks stay full-repo fail-closed)', opts.json); return; }
+    if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
+    const res = runCheck(dir, { mode, changedOnly: Boolean(opts.changedOnly), base: opts.base ?? null });
     const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     if (onlySet) {
       for (const [k, v] of Object.entries(res.invariants)) {
@@ -292,6 +297,14 @@ function main() {
   if (fullCmd === 'ratchet status') { const res = ratchetStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK ratchet ${res.ratchet_file ?? '(none)'} ok=${res.summary.ok} tightenable=${res.summary.tightenable} over=${res.summary.over_cap} gone=${res.summary.gone} reclaimable=${res.summary.reclaimable_loc}`)); return; }
   if (fullCmd === 'ratchet tighten') { const res = ratchetTighten(dir, { dryRun: Boolean(opts.dryRun) }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet tighten lowered=${res.lowered.length} removed=${res.removed.length} unchanged=${res.unchanged_count}`)); return; }
   if (fullCmd === 'diff') { const res = runDiff(dir); emit(fullCmd, opts, res, () => console.log(`OK diff (${res.app_name}) lock=${res.lock_spina_version ?? 'none'} ` + Object.entries(res.summary).map(([k, v]) => `${k}=${v}`).join(' '))); return; }
+  if (fullCmd === 'impact') {
+    if (!opts.base) { failUsage('spina impact requires --base <ref>', opts.json); return; }
+    const res = runImpact(dir, { base: opts.base, head: opts.head ?? 'HEAD' });
+    emit(fullCmd, opts, res, () => {
+      console.log(`OK impact base=${res.base.slice(0, 12)} head=${res.head.slice(0, 12)} abi=${res.abi_classification} domains=[${res.changed_domains.join(', ')}] platforms=[${res.affected_platforms.join(', ')}] invariants=[${res.required_invariants.join(', ')}]`);
+    });
+    return;
+  }
   if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin) }); emit(fullCmd, opts, res, () => console.log(`OK upgrade (${res.mode})`)); return; }
   if (fullCmd === 'doctor') { const res = runDoctor(dir); emit(fullCmd, opts, res, () => console.log(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
   if (fullCmd === 'status') { const res = runStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status}`)); return; }

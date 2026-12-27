@@ -477,8 +477,13 @@ export function generateAdaptive(config, adaptiveDoc, adaptiveSha256) {
   if (platforms.has('harmony')) out.push({ relPath: `${p.harmony}/generated/SpinaAdaptive.generated.ets`, content: emitHarmony(spec, adaptiveSha256) });
   if (platforms.has('windows')) out.push({ relPath: `${p.windows}/Generated/SpinaAdaptive.generated.cs`, content: emitCSharp(spec, adaptiveSha256) });
   if (platforms.has('linux')) {
+    const linuxTarget = config.targets?.linux ?? 'rust';
     out.push({ relPath: `${p.linux}/generated/spina-adaptive.generated.css`, content: emitGtkCss(prefix, spec, adaptiveSha256) });
-    out.push({ relPath: `${p.linux}/generated/spina_adaptive.rs`, content: emitRust(spec, adaptiveSha256) });
+    if (linuxTarget === 'rust') {
+      out.push({ relPath: `${p.linux}/generated/spina_adaptive.rs`, content: emitRust(spec, adaptiveSha256) });
+    } else if (linuxTarget === 'ts') {
+      out.push({ relPath: `${p.linux}/generated/spina-adaptive.generated.ts`, content: emitWebTs(spec, adaptiveSha256) });
+    }
   }
   if (platforms.has('web')) {
     out.push({ relPath: `${p.web}/generated/spina-adaptive.generated.ts`, content: emitWebTs(spec, adaptiveSha256) });

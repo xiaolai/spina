@@ -6,14 +6,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, SPINA_VERSION, isManagedOutputPath, resolvePaths } from './constants.mjs';
+import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, resolvePaths } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
 import { generateI18n } from './gen-i18n.mjs';
 import { generateTokens } from './gen-tokens.mjs';
 import { generateAdaptive } from './gen-adaptive.mjs';
-import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, sha256File, sha256String } from './hash.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, isLockEquivalent, sha256File, sha256String } from './hash.mjs';
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE } from './lifecycle.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
@@ -85,6 +85,16 @@ export function buildAllArtifacts(repoRoot, config) {
 
   outputs.sort((a, b) => cmpCodeUnit(a.relPath, b.relPath));
 
+  // Emit deterministic, version-free generated/manifest.json listing all managed outputs + owning domain.
+  const manifestRel = 'generated/manifest.json';
+  const manifestEntries = [...outputs.map((o) => ({ path: o.relPath, domain: artifactDomainKey(o.relPath) ?? 'other' })), { path: manifestRel, domain: 'manifest' }]
+    .sort((a, b) => cmpCodeUnit(a.path, b.path));
+  outputs.push({
+    relPath: manifestRel,
+    content: JSON.stringify({ schema_version: 1, outputs: manifestEntries }, null, 2) + '\n',
+  });
+  outputs.sort((a, b) => cmpCodeUnit(a.relPath, b.relPath));
+
   const seenPaths = new Set();
   const generatedHashes = Object.create(null);
   for (const item of outputs) {
@@ -119,6 +129,7 @@ export function buildAllArtifacts(repoRoot, config) {
   const hasNonDefaultPaths = Object.keys(DEFAULT_PATHS).some((k) => curPaths[k] !== DEFAULT_PATHS[k]);
 
   const lockObj = {
+    lock_schema_version: LOCK_SCHEMA_VERSION,
     spina_version: SPINA_VERSION,
     contract_sha256: contractSha256,
     ...(docsSha256 !== null ? { docs_sha256: docsSha256 } : {}),
@@ -129,7 +140,7 @@ export function buildAllArtifacts(repoRoot, config) {
     generated: generatedHashes,
     prebuilt_artifacts: prebuiltArtifacts,
   };
-  return { outputs, lockObj, lockContent: JSON.stringify(lockObj, null, 2) + '\n', contractSha256, docsSha256, domains, previousGeneratedMap, previousPaths };
+  return { outputs, lockObj, lockContent: JSON.stringify(lockObj, null, 2) + '\n', contractSha256, docsSha256, domains, existingLock, previousGeneratedMap, previousPaths };
 }
 
 export function runGen(repoRoot, { check = false } = {}) {
@@ -230,7 +241,8 @@ export function runGen(repoRoot, { check = false } = {}) {
     }
     const lockAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, 'spina.lock'));
     const prevLock = fs.existsSync(lockAbs) ? fs.readFileSync(lockAbs) : null;
-    if (!prevLock || !prevLock.equals(Buffer.from(bundle.lockContent, 'utf8'))) {
+    const lockEquiv = prevLock !== null && isLockEquivalent(bundle.existingLock, bundle.lockObj);
+    if (!lockEquiv && (!prevLock || !prevLock.equals(Buffer.from(bundle.lockContent, 'utf8')))) {
       backups.push({ rel: 'spina.lock', abs: lockAbs, prevContent: prevLock });
       writeFileAtomicExcl(lockAbs, bundle.lockContent);
       written.push('spina.lock');
@@ -330,9 +342,14 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
       errors.push('Missing spina.lock');
     } else {
       assertNoSymlinkEscape(repoRoot, lockPath);
-      if (fs.readFileSync(lockPath, 'utf8') !== bundle.lockContent) {
-        drifted.push('spina.lock');
-        errors.push('spina.lock is out of sync with contracts/ or generator version');
+      const diskLockText = fs.readFileSync(lockPath, 'utf8');
+      if (diskLockText !== bundle.lockContent) {
+        let equiv = false;
+        try { equiv = isLockEquivalent(JSON.parse(diskLockText), bundle.lockObj); } catch {}
+        if (!equiv) {
+          drifted.push('spina.lock');
+          errors.push('spina.lock is out of sync with contracts/ or lock_schema_version');
+        }
       }
     }
   } catch (err) {

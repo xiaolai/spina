@@ -220,10 +220,18 @@ export function generateDefaults(config, schemaDoc, schemaSha256) {
     });
   }
   if (platforms.has('linux')) {
-    outputs.push({
-      relPath: `${p.linux}/generated/spina_defaults.rs`,
-      content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${fmtType('rust', e)} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
-    });
+    const linuxTarget = config.targets?.linux ?? 'rust';
+    if (linuxTarget === 'rust') {
+      outputs.push({
+        relPath: `${p.linux}/generated/spina_defaults.rs`,
+        content: [banner, ...entries.map((e) => `pub const DEFAULT_${toSnakeUpper(e.key)}: ${fmtType('rust', e)} = ${fmtVal('rust', e.type, e.defaultValue)}; // owner: ${e.owner}`), ''].join('\n'),
+      });
+    } else if (linuxTarget === 'ts') {
+      outputs.push({
+        relPath: `${p.linux}/generated/spina-defaults.generated.ts`,
+        content: [banner, 'export const SPINA_DEFAULTS = {', ...entries.map((e) => `  ${toCamel(e.key)}: ${fmtVal('ts', e.type, e.defaultValue)}, // owner: ${e.owner}`), '} as const;', ''].join('\n'),
+      });
+    }
   }
   if (platforms.has('web')) {
     outputs.push({

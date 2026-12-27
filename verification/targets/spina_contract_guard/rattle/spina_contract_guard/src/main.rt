@@ -145,7 +145,7 @@ pub fn consumption_verdict(
     }
 }
 
-// 4. Domain-Scoped Hash Isolation & *.md Prose Exclusion
+// 4. Domain-Scoped Hash Isolation, *.md Prose Exclusion & Unowned OTHER Exclusion
 #[total]
 pub fn domain_hash_affected(
     file_cat: u64,
@@ -156,22 +156,24 @@ pub fn domain_hash_affected(
     ensures { 7 < target_domain → result ≡ 0 }
     ensures { (file_cat ≡ 0) × (target_domain ≡ 7) → result ≡ 1 }
     ensures { (file_cat ≡ 0) × (target_domain < 7) → result ≡ 0 }
-    ensures { (1 ≤ file_cat) × (file_cat ≤ 7) × (target_domain ≡ 0) → result ≡ 1 }
-    ensures { (1 ≤ file_cat) × (file_cat ≤ 7) × (target_domain ≡ 7) → result ≡ 0 }
+    ensures { (file_cat ≡ 7) → result ≡ 0 }
+    ensures { (1 ≤ file_cat) × (file_cat ≤ 6) × (target_domain ≡ 0) → result ≡ 1 }
+    ensures { (1 ≤ file_cat) × (file_cat ≤ 6) × (target_domain ≡ 7) → result ≡ 0 }
     ensures { (1 ≤ file_cat) × (file_cat ≤ 6) × (1 ≤ target_domain) × (target_domain ≤ 6) × (file_cat ≡ target_domain) → result ≡ 1 }
     ensures { (1 ≤ file_cat) × (file_cat ≤ 6) × (1 ≤ target_domain) × (target_domain ≤ 6) × (file_cat < target_domain) → result ≡ 0 }
     ensures { (1 ≤ file_cat) × (file_cat ≤ 6) × (1 ≤ target_domain) × (target_domain ≤ 6) × (target_domain < file_cat) → result ≡ 0 }
-    ensures { (file_cat ≡ 7) × (1 ≤ target_domain) × (target_domain ≤ 6) → result ≡ 0 }
 {
     if (7 < file_cat) | (7 < target_domain) {
         0
     } else if file_cat == 0 {
         if target_domain == 7 { 1 } else { 0 }
+    } else if file_cat == 7 {
+        0
     } else if target_domain == 0 {
         1
     } else if target_domain == 7 {
         0
-    } else if (file_cat <= 6) & (file_cat == target_domain) {
+    } else if file_cat == target_domain {
         1
     } else {
         0

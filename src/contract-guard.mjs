@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   ALL_PLATFORMS,
+  DEFAULT_ADAPTIVE_CONTRACT_PATH,
   isManagedOutputPath,
   resolvePaths,
 } from './constants.mjs';
@@ -24,6 +25,7 @@ import {
   cmpCodeUnit,
   hashContractsDir,
   inventoryRepo,
+  isContractPathIncluded,
 } from './hash.mjs';
 import { langForPath, maskStrings, stripComments } from './lexer.mjs';
 import { extractJsAstFacts, isDeclarationFile, isJsAstPath } from './js-ast.mjs';
@@ -139,9 +141,10 @@ export function consumptionVerdict(mode, policy, refCount) {
 export function domainHashAffected(fileCat, targetDomain) {
   if (fileCat > 7 || targetDomain > 7) return 0;
   if (fileCat === 0) return targetDomain === 7 ? 1 : 0;
+  if (fileCat === 7) return 0;
   if (targetDomain === 0) return 1;
   if (targetDomain === 7) return 0;
-  if (fileCat <= 6 && fileCat === targetDomain) return 1;
+  if (fileCat === targetDomain) return 1;
   return 0;
 }
 
@@ -1276,7 +1279,7 @@ function globToRegExp(glob) {
   return new RegExp(`^${compileGlobPart(glob).out}$`);
 }
 
-function hashContractsAtGitRef(repoRoot, ref, env) {
+function hashContractsAtGitRef(repoRoot, ref, env, config = null) {
   let raw;
   try {
     raw = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', ref, '--', 'contracts'], {
@@ -1285,6 +1288,9 @@ function hashContractsAtGitRef(repoRoot, ref, env) {
   } catch {
     return { ok: false, error: `failed listing contracts/ at ${ref}` };
   }
+  const adaptiveRel = config?.adaptive?.enabled === false
+    ? DEFAULT_ADAPTIVE_CONTRACT_PATH
+    : (config?.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH);
   const rows = [];
   for (const rec of raw.split('\0')) {
     if (!rec) continue;
@@ -1293,7 +1299,10 @@ function hashContractsAtGitRef(repoRoot, ref, env) {
     const [mode, type, oid] = rec.slice(0, tabIdx).split(/\s+/);
     const rel = rec.slice(tabIdx + 1);
     if (mode === '120000') return { ok: false, error: `symlink rejected in contracts/ at ${ref}: ${rel}` };
-    if (type !== 'blob' || rel.toLowerCase().endsWith('.md')) continue;
+    if (type !== 'blob') continue;
+    const cat = classifyContractDomain(rel, adaptiveRel);
+    if (cat === 0) continue;
+    if (cat === 7 && !isContractPathIncluded(rel, config)) continue;
     let buf;
     try {
       buf = execFileSync('git', ['-C', repoRoot, 'cat-file', 'blob', oid], {
@@ -1497,12 +1506,23 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     };
   }
 
-  // Exemption 1: semantic JSON contract change + matching spina.lock update.
+  // Exemption 1: semantic JSON contract change (Spina-owned domains or [contracts].include) + matching spina.lock update.
+  const adaptiveRel = config?.adaptive?.enabled === false
+    ? DEFAULT_ADAPTIVE_CONTRACT_PATH
+    : (config?.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH);
+  const baseAdaptiveRel = baseConfig?.adaptive?.enabled === false
+    ? DEFAULT_ADAPTIVE_CONTRACT_PATH
+    : (baseConfig?.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH);
   const semanticFiles = [];
   for (const rel of changedFiles) {
     if (!rel.startsWith('contracts/') || rel.toLowerCase().endsWith('.md') || !rel.toLowerCase().endsWith('.json')) continue;
     // Waivers in contracts/variances.json are governed by Exemption 2 (INV_VARIANCE_HONESTY), not Exemption 1.
     if (rel === 'contracts/variances.json' || rel.startsWith('contracts/variances/')) continue;
+    const headCat = classifyContractDomain(rel, adaptiveRel);
+    const baseCat = baseConfig ? classifyContractDomain(rel, baseAdaptiveRel) : headCat;
+    const ownedHead = (headCat >= 1 && headCat <= 6) || isContractPathIncluded(rel, config);
+    const ownedBase = (baseCat >= 1 && baseCat <= 6) || (baseConfig ? isContractPathIncluded(rel, baseConfig) : false);
+    if (!ownedHead && !ownedBase) continue;
     const baseInfo = isRegularGitBlob(repoRoot, baseSha, rel, env);
     const headInfo = isRegularGitBlob(repoRoot, headSha, rel, env);
     if (baseInfo.exists && !headInfo.exists) {
@@ -1542,7 +1562,7 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
   let lockUpdated = 0;
   if (changedFiles.includes('spina.lock')) {
     const lockInfo = isRegularGitBlob(repoRoot, headSha, 'spina.lock', env);
-    const recomputed = hashContractsAtGitRef(repoRoot, headSha, env);
+    const recomputed = hashContractsAtGitRef(repoRoot, headSha, env, config);
     if (lockInfo.regular && recomputed.ok) {
       try {
         const lockAtHead = JSON.parse(readGitBlobText(repoRoot, headSha, 'spina.lock', env));
