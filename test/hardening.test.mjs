@@ -437,7 +437,9 @@ test('Task #3341 — secret-scan decouples display redaction from source scannin
       `export REDACTED_${PW}=[REDACTED]`,
       `export VAR_OAI=${OAI}=os.environ.get("K")`,
       `export VAR_PROC=${OAI}=process.env.OPENAI_API_KEY`,
+      `const ${OAI}=process.env.OPENAI_API_KEY || process.env.BACKUP_KEY;`,
       `cmd ${FL_TOK} "$API_TOKEN" ${FL_PW} "\${PW:?missing password}" ${FL_AK} <your-key>`,
+      `cmd ${FL_PW} "$PW" || exit 1`,
     ].join('\n') + '\n');
     fs.writeFileSync(path.join(cleanDir, 'scripts/win.ps1'), `$user = New-LocalUser -Name $name ${PS_PW} $password -Description 'Fixture'\n`);
 
@@ -446,7 +448,7 @@ test('Task #3341 — secret-scan decouples display redaction from source scannin
     const cleanJson = JSON.parse(cleanRes.stdout);
     assert.deepEqual(cleanJson.invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors, []);
 
-    // 2. Negative controls (must fail closed): real secrets, benign+secret same-file, :-default, and multi-arg/spaced fallbacks.
+    // 2. Negative controls (must fail closed): real secrets, benign+secret same-file, :-default, and multi-arg/spaced/multiline fallbacks.
     const negCases = [
       ['anthropic_key', 'k.txt', `${'sk'}-ant-${'a'.repeat(24)}\n`],
       ['openai_key', 'k.txt', `${'sk'}-proj-${'b'.repeat(24)}\n`],
@@ -461,8 +463,11 @@ test('Task #3341 — secret-scan decouples display redaction from source scannin
       ['generic_secret_env', 'def_eq.sh', `DB_${PW}=\${DB_PW:=hardcodedAssign123}\n`],
       ['provider_env_assign', 'py_fb.py', `${OAI}=os.environ.get("K","real_secret_fallback")\n`],
       ['provider_env_assign', 'py_or_sp.py', `dict(os.environ, ${OAI}=os.getenv("OPENAI_API_KEY") or "real_secret_fallback")\n`],
+      ['provider_env_assign', 'py_or_ml.py', `dict(os.environ, ${OAI}=os.getenv("OPENAI_API_KEY")\n  or "real_secret_fallback")\n`],
       ['provider_env_assign', 'js_or.js', `${OAI}=process.env.K||"real_secret_fallback"\n`],
       ['provider_env_assign', 'js_or_sp.js', `const ${OAI}=process.env.OPENAI_API_KEY || "real_secret_fallback";\n`],
+      ['provider_env_assign', 'js_or_ml.js', `const ${OAI}=process.env.OPENAI_API_KEY\n  || "real_secret_fallback";\n`],
+      ['provider_env_assign', 'js_chain_fb.js', `const ${OAI}=process.env.OPENAI_API_KEY || process.env.BACKUP_KEY || "real_secret_fallback";\n`],
       ['provider_env_assign', 'js_null.js', `${OAI}=process.env.K??"real_secret_fallback"\n`],
       ['provider_env_assign', 'js_null_sp.js', `const ${OAI}=process.env.OPENAI_API_KEY ?? "real_secret_fallback";\n`],
       ['generic_secret_env', 'sh_or_sp.sh', `DB_${PW}=$DB_PW || "real_secret_fallback"\n`],
