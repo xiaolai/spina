@@ -186,8 +186,15 @@ test('AT2: missing, unexecuted, skipped, unavailable, inconclusive, failing, and
     const dir = initGitApp(root, 'neg-targets-app', ['--archetype', 'daemon', '--platforms', 'web']);
     const baseToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
     const markerFile = path.join(root, 'doc-should-not-run.marker');
-    wf(dir, 'docs/settings-test.md', `# Manual Test\nRun:\nnode -e "require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'ran')"\n`);
-    wf(dir, 'README.md', `# App\nAcceptance check: node -e "require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'ran')"\n`);
+    const escapedMarker = markerFile.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    const docCmd = `node -e "require('node:fs').writeFileSync('${escapedMarker}', 'ran')"`;
+    // Prove the sentinel command itself parses cleanly and writes the marker if executed in /bin/sh.
+    const probeSentinel = spawnSync('/bin/sh', ['-c', docCmd], { encoding: 'utf8' });
+    assert.equal(probeSentinel.status, 0, probeSentinel.stderr);
+    assert.equal(fs.existsSync(markerFile), true, 'sentinel command must actually work if executed');
+    fs.rmSync(markerFile, { force: true });
+    wf(dir, 'docs/settings-test.md', `# Manual Test\nRun:\n${docCmd}\n`);
+    wf(dir, 'README.md', `# App\nAcceptance check: ${docCmd}\n`);
 
     // Helper to write config + coverage + commit and verify release fails closed
     const expectFail = (label, tomlSuffix, coverageObj, re, { expectInvalidConfig = false } = {}) => {
@@ -262,7 +269,8 @@ test('AT3: exact-input ABI/test receipt passes; stale source/contract/ABI, wrong
     const plat = process.platform === 'darwin' ? 'macos' : 'linux';
     const dir = initGitApp(root, 'abi-ev-app', ['--archetype', 'inproc', '--platforms', plat]);
     const markerFile = path.join(root, 'verify-only-ran.marker');
-    wf(dir, 'app-artifact.bin', 'v1-artifact-bytes\n');
+    wf(dir, '.gitignore', 'ignored-artifact.bin\n');
+    wf(dir, 'ignored-artifact.bin', 'v1-artifact-bytes\n');
     wf(dir, 'probes/check-abi.mjs', `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(markerFile)}, 'ran'); process.exit(0);\n`);
     wf(dir, 'spina.toml', fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8') + `
 [evidence]
@@ -272,7 +280,7 @@ strict = true
 command = "node probes/check-abi.mjs"
 platform = "${plat}"
 scope = "native"
-artifacts = ["app-artifact.bin"]
+artifacts = ["ignored-artifact.bin"]
 tool_probes = ["node"]
 require_abi = true
 `);
@@ -367,16 +375,27 @@ require_abi = true
     expectRejected('stale contract_sha', writeArr('stale-contract.json', sign({ ...entryBody, contract_sha256: 'c'.repeat(64) })), /contract_sha256/i);
     expectRejected('stale generated_sha', writeArr('stale-gen.json', sign({ ...entryBody, generated_sha256: 'd'.repeat(64) })), /generated_sha256/i);
     expectRejected('stale abi_digest', writeArr('stale-abi.json', sign({ ...entryBody, abi_digest_sha256: 'e'.repeat(64) })), /abi_digest_sha256/i);
-    expectRejected('altered artifact hash in receipt', writeArr('bad-art-hash.json', sign({ ...entryBody, artifact_hashes: { 'app-artifact.bin': 'f'.repeat(64) } })), /artifact_hashes mismatch/i);
+    expectRejected('altered artifact hash in receipt', writeArr('bad-art-hash.json', sign({ ...entryBody, artifact_hashes: { 'ignored-artifact.bin': 'f'.repeat(64) } })), /artifact_hashes mismatch/i);
 
-    // Altered declared artifact bytes on disk -> rejected!
+    // Altered declared (gitignored) artifact bytes on disk with a CLEAN git tree -> strictly artifact_hashes mismatch!
     fs.writeFileSync(artAbs, origArt);
     fs.writeFileSync(manifestAbs, origManifest);
-    fs.appendFileSync(path.join(dir, 'app-artifact.bin'), 'X');
+    fs.appendFileSync(path.join(dir, 'ignored-artifact.bin'), 'X');
+    assert.equal(git(dir, ['status', '--porcelain']), '', 'git tree must remain clean when mutating gitignored artifact');
     const dirtyArtRes = runCli(['check', '--mode', 'release', '--evidence-receipts', validReceipt, '--dir', dir, '--json']);
     assert.equal(dirtyArtRes.status, 1);
-    assert.match(JSON.parse(dirtyArtRes.stdout).errors.join('\n'), /artifact_hashes mismatch|dirty/i);
-    fs.writeFileSync(path.join(dir, 'app-artifact.bin'), 'v1-artifact-bytes\n');
+    const dirtyArtErrs = JSON.parse(dirtyArtRes.stdout).errors.join('\n');
+    assert.match(dirtyArtErrs, /artifact_hashes mismatch/i);
+    assert.doesNotMatch(dirtyArtErrs, /working tree is dirty/i);
+    fs.writeFileSync(path.join(dir, 'ignored-artifact.bin'), 'v1-artifact-bytes\n');
+
+    // Empty/incomplete ABI cache (platforms={}) -> fails closed even when require_abi=false!
+    const emptyAbi = JSON.parse(origManifest);
+    emptyAbi.platforms = {};
+    fs.writeFileSync(manifestAbs, JSON.stringify(emptyAbi, null, 2) + '\n');
+    const emptyAbiRes = runCli(['check', '--mode', 'release', '--evidence-receipts', validReceipt, '--dir', dir, '--json']);
+    assert.equal(emptyAbiRes.status, 1);
+    assert.match(JSON.parse(emptyAbiRes.stdout).errors.join('\n'), /incomplete ABI cache/i);
 
     // Stale ABI cache (v2 abi_sha256 / schema_sha256 / abi_surface_sha256 mismatch) -> fails closed even when require_abi=false!
     for (const staleField of ['abi_sha256', 'schema_sha256', 'abi_surface_sha256']) {
@@ -579,10 +598,25 @@ result_mode = "json"
     assert.equal(ratGate.coverage.capabilities[0].verification_level, 'declared');
     assert.ok(ratGate.coverage.gaps.length >= 2, 'ratchet mode must report implemented=false and skipped gaps');
 
-    // Ledger includes contracts/coverage.json commits
+    // Ledger includes a coverage-only commit (no spina.lock edit!)
+    wf(legDir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      capabilities: [{
+        id: 'mig.surface.a',
+        description: 'coverage-only ledger commit',
+        required: true,
+        implemented: false,
+        evidence_level: 'fixture',
+        scopes: [{ platform: 'web', supported: true, targets: ['mig-probe'] }],
+      }],
+    }, null, 2) + '\n');
+    commitAll(legDir, 'chore: coverage-only ledger test');
+    const covOnlySha = git(legDir, ['rev-parse', 'HEAD']);
+    assert.deepEqual(git(legDir, ['show', '--name-only', '--pretty=format:', covOnlySha]).split('\n').filter(Boolean), ['contracts/coverage.json']);
     const ledger = JSON.parse(runCli(['ledger', '--dir', legDir, '--json']).stdout);
     assert.equal(ledger.ok, true);
-    assert.ok(ledger.events.some((e) => e.subject.includes('ratchet migration')));
+    assert.ok(ledger.events.some((e) => e.sha === covOnlySha && e.subject.includes('coverage-only ledger test')));
 
     // 4. [evidence] strict = true without contracts/coverage.json fails closed
     fs.rmSync(path.join(legDir, 'contracts/coverage.json'));
@@ -656,6 +690,211 @@ result_mode = "json"
     commitAll(legDir, 'docs: unrelated readme change');
     const scopedDoc = JSON.parse(runCli(['check', '--mode', 'dev', '--changed-only', '--base', docBase, '--dir', legDir, '--json']).stdout);
     assert.equal(scopedDoc.invariants.INV_EVIDENCE_COVERAGE.skipped_reason, 'outside changed-only impact scope');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R1 audit regressions: cross-target/renderer artifact drift, partial fixture, optional reuse, missing-artifact ratchet integrity, check --receipt, symlink guard, and blade ratchet', () => {
+  const root = mkTmp();
+  try {
+    const dir = initGitApp(root, 'r1-audit-app', ['--archetype', 'daemon', '--platforms', 'web']);
+    const baseToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
+    wf(dir, '.gitignore', 'dist/\n');
+    wf(dir, 'dist/app.js', 'v1\n');
+    wf(dir, 'probes/mutate-dist.mjs', "import fs from 'node:fs'; fs.writeFileSync('dist/app.js', 'mutated-by-later-step\\n');\n");
+    commitAll(dir, 'chore: gitignore dist and add mutator');
+
+    // 1. Target B mutating Target A's gitignored artifact fails closed (P0 #2)
+    wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = true
+
+[evidence_targets.a-probe]
+command = "node -e \\"process.exit(0)\\""
+platform = "web"
+scope = "native"
+artifacts = ["dist/app.js"]
+
+[evidence_targets.b-mutator]
+command = "node probes/mutate-dist.mjs"
+platform = "web"
+scope = "native"
+`);
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{
+        id: 'app.artifact.safe',
+        required: true,
+        implemented: true,
+        evidence_level: 'native',
+        scopes: [{ platform: 'web', supported: true, targets: ['a-probe', 'b-mutator'] }],
+      }],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: cross-target artifact mutation');
+    const crossMut = runGate(dir, { mode: 'release' });
+    assert.equal(crossMut.ok, false);
+    assert.match(crossMut.errors.join('\n'), /mutated after target "a-probe" passed/i);
+
+    // 2. Renderer mutating gitignored declared artifact after evidence passes fails closed (P0 #3)
+    wf(dir, 'dist/app.js', 'v1\n');
+    wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = true
+
+[renderers.web]
+test_cmd = "node probes/mutate-dist.mjs"
+
+[evidence_targets.a-probe]
+command = "node -e \\"process.exit(0)\\""
+platform = "web"
+scope = "native"
+artifacts = ["dist/app.js"]
+`);
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{
+        id: 'app.artifact.safe',
+        required: true,
+        implemented: true,
+        evidence_level: 'native',
+        scopes: [{ platform: 'web', supported: true, targets: ['a-probe'] }],
+      }],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: renderer artifact mutation');
+    const rendMut = runGate(dir, { mode: 'release' });
+    assert.equal(rendMut.ok, false);
+    assert.equal(rendMut.verdict, 'FAIL');
+    assert.match(rendMut.errors.join('\n'), /mutated after target "a-probe" passed/i);
+
+    // 3. Symlinked parent directory pointing into contracts/ refused (P1 #6)
+    const linkDir = path.join(dir, 'contracts-link');
+    fs.symlinkSync(path.join(dir, 'contracts'), linkDir);
+    const symWrite = runCli(['gate', 'run', '--mode', 'dev', '--receipt', path.join(linkDir, 'escape.json'), '--dir', dir, '--json']);
+    assert.equal(symWrite.status, 1);
+    assert.match(JSON.parse(symWrite.stdout).errors.join('\n'), /inside contracts\//i);
+    fs.rmSync(linkDir);
+
+    // 4. Partial fixture success (1 pass + 1 fail) stays implemented, NOT fixture-verified (P1 #1)
+    wf(dir, 'dist/app.js', 'v1\n');
+    wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = true
+
+[evidence_targets.fix-ok]
+command = "node -e \\"process.exit(0)\\""
+platform = "web"
+scope = "fixture"
+
+[evidence_targets.fix-fail]
+command = "node -e \\"process.exit(1)\\""
+platform = "web"
+scope = "fixture"
+`);
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{
+        id: 'app.fix.partial',
+        required: true,
+        implemented: true,
+        evidence_level: 'fixture',
+        scopes: [{ platform: 'web', supported: true, targets: ['fix-ok', 'fix-fail'] }],
+      }],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: partial fixture');
+    const partFix = runGate(dir, { mode: 'release' });
+    assert.equal(partFix.ok, false);
+    assert.equal(partFix.coverage.capabilities[0].verification_level, 'implemented');
+    assert.equal(partFix.coverage.counts.fixture_verified, 0);
+
+    // 5. Optional target failure remains PASS on both execute and receipt reuse (P1 #2)
+    //    AND `spina check --receipt` preserves evidence_targets/coverage without clobbering input (P1 #4)
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [
+        {
+          id: 'app.req.ok',
+          required: true,
+          implemented: true,
+          evidence_level: 'fixture',
+          scopes: [{ platform: 'web', supported: true, targets: ['fix-ok'] }],
+        },
+        {
+          id: 'app.opt.fail',
+          required: false,
+          implemented: true,
+          evidence_level: 'fixture',
+          scopes: [{ platform: 'web', supported: true, targets: ['fix-fail'] }],
+        },
+      ],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: optional failing target');
+    const optRec = path.join(root, 'opt-rec.json');
+    const optExec = runGate(dir, { mode: 'release', receiptPath: optRec });
+    assert.equal(optExec.ok, true, JSON.stringify(optExec.errors));
+    assert.equal(optExec.coverage.strict_coverage, true);
+    const optReuse = runGate(dir, { mode: 'release', evidenceReceiptsPath: optRec });
+    assert.equal(optReuse.ok, true, JSON.stringify(optReuse.errors));
+    assert.equal(optReuse.coverage.strict_coverage, true);
+
+    const checkRec = path.join(root, 'check-rec.json');
+    const chkPreserve = runCli(['check', '--mode', 'release', '--evidence-receipts', optRec, '--receipt', checkRec, '--dir', dir, '--json']);
+    assert.equal(chkPreserve.status, 0, chkPreserve.stdout + chkPreserve.stderr);
+    const preserved = JSON.parse(fs.readFileSync(checkRec, 'utf8'));
+    assert.equal(Array.isArray(preserved.evidence_targets), true);
+    assert.equal(preserved.coverage.strict_coverage, true);
+    const chkClobber = runCli(['check', '--mode', 'release', '--evidence-receipts', optRec, '--receipt', optRec, '--dir', dir, '--json']);
+    assert.equal(chkClobber.status, 1);
+    assert.match(JSON.parse(chkClobber.stdout).errors.join('\n'), /Refusing to overwrite --evidence-receipts/i);
+
+    // 6. Ratchet mode: missing artifact + malformed imported receipt fails closed (P1 #3),
+    //    AND Faber blade accepts legitimate ratchet PASS receipt with failing target (P1 #5)
+    wf(dir, 'spina.toml', `${baseToml}
+[evidence]
+strict = false
+
+[evidence_targets.rat-fail]
+command = "node -e \\"process.exit(1)\\""
+platform = "web"
+scope = "fixture"
+artifacts = ["dist/missing-now.js"]
+`);
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      capabilities: [{
+        id: 'app.rat.miss',
+        required: true,
+        implemented: true,
+        evidence_level: 'fixture',
+        scopes: [{ platform: 'web', supported: true, targets: ['rat-fail'] }],
+      }],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: ratchet missing artifact and blade compat');
+    const badImpPath = path.join(root, 'bad-rat-imp.json');
+    fs.writeFileSync(badImpPath, JSON.stringify([{ target_id: 'rat-fail', status: 'pass', ok: true }]));
+    const ratBadImp = runGate(dir, { mode: 'release', evidenceReceiptsPath: badImpPath });
+    assert.equal(ratBadImp.ok, false);
+    assert.match(ratBadImp.errors.join('\n'), /incomplete evidence receipt entry|receipt rejected/i);
+
+    wf(dir, 'dist/missing-now.js', 'present\n');
+    const ratPassPath = path.join(root, 'rat-pass-receipt.json');
+    const ratPass = runGate(dir, { mode: 'release', receiptPath: ratPassPath });
+    assert.equal(ratPass.ok, true, JSON.stringify(ratPass.errors));
+    assert.equal(ratPass.receipt.evidence_targets[0].status, 'fail');
+    const bladePath = path.resolve(__dirname, '../integrations/faber-blade/blade.mjs');
+    const bladeProc = spawnSync(process.execPath, [bladePath], {
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'inspect', params: { sourcePath: ratPassPath } }) + '\n',
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.equal(bladeProc.status, 0, bladeProc.stderr);
+    const bladeRes = JSON.parse(bladeProc.stdout.trim()).result;
+    assert.equal(bladeRes.status, 'PASS', JSON.stringify(bladeRes.findings));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

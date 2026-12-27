@@ -13,7 +13,7 @@ import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
 import { loadSpinaConfig } from '../src/config.mjs';
 import { hashContractsDir } from '../src/hash.mjs';
-import { buildGateReceipt, jsonEnvelope } from '../src/lifecycle.mjs';
+import { buildGateReceipt, canonicalJsonDigest, jsonEnvelope } from '../src/lifecycle.mjs';
 import { runAdopt } from '../src/adopt.mjs';
 import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runPlatformList, runStatus, runUpgrade } from '../src/ops.mjs';
@@ -261,18 +261,32 @@ function main() {
       res.explanations = Object.fromEntries(Object.entries(res.invariants).filter(([, v]) => !v.ok).map(([k]) => [k, EXPLAIN[k] ?? 'Inspect error details above.']));
     }
     if (opts.receipt) {
-      let cSha = null;
-      try {
-        const cfgR = loadSpinaConfig(dir);
-        cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
-      } catch {}
-      const gs = gitState(dir);
-      const rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
-      try {
-        res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir });
-      } catch (err) {
+      if (opts.evidenceReceipts && path.resolve(opts.receipt) === path.resolve(opts.evidenceReceipts)) {
         res.ok = false;
-        res.errors.push(`Failed writing receipt: ${err.message}`);
+        res.errors.push('Refusing to overwrite --evidence-receipts input file with --receipt');
+      } else {
+        let cSha = null;
+        try {
+          const cfgR = loadSpinaConfig(dir);
+          cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
+        } catch {}
+        const gs = gitState(dir);
+        let rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
+        if (res.coverage && res.coverage.mode !== 'legacy') {
+          const { digest_sha256: _oldDigest, ...recBody } = rec;
+          const nextBody = {
+            ...recBody,
+            evidence_targets: res.evidence_targets ?? [],
+            coverage: res.coverage,
+          };
+          rec = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
+        }
+        try {
+          res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir });
+        } catch (err) {
+          res.ok = false;
+          res.errors.push(`Failed writing receipt: ${err.message}`);
+        }
       }
     }
     if (opts.json) console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, res), null, 2));

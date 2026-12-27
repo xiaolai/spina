@@ -550,6 +550,9 @@ export function inspectEvidenceAbi(repoRoot, config, platform, { required = fals
   if (!abiRes.ok) {
     return { ok: false, status: 'fail', digest: null, error: `unverified ABI cache (generated/abi-verified.json): ${abiRes.errors.join('; ')}` };
   }
+  if (abiRes.verified.length === 0) {
+    return { ok: false, status: 'fail', digest: null, error: 'incomplete ABI cache (generated/abi-verified.json has 0 verified platforms)' };
+  }
   if (required && !abiRes.verified.includes(platform)) {
     return { ok: false, status: 'unavailable', digest: null, error: `generated/abi-verified.json missing verified ABI artifact for platform "${platform}"` };
   }
@@ -714,17 +717,13 @@ function targetEnvEqual(a, b) {
   return mapsEqual(a.tools, b.tools);
 }
 
-/** Verify a single evidence receipt entry strictly against live candidate inputs. */
-export function verifyEvidenceEntryBinding(entry, expected) {
+function checkImportedEntryIntegrity(entry, expected) {
   const reasons = [];
-  if (!isPlainObject(entry)) return { ok: false, status: 'fail', reasons: ['receipt entry is not an object'] };
+  if (!isPlainObject(entry)) return ['receipt entry is not an object'];
   const keys = Object.keys(entry);
-  if (!keys.every((k) => EVIDENCE_ENTRY_KEY_SET.has(k))) {
-    reasons.push('unexpected key(s) in evidence receipt entry');
-  }
+  if (!keys.every((k) => EVIDENCE_ENTRY_KEY_SET.has(k))) reasons.push('unexpected key(s) in evidence receipt entry');
   if (!EVIDENCE_ENTRY_REQ_KEYS.every((k) => Object.hasOwn(entry, k))) {
-    reasons.push('incomplete evidence receipt entry (missing required binding field)');
-    return { ok: false, status: 'fail', reasons };
+    return [...reasons, 'incomplete evidence receipt entry (missing required binding field)'];
   }
   if (typeof entry.digest_sha256 !== 'string' || !HEX64_RE.test(entry.digest_sha256)) {
     reasons.push('malformed digest_sha256');
@@ -739,13 +738,32 @@ export function verifyEvidenceEntryBinding(entry, expected) {
   if (entry.variant !== expected.variant) reasons.push(`variant mismatch (${entry.variant} !== ${expected.variant})`);
   if (entry.scope !== expected.scope) reasons.push(`scope mismatch (${entry.scope} !== ${expected.scope})`);
   if (entry.command_sha256 !== expected.commandSha) reasons.push('command_sha256 mismatch (target command changed)');
-
   if (!STATUS_SET.has(entry.status)) reasons.push(`invalid status "${entry.status}"`);
-  if (entry.status !== 'pass') reasons.push(`receipt status is "${entry.status}" (only "pass" satisfies gate)`);
-  if (entry.ok !== true || entry.executed !== true || entry.exit_code !== 0) {
+  if (entry.status === 'pass' && (entry.ok !== true || entry.executed !== true || entry.exit_code !== 0)) {
     reasons.push('self-attested or non-passing receipt fields (requires status="pass", ok=true, executed=true, exit_code=0)');
   }
-  if (!normalizeIsoTimestamp(entry.ran_at)) reasons.push('missing or invalid ran_at timestamp');
+  if (entry.status !== 'pass' && entry.ok === true) {
+    reasons.push('self-attested receipt fields (non-pass status cannot set ok=true)');
+  }
+  return reasons;
+}
+
+/** Verify a single evidence receipt entry strictly against live candidate inputs. */
+export function verifyEvidenceEntryBinding(entry, expected, { allowNonPass = false } = {}) {
+  const reasons = checkImportedEntryIntegrity(entry, expected);
+  if (reasons.some((r) => r.startsWith('incomplete evidence receipt entry') || r === 'receipt entry is not an object')) {
+    return { ok: false, status: 'fail', reasons };
+  }
+  if (entry.status !== 'pass') {
+    if (!allowNonPass) {
+      reasons.push(`receipt status is "${entry.status}" (only "pass" satisfies gate)`);
+      reasons.push('self-attested or non-passing receipt fields (requires status="pass", ok=true, executed=true, exit_code=0)');
+    }
+  }
+  const needRanAt = entry.status === 'pass' || entry.executed === true;
+  if (needRanAt ? !normalizeIsoTimestamp(entry.ran_at) : (entry.ran_at !== null && !normalizeIsoTimestamp(entry.ran_at))) {
+    reasons.push('missing or invalid ran_at timestamp');
+  }
 
   if (typeof entry.repo_sha !== 'string' || !HEX40_RE.test(entry.repo_sha) || entry.repo_sha !== expected.repoSha) {
     reasons.push(`stale or missing repo_sha (${entry.repo_sha ?? 'null'} !== ${expected.repoSha ?? 'null'})`);
@@ -763,7 +781,7 @@ export function verifyEvidenceEntryBinding(entry, expected) {
   if (!targetEnvEqual(entry.target_env, expected.targetEnv)) reasons.push('target_env/tool version mismatch');
   if (!mapsEqual(entry.artifact_hashes, expected.artifactHashes)) reasons.push('artifact_hashes mismatch (artifact bytes altered or missing)');
 
-  return { ok: reasons.length === 0, status: reasons.length === 0 ? 'pass' : (STATUS_SET.has(entry.status) && entry.status !== 'pass' ? entry.status : 'fail'), reasons };
+  return { ok: reasons.length === 0, status: reasons.length === 0 ? entry.status : (STATUS_SET.has(entry.status) && entry.status !== 'pass' ? entry.status : 'fail'), reasons };
 }
 
 function makeSignedEntry(body) {
@@ -811,7 +829,6 @@ function buildCapabilityLedger(cov, entryByTarget) {
       const evidenceRefs = [];
       const scopeGaps = [];
       let allMappedPassed = sc.targets.length > 0;
-      let anyFixturePassed = false;
       let allNativePassed = false;
       const nativeTargets = [];
       const fixtureTargets = [];
@@ -833,14 +850,13 @@ function buildCapabilityLedger(cov, entryByTarget) {
         });
         if (entry.scope === 'native') nativeTargets.push(entry);
         else fixtureTargets.push(entry);
-        if (entry.status === 'pass' && entry.ok === true && entry.executed === true) {
-          if (entry.scope === 'fixture') anyFixturePassed = true;
-        } else {
+        if (entry.status !== 'pass' || entry.ok !== true || entry.executed !== true) {
           allMappedPassed = false;
           scopeGaps.push(`target "${tid}" (${entry.scope}) status=${entry.status}${entry.reason ? `: ${entry.reason}` : ''}`);
         }
       }
 
+      const allFixturePassed = fixtureTargets.length > 0 && fixtureTargets.every((e) => e.status === 'pass' && e.ok === true && e.executed === true);
       allNativePassed = nativeTargets.length > 0 && nativeTargets.every((e) => e.status === 'pass' && e.ok === true && e.executed === true);
       if (sc.targets.length === 0 && cap.required) {
         scopeGaps.push('unmapped required capability scope');
@@ -852,9 +868,9 @@ function buildCapabilityLedger(cov, entryByTarget) {
       let scopeStatus = cap.implemented ? 'implemented' : 'declared';
       if (cap.implemented && allMappedPassed) {
         if (allNativePassed) scopeStatus = 'native-verified';
-        else if (anyFixturePassed) scopeStatus = 'fixture-verified';
-      } else if (cap.implemented && anyFixturePassed) {
-        // Fixture pass is surfaced honestly even when a required native target did not pass.
+        else if (allFixturePassed) scopeStatus = 'fixture-verified';
+      } else if (cap.implemented && allFixturePassed) {
+        // All mapped fixture targets passed even when a separate required native target did not pass.
         scopeStatus = 'fixture-verified';
       }
 
@@ -1109,6 +1125,24 @@ export function runEvidence(repoRoot, config, {
 
     const artRes = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths);
     if (!artRes.ok) {
+      if (hasImportedFile) {
+        const badReasons = [];
+        for (const cand of importedEntries.filter((c) => isPlainObject(c) && c.target_id === tid)) {
+          badReasons.push(...checkImportedEntryIntegrity(cand, {
+            targetId: tid,
+            platform: tCfg.platform,
+            variant: tCfg.variant,
+            scope: tCfg.scope,
+            commandSha: cmdSha,
+          }));
+          if (cand.status === 'pass') badReasons.push('receipt claims pass while declared artifact is missing or unreadable');
+        }
+        if (badReasons.length > 0) {
+          anyReceiptRejected = true;
+          recordEntry('fail', `receipt rejected: ${[...new Set(badReasons)].join('; ')}`, { abiDigest: abiState.digest, hardFail: true });
+          continue;
+        }
+      }
       recordEntry(artRes.status, artRes.error, { abiDigest: abiState.digest, hardFail: artRes.status === 'fail' });
       continue;
     }
@@ -1148,6 +1182,7 @@ export function runEvidence(repoRoot, config, {
     let rejectionReasons = [];
     if (hasImportedFile) {
       const candidates = importedEntries.filter((c) => isPlainObject(c) && c.target_id === tid);
+      const allowNonPass = !isReq || !isStrict;
       if (snap.dirty) {
         rejectionReasons.push('working tree is dirty; refusing reusable receipt');
       } else if (!snap.repoSha || !snap.treeSha || !snap.projectRoot || !contractSha || !genRes.sha) {
@@ -1156,7 +1191,7 @@ export function runEvidence(repoRoot, config, {
         rejectionReasons.push(`absent receipt for target "${tid}"`);
       } else {
         for (const cand of candidates) {
-          const ver = verifyEvidenceEntryBinding(cand, expected);
+          const ver = verifyEvidenceEntryBinding(cand, expected, { allowNonPass });
           if (ver.ok) { matched = cand; break; }
           rejectionReasons.push(...ver.reasons);
         }
@@ -1164,6 +1199,9 @@ export function runEvidence(repoRoot, config, {
       if (matched) {
         entries.push(matched);
         entryByTarget.set(tid, matched);
+        if (matched.status !== 'pass') {
+          warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: status=${matched.status}${matched.reason ? ` (${matched.reason})` : ''}`);
+        }
         continue;
       }
       // Verify-only mode (no execute requested): fail closed on stale/wrong-platform/tampered/missing receipt.
@@ -1332,7 +1370,7 @@ export function runEvidence(repoRoot, config, {
     && errors.length === 0,
   );
 
-  return {
+  let result = {
     invariant: 'INV_EVIDENCE_COVERAGE',
     ok,
     verdict,
@@ -1352,6 +1390,129 @@ export function runEvidence(repoRoot, config, {
     unprovisioned_checks: unprovisionedChecks,
     warnings,
     errors,
+  };
+  if (execute) {
+    result = revalidateEvidenceBindings(repoRoot, config, result, {
+      mode,
+      gs: snap,
+      cov,
+      excludedPaths: excludedArtifactPaths,
+    });
+  }
+  return result;
+}
+
+/**
+ * Revalidate all previously passing evidence artifact/ABI/git bindings after later targets
+ * or renderer commands run, so no subsequent step can invalidate verified shipped bytes.
+ */
+export function revalidateEvidenceBindings(repoRoot, config, evidenceRes, {
+  mode = 'dev',
+  gs = null,
+  cov = null,
+  excludedPaths = [],
+} = {}) {
+  if (!evidenceRes || evidenceRes.mode === 'legacy' || !Array.isArray(evidenceRes.entries)) {
+    return evidenceRes;
+  }
+  const activeCov = cov ?? loadAndValidateCoverage(repoRoot, config);
+  if (!activeCov.ok || activeCov.mode === 'legacy') return evidenceRes;
+
+  const postSnap = gs ? getGitSnapshot(repoRoot) : null;
+  const moved = Boolean(
+    gs && postSnap && (
+      postSnap.inGit !== gs.inGit
+      || postSnap.repoSha !== gs.repoSha
+      || postSnap.treeSha !== gs.treeSha
+      || postSnap.projectRoot !== gs.projectRoot
+    ),
+  );
+  const becameDirty = Boolean(gs && postSnap && !gs.dirty && postSnap.dirty);
+  const targetRequiresAbi = new Set();
+  for (const cap of activeCov.capabilities) {
+    for (const sc of cap.scopes) {
+      if (!sc.supported) continue;
+      for (const tid of sc.targets) if (cap.require_abi) targetRequiresAbi.add(tid);
+    }
+  }
+  for (const [tid, tCfg] of Object.entries(config.evidence_targets ?? {})) {
+    if (tCfg.require_abi) targetRequiresAbi.add(tid);
+  }
+
+  let changed = false;
+  const newErrors = [...(evidenceRes.errors ?? [])];
+  const nextEntries = [];
+  const nextByTarget = new Map();
+
+  for (const entry of evidenceRes.entries) {
+    if (entry.status !== 'pass') {
+      nextEntries.push(entry);
+      nextByTarget.set(entry.target_id, entry);
+      continue;
+    }
+    const reasons = [];
+    if (moved) {
+      reasons.push(`git HEAD/tree changed after target "${entry.target_id}" passed`);
+    } else if (mode === 'release' && becameDirty) {
+      reasons.push(`working tree became dirty after target "${entry.target_id}" passed`);
+    }
+    const artKeys = Object.keys(entry.artifact_hashes ?? {});
+    if (artKeys.length > 0) {
+      const postArt = hashDeclaredArtifacts(repoRoot, artKeys, excludedPaths);
+      if (!postArt.ok || !mapsEqual(postArt.hashes, entry.artifact_hashes)) {
+        reasons.push(postArt.ok
+          ? `declared artifact bytes mutated after target "${entry.target_id}" passed`
+          : `declared artifact unavailable after target "${entry.target_id}" passed: ${postArt.error}`);
+      }
+    }
+    const reqAbi = targetRequiresAbi.has(entry.target_id) || entry.abi_digest_sha256 !== null;
+    if (reqAbi) {
+      const postAbi = inspectEvidenceAbi(repoRoot, config, entry.platform, { required: targetRequiresAbi.has(entry.target_id) });
+      if (!postAbi.ok || postAbi.digest !== entry.abi_digest_sha256) {
+        reasons.push(postAbi.ok
+          ? `ABI manifest digest changed after target "${entry.target_id}" passed`
+          : `ABI cache invalidated after target "${entry.target_id}" passed: ${postAbi.error}`);
+      }
+    }
+    if (reasons.length === 0) {
+      nextEntries.push(entry);
+      nextByTarget.set(entry.target_id, entry);
+      continue;
+    }
+    changed = true;
+    const reasonText = reasons.join('; ');
+    const { digest_sha256: _oldD, ...entryBody } = entry;
+    const failed = makeSignedEntry({
+      ...entryBody,
+      status: 'fail',
+      ok: false,
+      dirty: Boolean(entry.dirty || postSnap?.dirty),
+      reason: reasonText,
+    });
+    nextEntries.push(failed);
+    nextByTarget.set(entry.target_id, failed);
+    newErrors.push(`INV_EVIDENCE_COVERAGE [${entry.target_id}]: ${reasonText}`);
+  }
+
+  if (!changed) return evidenceRes;
+  const ledger = buildCapabilityLedger(activeCov, nextByTarget);
+  return {
+    ...evidenceRes,
+    ok: false,
+    verdict: 'FAIL',
+    strict_coverage: false,
+    dirty_after: Boolean(evidenceRes.dirty_after || postSnap?.dirty),
+    head_moved: Boolean(evidenceRes.head_moved || moved),
+    entries: nextEntries,
+    coverage: {
+      mode: activeCov.mode,
+      strict_coverage: false,
+      counts: ledger.counts,
+      capabilities: ledger.capabilities,
+      unsupported_platforms: ledger.unsupported_platforms,
+      gaps: ledger.gaps,
+    },
+    errors: newErrors,
   };
 }
 

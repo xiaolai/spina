@@ -187,6 +187,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
     invariants: invariantResults,
     cell_matrix: matrix,
     ...(evidenceRes ? { coverage: evidenceRes.coverage } : {}),
+    ...(evidenceRes && evidenceRes.mode !== 'legacy' ? { evidence_targets: evidenceRes.entries } : {}),
     errors: allErrors,
   };
 }

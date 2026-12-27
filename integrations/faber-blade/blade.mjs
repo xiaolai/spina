@@ -1211,14 +1211,26 @@ function inspectGateReceipt(doc, dupKey) {
   const rendererFail = rendererTests.some((rt) => rendererStatus(rt) === 'FAIL');
   const rendererUnprov = rendererTests.some((rt) => rendererStatus(rt) === 'UNPROVISIONED');
   const evidenceTargets = Array.isArray(doc.evidence_targets) ? doc.evidence_targets : [];
+  const requiredTargets = new Set();
+  if (Array.isArray(doc.coverage?.capabilities)) {
+    for (const cap of doc.coverage.capabilities) {
+      if (!isPlainObject(cap) || cap.required === false || !Array.isArray(cap.scopes)) continue;
+      for (const sc of cap.scopes) {
+        if (!isPlainObject(sc) || sc.supported === false || !Array.isArray(sc.targets)) continue;
+        for (const tid of sc.targets) if (typeof tid === 'string') requiredTargets.add(tid);
+      }
+    }
+  }
+  const isStrictCov = doc.coverage?.mode === 'strict';
   const evidenceFail = evidenceTargets.some((et) => (
-    et.status === 'fail'
-    || (et.status === 'pass' && (et.ok !== true || et.executed !== true || et.exit_code !== 0))
+    (et.status === 'pass' && (et.ok !== true || et.executed !== true || et.exit_code !== 0))
     || (et.status !== 'pass' && et.ok === true)
+    || (isStrictCov && et.status === 'fail' && requiredTargets.has(et.target_id))
+    || (doc.coverage?.strict_coverage === true && et.status !== 'pass' && requiredTargets.has(et.target_id))
   ));
-  const evidenceUnprov = doc.coverage?.mode === 'strict'
+  const evidenceUnprov = isStrictCov
     && doc.coverage?.strict_coverage === false
-    && evidenceTargets.some((et) => et.status === 'skipped');
+    && evidenceTargets.some((et) => requiredTargets.has(et.target_id) && et.status === 'skipped');
   const hasAnyUnprov = unprovCount > 0 || doc.unprovisioned_cells.length > 0 || rendererUnprov || evidenceUnprov;
   const expectedFail = cellFailCount > 0 || doc.invariant_fail || rendererFail || evidenceFail || (doc.mode === 'release' && (hasAnyUnprov || doc.dirty));
   const expectedVerdict = expectedFail

@@ -14,7 +14,7 @@ import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
 import { hashContractsDir, sha256String } from './hash.mjs';
 import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
-import { runEvidence } from './evidence.mjs';
+import { revalidateEvidenceBindings, runEvidence } from './evidence.mjs';
 import { isPlainObject, writeFileAtomicExcl } from './utils.mjs';
 
 const HOOK_MARKER = '# spina-managed-hook';
@@ -127,12 +127,34 @@ function findMatchingRendererReceipt(entries, { platform, repoSha, contractSha, 
   return null;
 }
 
+function resolveTargetForContractsCheck(abs) {
+  const missing = [];
+  let cur = path.resolve(abs);
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return path.resolve(real, ...missing.reverse());
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(abs);
+      missing.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 /** Safely write a receipt JSON without clobbering symlinks, directories, non-receipt files, or `contracts/`. */
 export function writeReceiptSafe(receiptPath, receiptObj, { repoRoot = null } = {}) {
   const abs = path.resolve(receiptPath);
   if (repoRoot) {
     const contractsRoot = path.resolve(repoRoot, 'contracts');
-    if (abs === contractsRoot || abs.startsWith(contractsRoot + path.sep)) {
+    const realContractsRoot = resolveTargetForContractsCheck(contractsRoot);
+    const realTarget = resolveTargetForContractsCheck(abs);
+    if (
+      abs === contractsRoot || abs.startsWith(contractsRoot + path.sep)
+      || realTarget === realContractsRoot || realTarget.startsWith(realContractsRoot + path.sep)
+    ) {
       throw new Error(`Refusing to write receipt inside contracts/ (circular binding): ${abs}`);
     }
   }
@@ -332,12 +354,38 @@ export function runGate(repoRoot, {
 
     const { digest_sha256: _oldDigest, ...baseBody } = receipt;
     const finalDirty = Boolean(baseBody.dirty || anyPostDirty);
-    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || (mode === 'release' && (finalDirty || rendererUnprov)))
+    let nextInvFail = Boolean(baseBody.invariant_fail);
+    let nextEvidenceFields = {};
+    if (hasCoverageOptIn && config && evidenceRes) {
+      const prevErrLen = (evidenceRes.errors ?? []).length;
+      const reval = revalidateEvidenceBindings(repoRoot, config, evidenceRes, {
+        mode,
+        gs,
+        excludedPaths: [evidenceReceiptsPath, receiptPath],
+      });
+      if (reval !== evidenceRes) {
+        evidenceRes = reval;
+        nextInvFail = true;
+        errors.push(...(reval.errors ?? []).slice(prevErrLen));
+        nextEvidenceFields = {
+          evidence_targets: reval.entries,
+          coverage: reval.coverage,
+        };
+      }
+    }
+    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || nextInvFail || (mode === 'release' && (finalDirty || rendererUnprov)))
       ? 'FAIL'
       : (baseBody.verdict === 'PASS_WITH_UNPROVISIONED' || rendererUnprov)
         ? 'PASS_WITH_UNPROVISIONED'
         : 'PASS';
-    const nextBody = { ...baseBody, dirty: finalDirty, verdict: nextVerdict, renderer_tests: rendererTests };
+    const nextBody = {
+      ...baseBody,
+      ...nextEvidenceFields,
+      dirty: Boolean(finalDirty || evidenceRes?.dirty_after),
+      invariant_fail: nextInvFail,
+      verdict: nextVerdict,
+      renderer_tests: rendererTests,
+    };
     receipt = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
   }
 
