@@ -7,6 +7,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SPINA_VERSION } from '../src/constants.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
+import { runGen } from '../src/gen.mjs';
+import { runGate } from '../src/gate.mjs';
 import { formatSpinaToml, hashContractsDir, sha256String } from '../src/hash.mjs';
 import { canonicalJsonDigest } from '../src/lifecycle.mjs';
 import { parseToml } from '../src/toml.mjs';
@@ -67,8 +69,8 @@ function commitAll(dir, msg) {
 }
 
 function genAndCommit(dir, msg) {
-  const g = runCli(['gen', '--dir', dir, '--json']);
-  assert.equal(g.status, 0, g.stdout + g.stderr);
+  const g = runGen(dir);
+  assert.equal(g.ok, true, JSON.stringify(g.errors));
   commitAll(dir, msg);
 }
 
@@ -188,14 +190,13 @@ test('AT2: missing, unexecuted, skipped, unavailable, inconclusive, failing, and
     wf(dir, 'README.md', `# App\nAcceptance check: node -e "require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'ran')"\n`);
 
     // Helper to write config + coverage + commit and verify release fails closed
-    const expectFail = (label, tomlSuffix, coverageObj, re, { extraArgs = [], expectInvalidConfig = false } = {}) => {
+    const expectFail = (label, tomlSuffix, coverageObj, re, { expectInvalidConfig = false } = {}) => {
       wf(dir, 'spina.toml', `${baseToml}\n${tomlSuffix}\n`);
       wf(dir, 'contracts/coverage.json', JSON.stringify(coverageObj, null, 2) + '\n');
       if (expectInvalidConfig) commitAll(dir, `test: ${label}`);
       else genAndCommit(dir, `test: ${label}`);
-      const res = runCli(['gate', 'run', '--mode', 'release', '--dir', dir, '--json', ...extraArgs]);
-      assert.equal(res.status, 1, `${label} must fail release gate; got: ${res.stdout}`);
-      const out = JSON.parse(res.stdout);
+      const out = runGate(dir, { mode: 'release' });
+      assert.equal(out.ok, false, `${label} must fail release gate; got: ${JSON.stringify(out)}`);
       assert.equal(out.verdict, 'FAIL', `${label} verdict must be FAIL`);
       assert.match([...(out.errors ?? []), ...(out.coverage?.gaps ?? [])].join('\n'), re, `${label} error mismatch`);
     };
@@ -330,9 +331,9 @@ require_abi = true
     const baseEntry = baseReceipt.evidence_targets[0];
     const expectRejected = (label, filePath, re) => {
       fs.rmSync(markerFile, { force: true });
-      const r = runCli(['gate', 'run', '--mode', 'release', '--evidence-receipts', filePath, '--dir', dir, '--json']);
-      assert.equal(r.status, 1, `${label} must be refused; got ${r.stdout}`);
-      assert.match(JSON.parse(r.stdout).errors.join('\n'), re, `${label} error mismatch`);
+      const r = runGate(dir, { mode: 'release', evidenceReceiptsPath: filePath });
+      assert.equal(r.ok, false, `${label} must be refused; got ${JSON.stringify(r)}`);
+      assert.match(r.errors.join('\n'), re, `${label} error mismatch`);
       assert.equal(fs.existsSync(markerFile), false, `${label}: verify-only mode must not execute command`);
     };
 
@@ -486,6 +487,33 @@ result_mode = "json"
     const statusOut = JSON.parse(runCli(['evidence', 'status', '--evidence-receipts', recPath, '--dir', dir, '--json']).stdout);
     assert.equal(statusOut.strict_coverage, true);
     assert.equal(statusOut.unsupported_platforms[0].platform, 'windows');
+
+    // Per-capability unsupported scope on a supported platform must NOT poison another capability on that platform.
+    wf(dir, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [
+        {
+          id: 'cap.web.unsupported',
+          required: false,
+          implemented: false,
+          evidence_level: 'fixture',
+          scopes: [{ platform: 'web', supported: false, reason: 'Optional sub-feature omitted on web target' }],
+        },
+        {
+          id: 'cap.web.supported',
+          required: true,
+          implemented: true,
+          evidence_level: 'fixture',
+          scopes: [{ platform: 'web', supported: true, targets: ['fix-probe'] }],
+        },
+      ],
+    }, null, 2) + '\n');
+    genAndCommit(dir, 'test: capability-scoped unsupported does not poison shared platform');
+    const scopedPass = runGate(dir, { mode: 'release' });
+    assert.equal(scopedPass.ok, true, JSON.stringify(scopedPass.errors));
+    assert.equal(scopedPass.coverage.strict_coverage, true);
+    assert.equal(scopedPass.coverage.unsupported_platforms.length, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

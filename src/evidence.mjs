@@ -758,6 +758,10 @@ function makeSignedEntry(body) {
   return { ...body, digest_sha256: canonicalJsonDigest(body) };
 }
 
+function emptyTargetEnv() {
+  return { os: process.platform, arch: process.arch, node_version: process.version, spina_version: SPINA_VERSION, tools: {} };
+}
+
 function buildCapabilityLedger(cov, entryByTarget) {
   const capRows = [];
   let declaredCount = 0;
@@ -1049,104 +1053,57 @@ export function runEvidence(repoRoot, config, {
     const reqAbi = targetRequiresAbi.has(tid);
     const isReq = targetIsRequired.has(tid);
     const cmdSha = sha256String(tCfg.command);
-
-    const abiState = inspectEvidenceAbi(repoRoot, config, tCfg.platform, { required: reqAbi });
-    if (!abiState.ok) {
-      if (abiState.status === 'fail') anyAbiHardFail = true;
+    const recordEntry = (status, reason, { abiDigest = null, targetEnv = emptyTargetEnv(), artifactHashes = {}, hardFail = false } = {}) => {
       const e = makeSignedEntry({
         target_id: tid,
         platform: tCfg.platform,
         variant: tCfg.variant,
         scope: tCfg.scope,
-        status: abiState.status,
+        status,
         ok: false,
         executed: false,
         exit_code: null,
-        reason: abiState.error,
+        reason,
         project_root: snap.projectRoot,
         repo_sha: snap.repoSha,
         tree_sha: snap.treeSha,
         dirty: Boolean(snap.dirty),
         contract_sha256: contractSha,
         generated_sha256: genRes.sha,
-        abi_digest_sha256: null,
+        abi_digest_sha256: abiDigest,
         command_sha256: cmdSha,
-        target_env: { os: process.platform, arch: process.arch, node_version: process.version, spina_version: SPINA_VERSION, tools: {} },
-        artifact_hashes: {},
+        target_env: targetEnv,
+        artifact_hashes: artifactHashes,
         ran_at: null,
       });
       entries.push(e);
       entryByTarget.set(tid, e);
-      if (abiState.status === 'fail' || (isStrict && isReq)) {
-        errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${abiState.error}`);
+      if (hardFail || (isStrict && isReq && status !== 'skipped')) {
+        errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
+      } else if (status === 'skipped' && mode === 'release' && isStrict && isReq) {
+        errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
       } else {
-        warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${abiState.error}`);
+        warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
       }
+      return e;
+    };
+
+    const abiState = inspectEvidenceAbi(repoRoot, config, tCfg.platform, { required: reqAbi });
+    if (!abiState.ok) {
+      if (abiState.status === 'fail') anyAbiHardFail = true;
+      recordEntry(abiState.status, abiState.error, { hardFail: abiState.status === 'fail' });
       continue;
     }
 
     const artRes = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths);
     if (!artRes.ok) {
-      const e = makeSignedEntry({
-        target_id: tid,
-        platform: tCfg.platform,
-        variant: tCfg.variant,
-        scope: tCfg.scope,
-        status: artRes.status,
-        ok: false,
-        executed: false,
-        exit_code: null,
-        reason: artRes.error,
-        project_root: snap.projectRoot,
-        repo_sha: snap.repoSha,
-        tree_sha: snap.treeSha,
-        dirty: Boolean(snap.dirty),
-        contract_sha256: contractSha,
-        generated_sha256: genRes.sha,
-        abi_digest_sha256: abiState.digest,
-        command_sha256: cmdSha,
-        target_env: { os: process.platform, arch: process.arch, node_version: process.version, spina_version: SPINA_VERSION, tools: {} },
-        artifact_hashes: {},
-        ran_at: null,
-      });
-      entries.push(e);
-      entryByTarget.set(tid, e);
-      if (artRes.status === 'fail' || (isStrict && isReq)) {
-        errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${artRes.error}`);
-      } else {
-        warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${artRes.error}`);
-      }
+      recordEntry(artRes.status, artRes.error, { abiDigest: abiState.digest, hardFail: artRes.status === 'fail' });
       continue;
     }
 
     const probeRes = probeToolVersions(tCfg.tool_probes);
     if (!probeRes.ok) {
-      const e = makeSignedEntry({
-        target_id: tid,
-        platform: tCfg.platform,
-        variant: tCfg.variant,
-        scope: tCfg.scope,
-        status: probeRes.status,
-        ok: false,
-        executed: false,
-        exit_code: null,
-        reason: probeRes.error,
-        project_root: snap.projectRoot,
-        repo_sha: snap.repoSha,
-        tree_sha: snap.treeSha,
-        dirty: Boolean(snap.dirty),
-        contract_sha256: contractSha,
-        generated_sha256: genRes.sha,
-        abi_digest_sha256: abiState.digest,
-        command_sha256: cmdSha,
-        target_env: { os: process.platform, arch: process.arch, node_version: process.version, spina_version: SPINA_VERSION, tools: {} },
-        artifact_hashes: artRes.hashes,
-        ran_at: null,
-      });
-      entries.push(e);
-      entryByTarget.set(tid, e);
-      if (isStrict && isReq) errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${probeRes.error}`);
-      else warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${probeRes.error}`);
+      recordEntry(probeRes.status, probeRes.error, { abiDigest: abiState.digest, artifactHashes: artRes.hashes });
       continue;
     }
 
@@ -1201,106 +1158,28 @@ export function runEvidence(repoRoot, config, {
       if (!execute) {
         anyReceiptRejected = true;
         const reasonText = [...new Set(rejectionReasons)].join('; ');
-        const e = makeSignedEntry({
-          target_id: tid,
-          platform: tCfg.platform,
-          variant: tCfg.variant,
-          scope: tCfg.scope,
-          status: 'fail',
-          ok: false,
-          executed: false,
-          exit_code: null,
-          reason: `receipt rejected: ${reasonText}`,
-          project_root: snap.projectRoot,
-          repo_sha: snap.repoSha,
-          tree_sha: snap.treeSha,
-          dirty: Boolean(snap.dirty),
-          contract_sha256: contractSha,
-          generated_sha256: genRes.sha,
-          abi_digest_sha256: abiState.digest,
-          command_sha256: cmdSha,
-          target_env: targetEnv,
-          artifact_hashes: artRes.hashes,
-          ran_at: null,
-        });
-        entries.push(e);
-        entryByTarget.set(tid, e);
-        errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: receipt rejected: ${reasonText}`);
+        recordEntry('fail', `receipt rejected: ${reasonText}`, { abiDigest: abiState.digest, targetEnv, artifactHashes: artRes.hashes, hardFail: true });
         continue;
       }
     }
 
     // 2. Host OS restriction check before executing.
     if (Array.isArray(tCfg.os) && tCfg.os.length > 0 && !tCfg.os.includes(process.platform)) {
-      const reason = `host OS "${process.platform}" not in target os=[${tCfg.os.join(', ')}]`;
-      const e = makeSignedEntry({
-        target_id: tid,
-        platform: tCfg.platform,
-        variant: tCfg.variant,
-        scope: tCfg.scope,
-        status: 'unavailable',
-        ok: false,
-        executed: false,
-        exit_code: null,
-        reason,
-        project_root: snap.projectRoot,
-        repo_sha: snap.repoSha,
-        tree_sha: snap.treeSha,
-        dirty: Boolean(snap.dirty),
-        contract_sha256: contractSha,
-        generated_sha256: genRes.sha,
-        abi_digest_sha256: abiState.digest,
-        command_sha256: cmdSha,
-        target_env: targetEnv,
-        artifact_hashes: artRes.hashes,
-        ran_at: null,
-      });
-      entries.push(e);
-      entryByTarget.set(tid, e);
-      if (isStrict && isReq) errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
-      else warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
+      recordEntry('unavailable', `host OS "${process.platform}" not in target os=[${tCfg.os.join(', ')}]`, { abiDigest: abiState.digest, targetEnv, artifactHashes: artRes.hashes });
       continue;
     }
 
     // 3. Not executed (dev mode or read-only `spina check`).
     if (!execute) {
       const reason = `target "${tid}" not executed (run "spina gate run --mode release" or pass --run-evidence / --evidence-receipts)`;
-      const e = makeSignedEntry({
-        target_id: tid,
-        platform: tCfg.platform,
-        variant: tCfg.variant,
-        scope: tCfg.scope,
-        status: 'skipped',
-        ok: false,
-        executed: false,
-        exit_code: null,
-        reason,
-        project_root: snap.projectRoot,
-        repo_sha: snap.repoSha,
-        tree_sha: snap.treeSha,
-        dirty: Boolean(snap.dirty),
-        contract_sha256: contractSha,
-        generated_sha256: genRes.sha,
-        abi_digest_sha256: abiState.digest,
-        command_sha256: cmdSha,
-        target_env: targetEnv,
-        artifact_hashes: artRes.hashes,
-        ran_at: null,
-      });
-      entries.push(e);
-      entryByTarget.set(tid, e);
-      if (mode === 'release' && isStrict && isReq) {
-        errors.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
-      } else {
-        warnings.push(`INV_EVIDENCE_COVERAGE [${tid}]: ${reason}`);
-        if (isStrict && isReq) {
-          unprovisionedChecks.push({
-            axis: 'evidence_target',
-            row: tid,
-            col: `${tCfg.platform}:${tCfg.variant}`,
-            missing_toolchain: `evidence-receipt (${tCfg.scope})`,
-          });
-        }
+      recordEntry('skipped', reason, { abiDigest: abiState.digest, targetEnv, artifactHashes: artRes.hashes });
+      if (!(mode === 'release' && isStrict && isReq) && isStrict && isReq) {
+        unprovisionedChecks.push({
+          axis: 'evidence_target',
+          row: tid,
+          col: `${tCfg.platform}:${tCfg.variant}`,
+          missing_toolchain: `evidence-receipt (${tCfg.scope})`,
+        });
       }
       continue;
     }
