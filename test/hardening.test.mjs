@@ -431,11 +431,11 @@ test('Task #3341 — secret-scan decouples display redaction from source scannin
     ].join('\n') + '\n');
     fs.writeFileSync(path.join(cleanDir, 'scripts/env-guards.sh'), [
       `export MY_${AK}=\${REQUIRED_${AK}:?missing}`,
-      `export MY_${PW}="\${REQUIRED_${PW}:?missing required password}"`,
+      `export MY_${PW}="\${REQUIRED_${PW}:?missing or empty password}"`,
       `export ALT_${PW}='\${ALT_PW?must provide password}'`,
       `export EMPTY_${PW}=""`,
       `export REDACTED_${PW}=[REDACTED]`,
-      `export VAR_OAI=${OAI.replace(OAI, '')}${OAI}=os.environ.get("K")`,
+      `export VAR_OAI=${OAI}=os.environ.get("K")`,
       `export VAR_PROC=${OAI}=process.env.OPENAI_API_KEY`,
       `cmd ${FL_TOK} "$API_TOKEN" ${FL_PW} "\${PW:?missing password}" ${FL_AK} <your-key>`,
     ].join('\n') + '\n');
@@ -446,7 +446,7 @@ test('Task #3341 — secret-scan decouples display redaction from source scannin
     const cleanJson = JSON.parse(cleanRes.stdout);
     assert.deepEqual(cleanJson.invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors, []);
 
-    // 2. Negative controls (must fail closed): real secrets, benign+secret same-file, :-default, and multi-arg fallbacks.
+    // 2. Negative controls (must fail closed): real secrets, benign+secret same-file, :-default, and multi-arg/spaced fallbacks.
     const negCases = [
       ['anthropic_key', 'k.txt', `${'sk'}-ant-${'a'.repeat(24)}\n`],
       ['openai_key', 'k.txt', `${'sk'}-proj-${'b'.repeat(24)}\n`],
@@ -460,10 +460,16 @@ test('Task #3341 — secret-scan decouples display redaction from source scannin
       ['generic_secret_env', 'def_dash_sp.sh', `DB_${PW}="\${DB_PW:-hardcoded fallback spaced}"\n`],
       ['generic_secret_env', 'def_eq.sh', `DB_${PW}=\${DB_PW:=hardcodedAssign123}\n`],
       ['provider_env_assign', 'py_fb.py', `${OAI}=os.environ.get("K","real_secret_fallback")\n`],
+      ['provider_env_assign', 'py_or_sp.py', `dict(os.environ, ${OAI}=os.getenv("OPENAI_API_KEY") or "real_secret_fallback")\n`],
       ['provider_env_assign', 'js_or.js', `${OAI}=process.env.K||"real_secret_fallback"\n`],
+      ['provider_env_assign', 'js_or_sp.js', `const ${OAI}=process.env.OPENAI_API_KEY || "real_secret_fallback";\n`],
       ['provider_env_assign', 'js_null.js', `${OAI}=process.env.K??"real_secret_fallback"\n`],
+      ['provider_env_assign', 'js_null_sp.js', `const ${OAI}=process.env.OPENAI_API_KEY ?? "real_secret_fallback";\n`],
+      ['generic_secret_env', 'sh_or_sp.sh', `DB_${PW}=$DB_PW || "real_secret_fallback"\n`],
+      ['generic_secret_env', 'guard_or_sp.sh', `DB_${PW}="\${DB_PW:?missing msg}" || "real_secret_fallback"\n`],
       ['cli_secret_flag', 'cli_lit.sh', `cmd ${FL_PW} hardcodedSecretValue123\n`],
       ['cli_secret_flag', 'cli_def.sh', `cmd ${FL_PW} "\${PW:-fallbackSecret123}"\n`],
+      ['cli_secret_flag', 'cli_or_sp.sh', `cmd ${FL_PW} $PW || "fallbackSecret123"\n`],
     ];
     for (const [expectedRule, fname, content] of negCases) {
       const negDir = path.join(root, `neg-${expectedRule}-${fname.replace(/[^a-z0-9]/gi, '_')}`);

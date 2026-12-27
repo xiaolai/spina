@@ -49,6 +49,8 @@ const SHELL_VAR_OR_GUARD_RE = /^(?:\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z
 const SPACE_TRUNCATED_REQUIRED_VAR_RE = /^["']\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}"']*$/;
 // Strictly anchored to single-key lookups (rejects fallbacks like `os.environ.get("K","secret")` or `process.env.K||"secret"`).
 const SINGLE_KEY_CODE_LOOKUP_RE = /^(?:(?:os\.(?:environ|getenv)(?:\.get)?|process\.env\.get|ENV\.fetch|System\.getenv|env::var)\(["'][A-Za-z_][A-Za-z0-9_.-]*["']\)|(?:os\.environ|process\.env|ENV)\[["'][A-Za-z_][A-Za-z0-9_.-]*["']\]|process\.env\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\[["'][A-Za-z0-9_.-]+["']\])$/;
+// Spaced fallback/concat operators immediately following a variable or single-key lookup on the same line.
+const TRAILING_FALLBACK_OP_RE = /^\s*(?:\|\||\?\?|\bor\b|\+|\?)/;
 
 function stripBenignTrailingDelimiters(raw) {
   let s = raw.replace(/[,;`]+$/, '');
@@ -61,9 +63,14 @@ function stripBenignTrailingDelimiters(raw) {
   return s;
 }
 
-function isBenignSecretAssignmentRhs(rawRhs) {
+function isBenignSecretAssignmentRhs(rawRhs, restOfLine = '') {
   let s = stripBenignTrailingDelimiters(rawRhs);
-  if (SPACE_TRUNCATED_REQUIRED_VAR_RE.test(s)) return true;
+  if (SPACE_TRUNCATED_REQUIRED_VAR_RE.test(s)) {
+    const q = s[0];
+    const closeIdx = restOfLine.indexOf(`}${q}`);
+    if (closeIdx === -1) return true;
+    return !TRAILING_FALLBACK_OP_RE.test(restOfLine.slice(closeIdx + 2));
+  }
   let wasQuoted = false;
   if (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === '"' || s[0] === "'")) {
     wasQuoted = true;
@@ -73,8 +80,9 @@ function isBenignSecretAssignmentRhs(rawRhs) {
   if (BENIGN_TOGGLE_OR_SENTINEL_RE.test(s)) return true;
   if (DESCRIPTIVE_PLACEHOLDER_RE.test(s)) return true;
   if (ANGLE_OR_MUSTACHE_PLACEHOLDER_RE.test(s)) return true;
-  if (SHELL_VAR_OR_GUARD_RE.test(s)) return true;
-  if (!wasQuoted && SINGLE_KEY_CODE_LOOKUP_RE.test(s)) return true;
+  const hasTrailingFallback = TRAILING_FALLBACK_OP_RE.test(restOfLine);
+  if (SHELL_VAR_OR_GUARD_RE.test(s)) return !hasTrailingFallback;
+  if (!wasQuoted && SINGLE_KEY_CODE_LOOKUP_RE.test(s)) return !hasTrailingFallback;
   return false;
 }
 
@@ -90,14 +98,19 @@ function extractAssignmentRhs(ruleName, match) {
   return eq === -1 ? null : match[0].slice(eq + 1);
 }
 
-function isSourceSecretMatch(entry, match) {
+function isSourceSecretMatch(entry, match, text) {
   if (entry.name === 'bearer_token') {
     const tok = match[0].replace(/^Bearer\s+/i, '');
     return !DESCRIPTIVE_PLACEHOLDER_RE.test(tok) && !ANGLE_OR_MUSTACHE_PLACEHOLDER_RE.test(tok);
   }
   if (ASSIGNMENT_RHS_FILTER_RULES.has(entry.name)) {
     const rhs = extractAssignmentRhs(entry.name, match);
-    if (rhs !== null && isBenignSecretAssignmentRhs(rhs)) return false;
+    if (rhs !== null) {
+      const afterIdx = match.index + match[0].length;
+      const nlIdx = text.indexOf('\n', afterIdx);
+      const restOfLine = nlIdx === -1 ? text.slice(afterIdx) : text.slice(afterIdx, nlIdx);
+      if (isBenignSecretAssignmentRhs(rhs, restOfLine)) return false;
+    }
   }
   return true;
 }
@@ -393,7 +406,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       let matchedRealSecret = false;
       let m;
       while ((m = entry.rx.exec(text)) !== null) {
-        if (isSourceSecretMatch(entry, m)) {
+        if (isSourceSecretMatch(entry, m, text)) {
           matchedRealSecret = true;
           break;
         }
