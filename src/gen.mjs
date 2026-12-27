@@ -208,22 +208,27 @@ export function runGen(repoRoot, { check = false } = {}) {
 
   // Transactional apply with rollback snapshots.
   const outByPath = new Map(bundle.outputs.map((o) => [o.relPath, o.content]));
-  const patchBannerOk = (() => {
-    if (!bundle.existingLock || toDelete.length > 0) return false;
-    return isLockPatchCompatible(bundle.existingLock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
-      const genText = outByPath.get(rel);
-      if (genText === undefined) return false;
+  const allDiskMatchLock = Boolean(bundle.existingLock && isPlainObject(bundle.existingLock.generated))
+    && bundle.outputs.every((o) => {
       try {
-        const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
-        if (!fs.lstatSync(abs).isFile()) return false;
-        const diskText = fs.readFileSync(abs, 'utf8');
-        if (sha256String(diskText) !== lockedSha) return false;
-        return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+        const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, o.relPath));
+        return fs.lstatSync(abs).isFile() && sha256File(abs) === bundle.existingLock.generated[o.relPath];
       } catch {
         return false;
       }
     });
-  })();
+  const patchBannerOk = allDiskMatchLock && toDelete.length === 0 && isLockPatchCompatible(bundle.existingLock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
+    const genText = outByPath.get(rel);
+    if (genText === undefined) return false;
+    try {
+      const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
+      const diskText = fs.readFileSync(abs, 'utf8');
+      if (sha256String(diskText) !== lockedSha) return false;
+      return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+    } catch {
+      return false;
+    }
+  });
   if (patchBannerOk) {
     return { ok: true, errors: [], written: [], drifted: [], lock: bundle.existingLock, count: bundle.outputs.length };
   }
@@ -343,6 +348,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
       diskLockText = fs.readFileSync(lockPath, 'utf8');
       try { diskLock = JSON.parse(diskLockText); } catch {}
     }
+    const verifiedPatchFiles = new Set();
     const lockPatchOk = diskLock !== null && isLockPatchCompatible(diskLock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
       const genText = outByPath.get(rel);
       if (genText === undefined) return false;
@@ -351,7 +357,9 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
         if (!fs.lstatSync(abs).isFile()) return false;
         const diskText = fs.readFileSync(abs, 'utf8');
         if (sha256String(diskText) !== lockedSha) return false;
-        return isPatchBannerEquivalent(rel, diskText, genText, dv, bv);
+        if (!isPatchBannerEquivalent(rel, diskText, genText, dv, bv)) return false;
+        verifiedPatchFiles.add(rel);
+        return true;
       } catch {
         return false;
       }
@@ -375,7 +383,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
         continue;
       }
       if (!fs.readFileSync(repoTarget).equals(fs.readFileSync(tmpTarget))) {
-        if (!lockPatchOk) {
+        if (!(lockPatchOk && verifiedPatchFiles.has(item.relPath))) {
           drifted.push(item.relPath);
           errors.push(`Byte-diff drift in generated artifact: ${item.relPath}`);
         }
