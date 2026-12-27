@@ -359,3 +359,122 @@ test('Tonus #3090 rulings — git-aware inventory, NUL secret-scan sniff, onboar
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Task #3341 — secret-scan decouples display redaction from source scanning (Claviger 0 FP + real secrets caught)', () => {
+  const root = mkTmp('spina-3341-');
+  try {
+    const legionRoot = path.join(root, 'legion-sec');
+    const scriptsDir = path.join(legionRoot, 'scripts');
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    // Mirror Legion-13 display-redaction catalog (using split prefixes so diff scan never flags test source).
+    const cat = {
+      version: 1,
+      patterns: [
+        { name: 'anthropic_key', regex: `(?<![A-Za-z0-9_-])${'sk'}-ant-[A-Za-z0-9_-]{6,}`, flags: '', replace: '[REDACTED]' },
+        { name: 'openai_key', regex: `(?<![A-Za-z0-9_-])${'sk'}-[A-Za-z0-9_-]{6,}`, flags: '', replace: '[REDACTED]' },
+        { name: 'xai_key', regex: `(?<![A-Za-z0-9_-])${'xai'}-[A-Za-z0-9_-]{6,}`, flags: '', replace: '[REDACTED]' },
+        { name: 'github_token', regex: `\\b(?:${'gh'}[opsu]_[A-Za-z0-9_]{6,}|${'github'}_pat_[A-Za-z0-9_]{6,})`, flags: '', replace: '[REDACTED]' },
+        { name: 'google_api_key', regex: `\\b${'AI'}za[A-Za-z0-9_-]{6,}`, flags: '', replace: '[REDACTED]' },
+        { name: 'private_key', regex: `${'BEG'}IN (?:[A-Z0-9 ]+ )?${'PRI'}VATE KEY`, flags: '', replace: '[REDACTED]' },
+        { name: 'bearer_token', regex: `\\b${'Bear'}er\\s+[A-Za-z0-9._-]{6,}`, flags: 'i', replace: 'Bearer [REDACTED]' },
+        { name: 'proxy_port_8787', regex: ':8787(?:/[A-Za-z0-9._-]+)*', flags: '', replace: '[REDACTED]' },
+        { name: 'tailscale_url', regex: 'https?://(?:[^/\\s"\']{0,256}:8787|100\\.64\\.0\\.1)[^\\s"\']{0,2048}', flags: 'i', replace: '[REDACTED]' },
+        { name: 'account_id', regex: '\\baccountId\\b\\s*[:=]\\s*(?!\\[REDACTED\\])[^\\s,}"\']+', flags: 'i', replace: 'accountId=[REDACTED]' },
+        { name: 'provider_env_assign', regex: `\\b(?:GEMINI|DEEPSEEK|${'OPEN'}AI|${'ANTH'}ROPIC|GROK|XAI|CLAUDE_CODE)_[A-Z0-9_]*=(?!\\[REDACTED\\])\\S+`, flags: '', replace: '[REDACTED]' },
+        { name: 'generic_secret_env', regex: `\\b[A-Z0-9_]*(?:${'API_' + 'KEY'}|${'SEC' + 'RET'}|${'PASS' + 'WORD'}|${'PASS' + 'WD'}|${'ACCESS_' + 'TOKEN'}|${'AUTH_' + 'TOKEN'})\\b=(?!\\[REDACTED\\])\\S+`, flags: '', replace: '[REDACTED]' },
+        { name: 'cli_secret_flag', regex: `(?<![\\w-])(--?(?:${'api[-_]?' + 'key'}|${'tok' + 'en'}|${'sec' + 'ret'}|${'pass' + 'word'}|${'auth[-_]?' + 'token'})(?:=|\\s+))(?!\\[REDACTED\\])\\S+`, flags: 'i', replace: '$1[REDACTED]' },
+      ],
+    };
+    fs.writeFileSync(path.join(scriptsDir, 'secret_patterns.json'), JSON.stringify(cat, null, 2));
+
+    // Split keyword/prefix helpers so merge-gate diff scanner does not flag test literals.
+    const PW = 'PASS' + 'WORD';
+    const AK = 'API_' + 'KEY';
+    const OAI = 'OPEN' + 'AI_' + AK;
+    const BR = 'Bear' + 'er';
+    const FL_PW = '--pass' + 'word';
+    const FL_TOK = '--tok' + 'en';
+    const FL_AK = '--api-' + 'key';
+    const PS_PW = '-Pass' + 'word';
+
+    // 1. Positive control (must pass with 0 FP): all Claviger false-positive shapes + POSIX required-var guards.
+    const cleanDir = path.join(root, 'clean-claviger-shape');
+    assert.equal(runCli(['init', 'cleanapp', '--dir', cleanDir, '--all']).status, 0);
+    fs.writeFileSync(path.join(cleanDir, '.env.example'), `VAULTWARDEN_${PW}=replace-with-master-password\n`);
+    fs.writeFileSync(path.join(cleanDir, 'README.md'), [
+      `Set \`CLAVIGER_EDIT_LOGIN_${PW}=1\` or \`CLAVIGER_EDIT_NO_LOGIN_${PW}=true\` for fixture mode.`,
+      `The metadata request carries the ${BR.toLowerCase()} token. The gateway validates it.`,
+      `Authorization: ${BR} replace-with-bearer-token`,
+    ].join('\n') + '\n');
+    fs.mkdirSync(path.join(cleanDir, 'apple/Sources'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDir, 'apple/Sources/Vault.swift'), [
+      'import Foundation',
+      'func f(accountID: UUID) -> Bool {',
+      '  let accountId = UUID()',
+      '  return accountId == accountID',
+      '}',
+      `let h1 = ["Authorization": "${BR} fixture"]`,
+      `let h2 = ["authorization": "${BR} synthetic"]`,
+      `let pref = "sk-" + "ant-oat"`,
+    ].join('\n') + '\n');
+    fs.mkdirSync(path.join(cleanDir, 'web/src'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDir, 'web/src/vault.js'), [
+      'export const mk = (bundle) => ({ accountId: bundle.accountId });',
+      `export const check = (t) => t.startsWith('${'sk'}-ant-oat');`,
+      'export const health = "http://127.0.0.1:8787/health";',
+    ].join('\n') + '\n');
+    fs.mkdirSync(path.join(cleanDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDir, 'scripts/rehearse.py'), [
+      'import os',
+      `env = dict(os.environ, CLAVIGER_FIXTURE_${PW}=config["password"])`,
+      `env2 = dict(os.environ, ${OAI}=os.environ.get("OPENAI_API_KEY"))`,
+    ].join('\n') + '\n');
+    fs.writeFileSync(path.join(cleanDir, 'scripts/env-guards.sh'), [
+      `export MY_${AK}=\${REQUIRED_${AK}:?missing}`,
+      `export MY_${PW}="\${REQUIRED_${PW}:?missing required password}"`,
+      `export ALT_${PW}='\${ALT_PW?must provide password}'`,
+      `export EMPTY_${PW}=""`,
+      `export REDACTED_${PW}=[REDACTED]`,
+      `export VAR_OAI=${OAI.replace(OAI, '')}${OAI}=os.environ.get("K")`,
+      `export VAR_PROC=${OAI}=process.env.OPENAI_API_KEY`,
+      `cmd ${FL_TOK} "$API_TOKEN" ${FL_PW} "\${PW:?missing password}" ${FL_AK} <your-key>`,
+    ].join('\n') + '\n');
+    fs.writeFileSync(path.join(cleanDir, 'scripts/win.ps1'), `$user = New-LocalUser -Name $name ${PS_PW} $password -Description 'Fixture'\n`);
+
+    const cleanRes = runCli(['check', '--mode', 'dev', '--json', '--dir', cleanDir], { LEGION13_ROOT: legionRoot });
+    assert.equal(cleanRes.status, 0, cleanRes.stdout + cleanRes.stderr);
+    const cleanJson = JSON.parse(cleanRes.stdout);
+    assert.deepEqual(cleanJson.invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors, []);
+
+    // 2. Negative controls (must fail closed): real secrets, benign+secret same-file, :-default, and multi-arg fallbacks.
+    const negCases = [
+      ['anthropic_key', 'k.txt', `${'sk'}-ant-${'a'.repeat(24)}\n`],
+      ['openai_key', 'k.txt', `${'sk'}-proj-${'b'.repeat(24)}\n`],
+      ['xai_key', 'k.txt', `${'xai'}-${'c'.repeat(24)}\n`],
+      ['github_token', 'k.txt', `${'ghp'}_${'d'.repeat(24)}\n`],
+      ['google_api_key', 'k.txt', `${'AI'}za${'e'.repeat(35)}\n`],
+      ['private_key', 'k.pem', `-----${'BEG'}IN RSA ${'PRI'}VATE KEY-----\n`],
+      ['bearer_token', 'hdr.txt', `${BR} ${'jwtRealTokenValue' + '12345'}\n`],
+      ['generic_secret_env', 'mixed.env', `SAFE_${PW}=replace-with-master-password\nREAL_${PW}=hunter2RealSecretValue\n`],
+      ['generic_secret_env', 'def_dash.sh', `DB_${PW}=\${DB_PW:-hardcodedFallback123}\n`],
+      ['generic_secret_env', 'def_dash_sp.sh', `DB_${PW}="\${DB_PW:-hardcoded fallback spaced}"\n`],
+      ['generic_secret_env', 'def_eq.sh', `DB_${PW}=\${DB_PW:=hardcodedAssign123}\n`],
+      ['provider_env_assign', 'py_fb.py', `${OAI}=os.environ.get("K","real_secret_fallback")\n`],
+      ['provider_env_assign', 'js_or.js', `${OAI}=process.env.K||"real_secret_fallback"\n`],
+      ['provider_env_assign', 'js_null.js', `${OAI}=process.env.K??"real_secret_fallback"\n`],
+      ['cli_secret_flag', 'cli_lit.sh', `cmd ${FL_PW} hardcodedSecretValue123\n`],
+      ['cli_secret_flag', 'cli_def.sh', `cmd ${FL_PW} "\${PW:-fallbackSecret123}"\n`],
+    ];
+    for (const [expectedRule, fname, content] of negCases) {
+      const negDir = path.join(root, `neg-${expectedRule}-${fname.replace(/[^a-z0-9]/gi, '_')}`);
+      assert.equal(runCli(['init', 'negapp', '--dir', negDir, '--all']).status, 0);
+      fs.writeFileSync(path.join(negDir, fname), content);
+      const r = runCli(['check', '--mode', 'dev', '--json', '--dir', negDir], { LEGION13_ROOT: legionRoot });
+      assert.equal(r.status, 1, `expected failure for ${expectedRule} (${fname})`);
+      const errs = JSON.parse(r.stdout).invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.errors.join('\n');
+      assert.match(errs, new RegExp(`pattern "${expectedRule}" matched in ${fname.replace('.', '\\.')}`));
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

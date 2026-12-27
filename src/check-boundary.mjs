@@ -18,6 +18,90 @@ const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//i;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown|ESObject)\b)|\bas\s+(?:any|unknown|ESObject)\b|<\s*(?:[^>\n]*\b(?:any|unknown|ESObject)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown|ESObject)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
+// Display/log-redaction rules in secret_patterns.json that match benign source identifiers or loopback ports.
+const DISPLAY_ONLY_SECRET_RULE_NAMES = new Set([
+  'account_id',
+  'proxy_port_8787',
+  'tailscale_url',
+]);
+
+// Enforce real secret lengths on source-code scans (matching Legion-13 SECRET_PATTERNS).
+const SOURCE_MIN_LEN_BY_RULE = new Map([
+  ['anthropic_key', 20],
+  ['openai_key', 20],
+  ['xai_key', 20],
+  ['github_token', 20],
+  ['google_api_key', 35],
+  ['bearer_token', 16],
+]);
+
+const ASSIGNMENT_RHS_FILTER_RULES = new Set([
+  'generic_secret_env',
+  'provider_env_assign',
+  'cli_secret_flag',
+]);
+
+const BENIGN_TOGGLE_OR_SENTINEL_RE = /^(?:0|1|true|false|yes|no|on|off|placeholder|changeme|change[-_]me|example|dummy|fixture|synthetic|unset|none|null|nil|todo|tbd|redacted|masked|\[REDACTED\]|<REDACTED>|\*{3,}|x{3,}|\.{3,})$/i;
+const DESCRIPTIVE_PLACEHOLDER_RE = /^(?:replace[-_]with[-_][a-z0-9._-]{2,64}|your[-_][a-z0-9._-]{2,40}[-_]here|insert[-_][a-z0-9._-]{2,40}[-_]here)$/i;
+const ANGLE_OR_MUSTACHE_PLACEHOLDER_RE = /^(?:<[A-Za-z][A-Za-z0-9_.-]{0,63}>|\{\{[A-Za-z_][A-Za-z0-9_.]*\}\})$/;
+// Allows POSIX required-var guards (${VAR:?msg} / ${VAR?msg}); keeps ${VAR:-default} / ${VAR:=default} fail-closed.
+const SHELL_VAR_OR_GUARD_RE = /^(?:\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?\?[^}]*)?\}|%[A-Za-z_][A-Za-z0-9_]*%|\$\([A-Za-z_][A-Za-z0-9_]*\))$/;
+const SPACE_TRUNCATED_REQUIRED_VAR_RE = /^["']\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}"']*$/;
+// Strictly anchored to single-key lookups (rejects fallbacks like `os.environ.get("K","secret")` or `process.env.K||"secret"`).
+const SINGLE_KEY_CODE_LOOKUP_RE = /^(?:(?:os\.(?:environ|getenv)(?:\.get)?|process\.env\.get|ENV\.fetch|System\.getenv|env::var)\(["'][A-Za-z_][A-Za-z0-9_.-]*["']\)|(?:os\.environ|process\.env|ENV)\[["'][A-Za-z_][A-Za-z0-9_.-]*["']\]|process\.env\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\[["'][A-Za-z0-9_.-]+["']\])$/;
+
+function stripBenignTrailingDelimiters(raw) {
+  let s = raw.replace(/[,;`]+$/, '');
+  let openParens = (s.match(/\(/g) || []).length;
+  let closeParens = (s.match(/\)/g) || []).length;
+  while (closeParens > openParens && s.endsWith(')')) {
+    s = s.slice(0, -1);
+    closeParens--;
+  }
+  return s;
+}
+
+function isBenignSecretAssignmentRhs(rawRhs) {
+  let s = stripBenignTrailingDelimiters(rawRhs);
+  if (SPACE_TRUNCATED_REQUIRED_VAR_RE.test(s)) return true;
+  let wasQuoted = false;
+  if (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === '"' || s[0] === "'")) {
+    wasQuoted = true;
+    s = s.slice(1, -1);
+  }
+  if (s === '') return true;
+  if (BENIGN_TOGGLE_OR_SENTINEL_RE.test(s)) return true;
+  if (DESCRIPTIVE_PLACEHOLDER_RE.test(s)) return true;
+  if (ANGLE_OR_MUSTACHE_PLACEHOLDER_RE.test(s)) return true;
+  if (SHELL_VAR_OR_GUARD_RE.test(s)) return true;
+  if (!wasQuoted && SINGLE_KEY_CODE_LOOKUP_RE.test(s)) return true;
+  return false;
+}
+
+function extractAssignmentRhs(ruleName, match) {
+  if (ruleName === 'cli_secret_flag') {
+    if (typeof match[1] === 'string' && match[0].startsWith(match[1])) {
+      return match[0].slice(match[1].length);
+    }
+    const m = match[0].match(/^--?[A-Za-z0-9_-]+(?:=|\s+)(.+)$/);
+    return m ? m[1] : null;
+  }
+  const eq = match[0].indexOf('=');
+  return eq === -1 ? null : match[0].slice(eq + 1);
+}
+
+function isSourceSecretMatch(entry, match) {
+  if (entry.name === 'bearer_token') {
+    const tok = match[0].replace(/^Bearer\s+/i, '');
+    return !DESCRIPTIVE_PLACEHOLDER_RE.test(tok) && !ANGLE_OR_MUSTACHE_PLACEHOLDER_RE.test(tok);
+  }
+  if (ASSIGNMENT_RHS_FILTER_RULES.has(entry.name)) {
+    const rhs = extractAssignmentRhs(entry.name, match);
+    if (rhs !== null && isBenignSecretAssignmentRhs(rhs)) return false;
+  }
+  return true;
+}
+
 function collectJsonStrings(val, out = []) {
   if (typeof val === 'string') out.push(val);
   else if (Array.isArray(val)) for (const x of val) collectJsonStrings(x, out);
@@ -249,6 +333,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     return;
   }
   const compiled = [];
+  let skippedDisplayOnly = 0;
   for (const p of rawPatterns) {
     let pat = typeof p === 'string' ? p : p?.pattern || p?.regex;
     const name = typeof p === 'string' ? 'secret' : p?.name || p?.id || 'secret';
@@ -278,13 +363,22 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): unsupported flag "${badFlag}" in pattern "${name}"`);
       continue;
     }
+    if (DISPLAY_ONLY_SECRET_RULE_NAMES.has(name)) {
+      skippedDisplayOnly++;
+      continue;
+    }
+    const minLen = SOURCE_MIN_LEN_BY_RULE.get(name);
+    if (minLen !== undefined) {
+      pat = pat.replace(/\{(\d+),\}/g, (_, n) => `{${Math.max(Number(n), minLen)},}`);
+    }
     try {
+      flagSet.add('g');
       compiled.push({ name, rx: new RegExp(pat, [...flagSet].join('')) });
     } catch (err) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): failed to compile pattern "${name}": ${err.message}`);
     }
   }
-  if (compiled.length === 0) {
+  if (compiled.length === 0 && skippedDisplayOnly === 0) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): zero compiled patterns in secret_patterns.json');
     return;
   }
@@ -295,7 +389,17 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     if (isBinaryContent(buf)) continue;
     const text = buf.toString('utf8');
     for (const entry of compiled) {
-      if (entry.rx.test(text)) {
+      entry.rx.lastIndex = 0;
+      let matchedRealSecret = false;
+      let m;
+      while ((m = entry.rx.exec(text)) !== null) {
+        if (isSourceSecretMatch(entry, m)) {
+          matchedRealSecret = true;
+          break;
+        }
+        if (m[0].length === 0) entry.rx.lastIndex++;
+      }
+      if (matchedRealSecret) {
         errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "${entry.name}" matched in ${rel}`);
         break;
       }
