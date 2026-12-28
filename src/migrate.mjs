@@ -83,19 +83,24 @@ function extractMochieCapabilities(doc) {
               : {};
     const applicable = [];
     const files = {};
+    const auxiliarySurfaces = {};
     for (const [pk, cell] of Object.entries(cellContainer).sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
-      const plat = mapPlatformKey(pk);
-      if (!plat) continue;
       sourceCells++;
-      emittedCells++;
-      applicable.push(plat);
+      const plat = mapPlatformKey(pk);
       const cellFiles = extractFilesFromCell(cell);
-      if (cellFiles.length > 0) files[plat] = cellFiles;
       const st = String(isPlainObject(cell) ? (cell.status ?? cell.state ?? '') : cell).toLowerCase();
+      const targetKey = plat ?? pk;
+      if (plat) {
+        applicable.push(plat);
+        if (cellFiles.length > 0) files[plat] = cellFiles;
+      } else {
+        auxiliarySurfaces[pk] = { status: st || 'unknown', files: cellFiles };
+      }
+      emittedCells++;
       if (st === 'shipped' || st === 'verified' || st === 'pass' || st === 'done' || st === 'complete') {
         shippedCells++;
       } else if (st && st !== 'na' && st !== 'not_applicable' && st !== 'n/a' && st !== 'unsupported') {
-        openDrifts.push({ capability_id: id, platform: plat, status: st });
+        openDrifts.push({ capability_id: id, platform: targetKey, status: st });
       }
     }
     const finalPlats = applicable.length > 0 ? [...new Set(applicable)] : ['macos', 'ios', 'android', 'web'];
@@ -112,6 +117,7 @@ function extractMochieCapabilities(doc) {
       i18n_prefixes: Array.isArray(raw.i18n_prefixes) ? raw.i18n_prefixes.filter((s) => typeof s === 'string') : [],
       routes: Array.isArray(raw.routes) ? raw.routes.filter((s) => typeof s === 'string') : [],
       files,
+      ...(Object.keys(auxiliarySurfaces).length > 0 ? { auxiliary_surfaces: auxiliarySurfaces } : {}),
     });
   }
 
@@ -216,6 +222,7 @@ export function runMigrate(repoRoot, {
     emitted_cells: res.emitted_cells,
     shipped_cells: res.shipped_cells,
     open_drifts_count: res.open_drifts.length,
+    open_drifts: res.open_drifts,
     written_count: written.length,
     written,
     manifests_preview: write ? undefined : res.manifests.slice(0, 5),

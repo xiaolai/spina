@@ -38,7 +38,7 @@ const INFRA_KINDS = new Set([
   'native_glue',
 ]);
 const VIEW_EXT_RE = /\.(?:swift|kt|ets|xaml|tsx|jsx|vue)$/i;
-const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|androidTest|uiTests?|snapshotTests?|fixtures?|__mocks__)\//i;
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|e2e|androidTest|uiTests?|snapshotTests?|fixtures?|__mocks__)\//i;
 const TEST_FILE_RE = /(?:\.(?:test|spec|stories)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.(?:go|rs))$/i;
 const EXTERNAL_LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|Package\.resolved|Podfile\.lock|oh-package-lock\.json5|spina\.lock)$/;
 const MINIFIED_SKIP_RE = /\.min\.[cm]?js$/i;
@@ -337,32 +337,41 @@ function loadRouteIds(repoRoot, config, errors) {
   return { routesRel, ids: [...new Set(ids)].sort(cmpCodeUnit), exists: true };
 }
 
-function loadCanonicalTokenKeys(repoRoot, invFiles) {
+function loadCanonicalTokenKeys(repoRoot, invFiles, errors = []) {
   const keys = new Set();
   for (const abs of invFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if (rel === 'contracts/tokens.json' || (rel.startsWith('contracts/tokens/') && !rel.startsWith('contracts/tokens/themes/') && rel.endsWith('.json'))) {
       const loaded = readJsonSafe(abs, rel);
-      if (!loaded.ok) continue;
+      if (!loaded.ok) {
+        errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`);
+        continue;
+      }
       for (const k of flattenTokenLeafKeys(loaded.value)) keys.add(k);
     }
   }
   return [...keys].sort(cmpCodeUnit);
 }
 
-function loadCanonicalI18nKeys(repoRoot, invFiles) {
+function loadCanonicalI18nKeys(repoRoot, invFiles, errors = []) {
   const i18nFiles = invFiles
     .map((abs) => ({ abs, rel: path.relative(repoRoot, abs).split(path.sep).join('/') }))
     .filter(({ rel }) => rel.startsWith('contracts/i18n/') && rel.endsWith('.json'))
     .sort((a, b) => cmpCodeUnit(a.rel, b.rel));
   if (i18nFiles.length === 0) return [];
-  const chosen = i18nFiles.find((f) => path.posix.basename(f.rel) === 'en.json') ?? i18nFiles[0];
-  const loaded = readJsonSafe(chosen.abs, chosen.rel);
-  if (!loaded.ok) return [];
-  return [...new Set(flattenI18nLeafKeys(loaded.value))].sort(cmpCodeUnit);
+  const keys = new Set();
+  for (const { abs, rel } of i18nFiles) {
+    const loaded = readJsonSafe(abs, rel);
+    if (!loaded.ok) {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`);
+      continue;
+    }
+    for (const k of flattenI18nLeafKeys(loaded.value)) keys.add(k);
+  }
+  return [...keys].sort(cmpCodeUnit);
 }
 
-function tokenOwnedByGroup(tokenKey, groupSpec) {
+export function tokenOwnedByGroup(tokenKey, groupSpec) {
   const g = String(groupSpec).trim();
   if (!g) return false;
   if (tokenKey === g || tokenKey.startsWith(`${g}.`)) return true;
@@ -487,8 +496,62 @@ function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
     ?? tryResolveCandidate(`${dir}/${subpath}`, relFileSet);
 }
 
+/** State-machine CSS `@import` extractor (zero regex AST parsing). */
+function extractCssImports(raw) {
+  const specs = [];
+  const n = raw.length;
+  let i = 0;
+  while (i < n) {
+    const ch = raw[i];
+    if (ch === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      while (i < n) {
+        if (raw[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        if (raw[i++] === q) break;
+      }
+      continue;
+    }
+    if (ch === '@' && raw.slice(i, i + 7).toLowerCase() === '@import' && (i + 7 >= n || /[\s"'(/]/.test(raw[i + 7]))) {
+      i += 7;
+      while (i < n && /\s/.test(raw[i])) i++;
+      if (raw.slice(i, i + 4).toLowerCase() === 'url(') {
+        i += 4;
+        while (i < n && /\s/.test(raw[i])) i++;
+        if (raw[i] === '"' || raw[i] === "'") {
+          const q = raw[i++];
+          const s = i;
+          while (i < n && raw[i] !== q) { if (raw[i] === '\\' && i + 1 < n) i += 2; else i++; }
+          specs.push(raw.slice(s, i));
+          if (i < n) i++;
+        } else {
+          const s = i;
+          while (i < n && raw[i] !== ')' && !/\s/.test(raw[i])) i++;
+          specs.push(raw.slice(s, i));
+        }
+      } else if (raw[i] === '"' || raw[i] === "'") {
+        const q = raw[i++];
+        const s = i;
+        while (i < n && raw[i] !== q) { if (raw[i] === '\\' && i + 1 < n) i += 2; else i++; }
+        specs.push(raw.slice(s, i));
+        if (i < n) i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  return specs;
+}
+
 /**
- * Build reverse static import graph across JS/TS/TSX/JSX/MJS/CJS/ETS files using TS 5.9.3 AST.
+ * Build reverse static import graph across JS/TS/TSX/JSX/MJS/CJS/ETS/CSS files using TS 5.9.3 AST
+ * plus state-machine CSS `@import` extraction.
  * Returns `{ reverseDeps: Map<targetRel, Set<importerRel>>, forwardDeps: Map<importerRel, Set<targetRel>>, importedByProd: Set<rel> }`.
  */
 export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], directCapMap = new Map(), allRepoFiles = null } = {}) {
@@ -499,7 +562,9 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
   const importedByProd = new Set();
 
   for (const rel of relFiles) {
-    if (!isJsAstPath(rel) || isDeclarationFile(rel) || MINIFIED_SKIP_RE.test(rel)) continue;
+    const isCss = rel.toLowerCase().endsWith('.css');
+    const isJs = isJsAstPath(rel) && !isDeclarationFile(rel) && !MINIFIED_SKIP_RE.test(rel);
+    if (!isJs && !isCss) continue;
     if (rel.includes('/node_modules/')) continue;
     const abs = path.join(repoRoot, rel);
     let raw;
@@ -508,27 +573,27 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
     } catch {
       continue;
     }
-    let facts;
-    try {
-      facts = extractJsAstFacts(rel, raw);
-    } catch {
-      continue;
+    let specifiers;
+    if (isCss) {
+      specifiers = extractCssImports(raw);
+    } else {
+      try {
+        specifiers = extractJsAstFacts(rel, raw).runtimeImports.map((imp) => imp.specifier);
+      } catch {
+        continue;
+      }
     }
     const isProd = !isTestOnlyPath(rel);
     let targets = forwardDeps.get(rel);
     if (!targets) { targets = new Set(); forwardDeps.set(rel, targets); }
-    for (const imp of facts.runtimeImports) {
-      const resolved = resolveImportSpecifier(rel, imp.specifier, relFileSet, pkgMap);
+    for (const spec of specifiers) {
+      const resolved = resolveImportSpecifier(rel, spec, relFileSet, pkgMap);
       if (!resolved || resolved === rel) continue;
       targets.add(resolved);
       let rev = reverseDeps.get(resolved);
       if (!rev) { rev = new Set(); reverseDeps.set(resolved, rev); }
       rev.add(rel);
-      if (isProd && (directCapMap.has(rel) || !sharedRoots.some((r) => isUnderRoot(rel, r)))) {
-        importedByProd.add(resolved);
-      } else if (isProd) {
-        importedByProd.add(resolved);
-      }
+      if (isProd) importedByProd.add(resolved);
     }
   }
   return { reverseDeps, forwardDeps, importedByProd };
@@ -687,7 +752,8 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
       continue;
     }
     if (inShared) {
-      if (isJsAstPath(rel) && !isDeclarationFile(rel) && !MINIFIED_SKIP_RE.test(rel)) {
+      const isGraphTracked = (isJsAstPath(rel) && !isDeclarationFile(rel) && !MINIFIED_SKIP_RE.test(rel)) || rel.toLowerCase().endsWith('.css');
+      if (isGraphTracked) {
         const res = resolveSharedPrimitiveOwners(rel, reverseDeps, directFileCaps, fanoutCap);
         sharedResolutions[rel] = res;
         fileDisposition.set(rel, {
@@ -728,12 +794,12 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
 
   // Check token, i18n, and route ownership closure.
   const allCapsList = [...caps.values()];
-  const tokenKeys = loadCanonicalTokenKeys(repoRoot, inv.files);
+  const tokenKeys = loadCanonicalTokenKeys(repoRoot, inv.files, errors);
   const unmappedTokens = [];
   if (allCapsList.length > 0 || ownCfg.enabled) {
     for (const tk of tokenKeys) {
       const owned = allCapsList.some((c) => c.token_groups.some((g) => tokenOwnedByGroup(tk, g)));
-      if (!owned && !caps.has('DESIGN_SYSTEM')) {
+      if (!owned) {
         unmappedTokens.push(tk);
       }
     }
@@ -742,7 +808,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     }
   }
 
-  const i18nKeys = loadCanonicalI18nKeys(repoRoot, inv.files);
+  const i18nKeys = loadCanonicalI18nKeys(repoRoot, inv.files, errors);
   const unmappedI18n = [];
   if (allCapsList.length > 0 || ownCfg.enabled) {
     for (const ik of i18nKeys) {
@@ -778,6 +844,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     shared_ui_roots: sharedRoots,
     fanout_cap: fanoutCap,
     capabilities: caps,
+    direct_file_caps: directFileCaps,
     file_dispositions: fileDisposition,
     shared_resolutions: sharedResolutions,
     reverse_deps: reverseDeps,

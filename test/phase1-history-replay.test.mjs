@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { rejectBannedCommitTrailers } from '../src/ui-bookkeeping.mjs';
+import { runMigrate } from '../src/migrate.mjs';
+import { buildReverseImportGraph, resolveSharedPrimitiveOwners } from '../src/ownership.mjs';
+import { inventoryRepo } from '../src/hash.mjs';
+import { runCheck } from '../src/check.mjs';
+
+const MC_ROOT = '/Users/joker/github/xiaolai/myprojects/mochie/clients';
+const CL_ROOT = '/Users/joker/github/xiaolai/myprojects/claviger/main';
+const TON_ROOT = '/Users/joker/github/xiaolai/myprojects/tonus/main';
+
+test('history replay: real mochie-clients os_hig_only GTK4 removal commit is rejected', { skip: !fs.existsSync(MC_ROOT) }, () => {
+  const raw = execFileSync('git', ['-C', MC_ROOT, 'log', '-n', '300', '--grep=os_hig_only', '--format=%B%x00'], { encoding: 'utf8' });
+  const msgs = raw.split('\0').map((s) => s.trim()).filter(Boolean);
+  const gtkCommit = msgs.find((m) => /New Topic UI controls/i.test(m));
+  assert.ok(gtkCommit, 'expected historical GTK4 New Topic os_hig_only commit in mochie-clients');
+  const res = rejectBannedCommitTrailers([gtkCommit]);
+  assert.equal(res.ok, false);
+  assert.ok(res.violations.some((v) => v.code === 'ERR_BANNED_WAIVER_TRAILER'));
+});
+
+test('history replay: real mochie-clients & claviger ledgers migrate with zero dropped cells and preserved drifts', { skip: !fs.existsSync(MC_ROOT) || !fs.existsSync(CL_ROOT) }, () => {
+  const mc = runMigrate(MC_ROOT, { fromMochieLedger: path.join(MC_ROOT, 'contracts/feature-parity-ledger.json'), write: false });
+  assert.equal(mc.ok, true);
+  assert.equal(mc.reconciled, true);
+  assert.equal(mc.source_caps, 227);
+  assert.equal(mc.emitted_caps, 227);
+  assert.equal(mc.source_cells, 2043); // 227 * 9 (8 client surfaces + backend auxiliary surface)
+  assert.equal(mc.emitted_cells, 2043);
+  assert.equal(mc.open_drifts.length, mc.open_drifts_count);
+  assert.ok(mc.open_drifts_count > 0);
+
+  const cl = runMigrate(CL_ROOT, { fromCapabilityLedger: path.join(CL_ROOT, 'contracts/capability-ledger.json'), write: false });
+  assert.equal(cl.ok, true);
+  assert.equal(cl.reconciled, true);
+  assert.equal(cl.source_caps, 29);
+  assert.equal(cl.emitted_caps, 29);
+  assert.equal(cl.source_cells, 290);
+  assert.equal(cl.emitted_cells, 290);
+  assert.equal(cl.open_drifts.length, cl.open_drifts_count);
+});
+
+test('history replay: real mochie-ui Card.tsx and tailwind.css resolve transitively via reverse import graph', { skip: !fs.existsSync(MC_ROOT) }, () => {
+  const inv = inventoryRepo(MC_ROOT);
+  const allRels = inv.files.map((f) => path.relative(MC_ROOT, f).split(path.sep).join('/'));
+  const rels = allRels.filter((r) => r.startsWith('packages/mochie-ui/src/') || r.startsWith('web/src/') || r.startsWith('linux/nsh/src/'));
+  const ledger = JSON.parse(fs.readFileSync(path.join(MC_ROOT, 'contracts/feature-parity-ledger.json'), 'utf8'));
+  const direct = new Map();
+  for (const cap of ledger.capabilities) {
+    for (const cell of Object.values(cap.surfaces || {})) {
+      for (const k of ['view_evidence', 'evidence']) {
+        for (const item of cell[k] || []) {
+          const f = typeof item === 'string' ? item : item?.file;
+          if (typeof f === 'string') {
+            if (!direct.has(f)) direct.set(f, new Set());
+            direct.get(f).add(cap.id);
+          }
+        }
+      }
+    }
+  }
+  const { reverseDeps } = buildReverseImportGraph(MC_ROOT, rels, {
+    sharedRoots: ['packages/mochie-ui/src'],
+    directCapMap: direct,
+    allRepoFiles: allRels,
+  });
+  const card = resolveSharedPrimitiveOwners('packages/mochie-ui/src/components/Card.tsx', reverseDeps, direct, 5);
+  assert.equal(card.status, 'design_system');
+  assert.deepEqual(card.capabilities, ['DESIGN_SYSTEM']);
+  assert.equal(card.fanout_capped, true);
+  assert.ok(card.reached_capabilities.length > 5);
+
+  const tailwindImporters = reverseDeps.get('packages/mochie-ui/src/styles/tailwind.css');
+  assert.ok(tailwindImporters && tailwindImporters.has('web/src/styles/app.css'), 'expected CSS @import reverse edge app.css -> tailwind.css');
+});
+
+test('history replay: unmodified tonus stays backward-compatible under Phase 1', { skip: !fs.existsSync(TON_ROOT) }, () => {
+  const res = runCheck(TON_ROOT, { mode: 'dev', skipEvidence: true });
+  assert.equal(res.ok, true, res.errors.join('; '));
+  for (const inv of ['INV_UI_OWNERSHIP_COMPLETE', 'INV_JOURNAL_APPEND_ONLY', 'INV_UI_CHANGE_ACCOUNTED', 'INV_NO_FAKE_WAIVER']) {
+    assert.equal(res.invariants[inv].verdict, 'NOT_APPLICABLE');
+  }
+});

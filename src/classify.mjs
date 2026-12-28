@@ -27,6 +27,7 @@ import {
   isExternalLockfile,
   isGeneratedManagedPath,
   isTestOnlyPath,
+  tokenOwnedByGroup,
 } from './ownership.mjs';
 import { isPixelOnlyTuiExempt } from './ui-bookkeeping.mjs';
 import { isPlainObject } from './utils.mjs';
@@ -134,15 +135,25 @@ function collectGitDiffEntries(repoRoot, baseSha, headSha, includeWorkingTree, e
       const ent = sp[i];
       if (!ent || ent.length < 4) continue;
       const code = ent.slice(0, 2);
-      const rawP = ent.slice(3);
-      if ((code.includes('R') || code.includes('C')) && i + 1 < sp.length) i++;
-      const rel = strip(rawP);
-      if (!rel) continue;
-      const nr = normPosix(rel);
+      const x = code[0];
+      const y = code[1];
+      const newRel = strip(ent.slice(3));
+      if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+        const oldRel = i + 1 < sp.length ? strip(sp[++i]) : null;
+        if (oldRel && (x === 'R' || y === 'R')) {
+          const oldNorm = normPosix(oldRel);
+          if (map.get(oldNorm) === 'A') map.delete(oldNorm);
+          else map.set(oldNorm, 'D');
+        }
+        if (newRel) map.set(normPosix(newRel), 'A');
+        continue;
+      }
+      if (!newRel) continue;
+      const nr = normPosix(newRel);
       const existsNow = fs.existsSync(path.join(repoRoot, nr));
-      if (code === '??') {
-        if (!map.has(nr)) map.set(nr, 'A');
-      } else if (!existsNow) {
+      if (code === '??' || x === 'A' || y === 'A') {
+        map.set(nr, 'A');
+      } else if (x === 'D' || y === 'D' || !existsNow) {
         if (map.get(nr) === 'A') map.delete(nr);
         else map.set(nr, 'D');
       } else if (!map.has(nr)) {
@@ -251,12 +262,14 @@ export function collapseWhitespacePreservingStrings(src, { lang = 'c' } = {}) {
   return tokens.join('\x1f');
 }
 
-/** State-machine CSS normalizer: strips comments & insignificant whitespace; preserves strings/selectors/values. */
+/** State-machine CSS normalizer: strips comments & collapses whitespace; preserves BOM-safety and descendant combinators. */
 export function normalizeCss(src) {
   const tokens = [];
   const n = src.length;
   let i = 0;
   let pendingSpace = false;
+  const NO_SPACE_PUNCT = new Set(['{', '}', ';', ',', ':']);
+  const isCssWs = (c) => /\s/.test(c) || c === '\uFEFF';
   while (i < n) {
     const ch = src[i];
     if (ch === '/' && src[i + 1] === '*') {
@@ -266,11 +279,13 @@ export function normalizeCss(src) {
       pendingSpace = true;
       continue;
     }
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f') {
+    if (isCssWs(ch)) {
       i++;
       pendingSpace = true;
       continue;
     }
+    const prevTok = tokens.length > 0 ? tokens[tokens.length - 1] : '';
+    const needSpace = pendingSpace && tokens.length > 0 && !NO_SPACE_PUNCT.has(prevTok) && prevTok !== '(';
     if (ch === '"' || ch === "'") {
       const q = ch;
       const start = i++;
@@ -278,24 +293,23 @@ export function normalizeCss(src) {
         if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
         if (src[i++] === q) break;
       }
-      if (pendingSpace && tokens.length > 0 && !/[:;,{}()>+~]$/.test(tokens[tokens.length - 1])) tokens.push(' ');
+      if (needSpace) tokens.push(' ');
       tokens.push(src.slice(start, i));
       pendingSpace = false;
       continue;
     }
     if (ch === '{' || ch === '}' || ch === ':' || ch === ';' || ch === ',' || ch === '(' || ch === ')') {
-      if (ch === ';' && tokens[tokens.length - 1] === ';') { i++; pendingSpace = false; continue; }
+      if (ch === ';' && prevTok === ';') { i++; pendingSpace = false; continue; }
+      if (ch === '(' && needSpace) tokens.push(' ');
       tokens.push(ch);
       pendingSpace = false;
       i++;
       continue;
     }
     const start = i;
-    while (i < n && !/[\s{}:;,()"']/.test(src[i]) && !(src[i] === '/' && src[i + 1] === '*')) i++;
+    while (i < n && !isCssWs(src[i]) && !'{}:;,()"'.includes(src[i]) && src[i] !== "'" && !(src[i] === '/' && src[i + 1] === '*')) i++;
     const word = src.slice(start, i);
-    if (pendingSpace && tokens.length > 0 && !/[:;,{}()]$/.test(tokens[tokens.length - 1])) {
-      tokens.push(' ');
-    }
+    if (needSpace) tokens.push(' ');
     tokens.push(word);
     pendingSpace = false;
   }
@@ -484,6 +498,9 @@ export function normalizeJsTs(rel, src) {
 
   const serializeNode = (node) => {
     if (!node) return '';
+    if (ts.isExpressionWithTypeArguments(node)) {
+      return `EXT(${serializeNode(node.expression)})`;
+    }
     if (
       ts.isTypeAliasDeclaration(node)
       || ts.isInterfaceDeclaration(node)
@@ -548,6 +565,7 @@ export function normalizeJsTs(rel, src) {
     }
     const children = [];
     const skipTypeChildren = (child) => {
+      if (ts.isExpressionWithTypeArguments(child)) return true;
       if (ts.isTypeNode(child) || ts.isTypeParameterDeclaration(child)) return false;
       if (ts.isHeritageClause(child) && child.token === ts.SyntaxKind.ImplementsKeyword) return false;
       if (child.kind === ts.SyntaxKind.ExclamationToken && ts.isParameter(node)) return false;
@@ -562,7 +580,7 @@ export function normalizeJsTs(rel, src) {
     }
     // Emit AST-semantic child list ignoring SyntaxList wrappers, type nodes, and trivia tokens.
     const emitSub = (ch) => {
-      if (ch.kind === ts.SyntaxKind.TypeReference || ts.isTypeNode(ch) || ts.isTypeParameterDeclaration(ch)) return;
+      if (!ts.isExpressionWithTypeArguments(ch) && (ch.kind === ts.SyntaxKind.TypeReference || ts.isTypeNode(ch) || ts.isTypeParameterDeclaration(ch))) return;
       if (ch.kind === ts.SyntaxKind.SyntaxList) {
         for (const sub of ch.getChildren(sf)) emitSub(sub);
         return;
@@ -639,14 +657,27 @@ export function normalizeSourceForDiff(rel, raw) {
   return { tier: 'raw_fail_closed', normalized: raw, runtimeExports: new Set(), jsonObj: null };
 }
 
+function flattenLeafKeysForDiff(obj, prefix, target) {
+  if (isPlainObject(obj)) {
+    const keys = Object.keys(obj).sort(cmpCodeUnit);
+    if (keys.length === 0) { if (prefix) target.push(prefix); return; }
+    for (const k of keys) {
+      const next = prefix ? `${prefix}.${k}` : k;
+      flattenLeafKeysForDiff(obj[k], next, target);
+    }
+    return;
+  }
+  if (prefix) target.push(prefix);
+}
+
 function diffJsonLeafPaths(a, b, prefix = '', out = { added: [], deleted: [], changed: [] }) {
   if (a === b) return out;
   if (isPlainObject(a) && isPlainObject(b)) {
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (const k of [...keys].sort(cmpCodeUnit)) {
       const next = prefix ? `${prefix}.${k}` : k;
-      if (!Object.hasOwn(a, k)) out.added.push(next);
-      else if (!Object.hasOwn(b, k)) out.deleted.push(next);
+      if (!Object.hasOwn(a, k)) flattenLeafKeysForDiff(b[k], next, out.added);
+      else if (!Object.hasOwn(b, k)) flattenLeafKeysForDiff(a[k], next, out.deleted);
       else diffJsonLeafPaths(a[k], b[k], next, out);
     }
     return out;
@@ -655,6 +686,25 @@ function diffJsonLeafPaths(a, b, prefix = '', out = { added: [], deleted: [], ch
     out.changed.push(prefix || '$');
   }
   return out;
+}
+
+function extractRouteIdSet(doc) {
+  const ids = new Set();
+  const list = Array.isArray(doc) ? doc : (isPlainObject(doc) && Array.isArray(doc.routes) ? doc.routes : null);
+  if (list) {
+    for (const r of list) {
+      if (typeof r === 'string' && r.trim()) ids.add(r.trim());
+      else if (isPlainObject(r) && typeof r.id === 'string' && r.id.trim()) ids.add(r.id.trim());
+      else if (isPlainObject(r) && typeof r.name === 'string' && r.name.trim()) ids.add(r.name.trim());
+    }
+    return ids;
+  }
+  if (isPlainObject(doc)) {
+    for (const k of Object.keys(doc)) {
+      if (!k.startsWith('$') && k !== 'schema' && k !== 'schema_version' && k !== 'version') ids.add(k);
+    }
+  }
+  return ids;
 }
 
 function extractTokenGroupFromKey(keyPath) {
@@ -731,6 +781,9 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
   }
 
   const errors = [];
+  for (const ge of graph.errors ?? []) {
+    if (!ge.startsWith('ERR_UNMAPPED_SURFACE_FILE:')) errors.push(ge);
+  }
   const fileResults = [];
   const changedPlatforms = new Set();
   const touchedCaps = new Map(); // capId -> { taxonomy: Set, platforms: Set, files: Set, changedTokenGroups: Set, behaviorUnproven: boolean }
@@ -786,8 +839,12 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       continue;
     }
 
-    // Stage 1: Ownership Graph lookup.
-    const disp = graph.file_dispositions.get(rel);
+    // Stage 1: Ownership Graph lookup (fall back to manifest direct_file_caps for deleted files!).
+    const rawDisp = graph.file_dispositions.get(rel);
+    const deletedCaps = status === 'D' && graph.direct_file_caps?.has(rel)
+      ? [...graph.direct_file_caps.get(rel)].sort(cmpCodeUnit)
+      : null;
+    const disp = rawDisp ?? (deletedCaps ? { disposition: 'capability_mapped', capabilities: deletedCaps, platforms: platformForPath(rel, config) } : undefined);
     const inSurface = graph.surface_roots.some((r) => rel === r || rel.startsWith(`${r}/`));
     if (isTestOnlyPath(rel) && (!disp || disp.disposition === 'test_only')) {
       fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'test_only', classification: 'AUTO_EXEMPT', capabilities: [] });
@@ -849,9 +906,11 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
     const tokenGroups = [];
     if (JSON_EXT_RE.test(rel) && (beforeNorm.jsonObj !== null || afterNorm.jsonObj !== null)) {
       jsonDiff = diffJsonLeafPaths(beforeNorm.jsonObj ?? {}, afterNorm.jsonObj ?? {});
-      if (rel === routesRel) {
-        diffFacts.added_routes += jsonDiff.added.length;
-        diffFacts.deleted_routes += jsonDiff.deleted.length;
+      if (rel === routesRel || /^contracts\/(?:faber\.)?routes[^/]*\.json$/.test(rel)) {
+        const beforeRoutes = extractRouteIdSet(beforeNorm.jsonObj ?? {});
+        const afterRoutes = extractRouteIdSet(afterNorm.jsonObj ?? {});
+        for (const id of afterRoutes) if (!beforeRoutes.has(id)) diffFacts.added_routes++;
+        for (const id of beforeRoutes) if (!afterRoutes.has(id)) diffFacts.deleted_routes++;
       }
       if (rel.startsWith('contracts/i18n/')) {
         diffFacts.added_i18n_keys += jsonDiff.added.length;
@@ -887,7 +946,7 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       } else if (/^contracts\/tokens/.test(rel)) {
         const changedKeys = jsonDiff ? [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed] : [];
         capIds = [...graph.capabilities.values()]
-          .filter((c) => changedKeys.some((k) => c.token_groups.some((g) => k === g || k.startsWith(`${g}.`))))
+          .filter((c) => changedKeys.some((k) => c.token_groups.some((g) => tokenOwnedByGroup(k, g))))
           .map((c) => c.id);
         if (capIds.length === 0) capIds = ['DESIGN_SYSTEM'];
       }

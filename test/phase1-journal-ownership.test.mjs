@@ -586,10 +586,128 @@ test('migrate: reconciles counts & cells exactly and writes sharded capability m
     assert.equal(dry.open_drifts_count, 1);
     const wr = runMigrate(root, { fromMochieLedger: lp, write: true });
     assert.equal(wr.ok, true);
+    assert.equal(wr.open_drifts.length, 1);
+    assert.equal(wr.open_drifts[0].capability_id, 'AUTH-001');
+    assert.equal(wr.open_drifts[0].platform, 'android');
     assert.ok(fs.existsSync(path.join(root, 'contracts/capabilities/AUTH-001.json')));
     assert.ok(fs.existsSync(path.join(root, 'contracts/capabilities/CHAT-002.json')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('audit regressions: CSS BOM + descendant combinator, TS extends, route-array delete, multi-cap closure, sibling locale, DESIGN_SYSTEM token leak, deleted file owner, staged rename/add, unreadable contract', () => {
+  // 1. CSS UTF-8 BOM must not hang & descendant combinator after ) must survive
+  const bomCss = '\uFEFF.stage:not([data-mode="light"]) .glow { color: red; }';
+  const joinedCss = '.stage:not([data-mode="light"]).glow { color: red; }';
+  assert.notEqual(normalizeCss(bomCss), normalizeCss(joinedCss));
+
+  // 2. TS class extends superclass change must survive ts_ast normalization
+  const c1 = normalizeJsTs('ErrorBoundary.tsx', 'export class ErrorBoundary extends React.Component { render() { return null; } }');
+  const c2 = normalizeJsTs('ErrorBoundary.tsx', 'export class ErrorBoundary extends React.PureComponent { render() { return null; } }');
+  assert.notEqual(c1.normalized, c2.normalized);
+
+  // 3. Multi-capability closure isolates capabilities (closing AUTH-001 keeps CHAT-002 OPEN)
+  const root = minimalPhase1Repo();
+  try {
+    const cfg = loadSpinaConfig(root).config;
+    const proj = projectJournal(root, cfg, {
+      events: [
+        {
+          schema_version: 1,
+          event_id: '20261228T010000Z-0000000000000001',
+          idempotency_key: `sha256:${'a'.repeat(64)}`,
+          kind: 'ui_change',
+          created_at: '2026-12-28T01:00:00Z',
+          origin_platforms: ['macos'],
+          capability_ids: ['AUTH-001', 'CHAT-002'],
+          required_platforms: ['android'],
+          taxonomy: ['flow_interaction'],
+          summary: 'Multi-cap change',
+        },
+        {
+          schema_version: 1,
+          event_id: '20261228T020000Z-0000000000000002',
+          idempotency_key: `sha256:${'b'.repeat(64)}`,
+          kind: 'platform_closure',
+          created_at: '2026-12-28T02:00:00Z',
+          origin_platforms: ['android'],
+          capability_ids: ['AUTH-001'],
+          closes_events: ['20261228T010000Z-0000000000000001'],
+          view_blobs: { 'android/Auth.kt': 'c'.repeat(64) },
+          summary: 'Android closes AUTH-001 only',
+        },
+      ],
+      now: new Date('2026-12-28T03:00:00Z'),
+    });
+    assert.equal(proj.open_obligations.some((o) => o.capability_id === 'AUTH-001'), false);
+    assert.equal(proj.open_obligations.some((o) => o.capability_id === 'CHAT-002'), true);
+
+    // 4. DESIGN_SYSTEM manifest must NOT silence unowned tokens; sibling locale unowned key MUST fail
+    wf(root, 'contracts/i18n/ja.json', JSON.stringify({ settings: { title: '設定' } }, null, 2));
+    wf(root, 'contracts/tokens.json', JSON.stringify({
+      ...JSON.parse(fs.readFileSync(path.join(root, 'contracts/tokens.json'), 'utf8')),
+      motion: { fast: { $type: 'duration', $value: '120ms' } },
+    }, null, 2));
+    const og = buildOwnershipGraph(root, cfg, { mode: 'dev' });
+    assert.equal(og.ok, false);
+    assert.ok(og.unmapped_tokens.some((t) => t.startsWith('motion.')));
+    assert.ok(og.unmapped_i18n_keys.includes('settings.title'));
+
+    // 5. E2E directory auto-classifies as test_only
+    wf(root, 'web/e2e/capture.mjs', 'export default true;\n');
+    const ogE2e = buildOwnershipGraph(root, cfg, { mode: 'dev' });
+    assert.equal(ogE2e.file_dispositions.get('web/e2e/capture.mjs').disposition, 'test_only');
+
+    // 6. Malformed tokens.json fails closed instead of returning 0 tokens
+    wf(root, 'contracts/tokens.json', '{ broken json');
+    const ogBad = buildOwnershipGraph(root, cfg, { mode: 'dev' });
+    assert.equal(ogBad.ok, false);
+    assert.ok(ogBad.errors.some((e) => e.includes('invalid JSON')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // 7. Route-array deletion increments deleted_routes, deleted UI file keeps capability owner, staged add sets added_files
+  const r2 = minimalPhase1Repo();
+  try {
+    const cfg = loadSpinaConfig(r2).config;
+    const base = git(r2, 'rev-parse', 'HEAD');
+    wf(r2, 'contracts/routes.json', JSON.stringify({ routes: [] }, null, 2) + '\n');
+    fs.unlinkSync(path.join(r2, 'web/src/ComposerShell.tsx'));
+    wf(r2, 'web/src/NewStyle.css', '.a { color: red; }\n');
+    git(r2, 'add', 'web/src/NewStyle.css');
+    // Unowned nested i18n removal
+    wf(r2, 'contracts/i18n/en.json', JSON.stringify({}, null, 2) + '\n');
+    const cls = runClassify(r2, cfg, { base, head: 'HEAD', includeWorkingTree: true });
+    assert.equal(cls.diff_facts.deleted_routes, 1);
+    assert.equal(cls.diff_facts.deleted_i18n_keys, 1);
+    const delEntry = cls.files.find((f) => f.path === 'web/src/ComposerShell.tsx');
+    assert.deepEqual(delEntry.capabilities, ['UI-CMP-01']);
+    const stagedAdd = cls.files.find((f) => f.path === 'web/src/NewStyle.css');
+    assert.equal(stagedAdd.status, 'A');
+  } finally {
+    fs.rmSync(r2, { recursive: true, force: true });
+  }
+
+  // 8. Shared CSS reverse-import graph resolves @import chains
+  const r3 = minimalPhase1Repo();
+  try {
+    const cfg = loadSpinaConfig(r3).config;
+    wf(r3, 'packages/shared-ui/package.json', JSON.stringify({
+      name: '@demo/shared-ui',
+      exports: { './theme.css': './src/theme.css' },
+    }, null, 2));
+    wf(r3, 'packages/shared-ui/src/theme.css', ':root { --x: 1; }\n');
+    wf(r3, 'web/src/app.css', '@import "@demo/shared-ui/theme.css";\n');
+    const capPath = path.join(r3, 'contracts/capabilities/UI-CMP-01.json');
+    const cap = JSON.parse(fs.readFileSync(capPath, 'utf8'));
+    cap.files.web.push('web/src/app.css');
+    wf(r3, 'contracts/capabilities/UI-CMP-01.json', JSON.stringify(cap, null, 2));
+    const g = buildOwnershipGraph(r3, cfg, { mode: 'dev' });
+    assert.deepEqual(g.shared_resolutions['packages/shared-ui/src/theme.css'].capabilities, ['UI-CMP-01']);
+  } finally {
+    fs.rmSync(r3, { recursive: true, force: true });
   }
 });
 

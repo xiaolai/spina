@@ -635,67 +635,71 @@ export function projectJournal(repoRoot, config, {
     const overdue = nowDate.getTime() > Date.parse(dueIso);
 
     for (const plat of reqPlatforms) {
-      let closingEvent = null;
-      for (const cl of closures) {
-        const cites = Array.isArray(cl.closes_events) && cl.closes_events.includes(ev.event_id) ? 1 : 0;
-        const pMatch = Array.isArray(cl.origin_platforms) && cl.origin_platforms.includes(plat) ? 1 : 0;
-        const cMatch = Array.isArray(cl.capability_ids) && cl.capability_ids.some((c) => ev.capability_ids.includes(c)) ? 1 : 0;
-        const evidenceOk = isPlainObject(cl.view_blobs) ? 1 : 0;
-        if (obligationClosedByClosure(1, pMatch, cMatch, cites, evidenceOk) === 1) {
-          closingEvent = cl;
-          break;
-        }
-      }
-      if (!closingEvent) {
-        for (const vr of variances) {
-          const cites = Array.isArray(vr.closes_events) && vr.closes_events.includes(ev.event_id) ? 1 : 0;
-          const targets = Array.isArray(vr.target_platforms) ? vr.target_platforms : (Array.isArray(vr.origin_platforms) ? vr.origin_platforms : []);
-          const pMatch = targets.includes(plat) ? 1 : 0;
-          const cMatch = Array.isArray(vr.capability_ids) && vr.capability_ids.some((c) => ev.capability_ids.includes(c)) ? 1 : 0;
-          if (obligationClosedByClosure(1, pMatch, cMatch, cites, 1) === 1) {
-            closingEvent = vr;
+      const capIds = Array.isArray(ev.capability_ids) && ev.capability_ids.length > 0 ? ev.capability_ids : ['DESIGN_SYSTEM'];
+      for (const capId of capIds) {
+        let closingEvent = null;
+        for (const cl of closures) {
+          const cites = Array.isArray(cl.closes_events) && cl.closes_events.includes(ev.event_id) ? 1 : 0;
+          const pMatch = Array.isArray(cl.origin_platforms) && cl.origin_platforms.includes(plat) ? 1 : 0;
+          const cMatch = Array.isArray(cl.capability_ids) && cl.capability_ids.includes(capId) ? 1 : 0;
+          const evidenceOk = isPlainObject(cl.view_blobs) ? 1 : 0;
+          if (obligationClosedByClosure(1, pMatch, cMatch, cites, evidenceOk) === 1) {
+            closingEvent = cl;
             break;
           }
         }
-      }
-      if (closingEvent) {
-        closedObligations.push({
-          event_id: ev.event_id,
-          platform: plat,
-          closed_by: closingEvent.event_id,
-          closed_kind: closingEvent.kind,
-          capability_ids: ev.capability_ids,
-        });
-        if (closingEvent.kind === 'platform_closure') {
-          if (!isPlainObject(closingEvent.view_blobs) || Object.keys(closingEvent.view_blobs).length === 0) {
-            missingViewEvidence.push({ event_id: closingEvent.event_id, platform: plat, capability_ids: ev.capability_ids });
-          }
-          const faberHash = closingEvent.evidence_refs?.faber_render_sha256 ?? null;
-          if (!faberHash || (evidenceIdx.supplied && !evidenceIdx.digests.has(faberHash))) {
-            missingVisualProofs.push({ event_id: closingEvent.event_id, platform: plat, capability_ids: ev.capability_ids, faber_render_sha256: faberHash });
+        if (!closingEvent) {
+          for (const vr of variances) {
+            const cites = Array.isArray(vr.closes_events) && vr.closes_events.includes(ev.event_id) ? 1 : 0;
+            const targets = Array.isArray(vr.target_platforms) ? vr.target_platforms : (Array.isArray(vr.origin_platforms) ? vr.origin_platforms : []);
+            const pMatch = targets.includes(plat) ? 1 : 0;
+            const cMatch = Array.isArray(vr.capability_ids) && vr.capability_ids.includes(capId) ? 1 : 0;
+            if (obligationClosedByClosure(1, pMatch, cMatch, cites, 1) === 1) {
+              closingEvent = vr;
+              break;
+            }
           }
         }
-      } else {
-        const entry = {
-          event_id: ev.event_id,
-          platform: plat,
-          capability_id: ev.capability_ids[0],
-          capability_ids: ev.capability_ids,
-          taxonomy: ev.taxonomy ?? [],
-          origin_platforms: ev.origin_platforms ?? [],
-          origin_input_blobs: ev.input_blobs ?? {},
-          spec_refs: ev.spec_refs ?? [],
-          summary: ev.summary,
-          sla_tier: tier,
-          age_hours: ageHours,
-          due_at: dueIso,
-          overdue,
-        };
-        openObligations.push(entry);
-        if (!byPlatform[plat]) byPlatform[plat] = { open_obligations: [], wip_count: 0, overdue_count: 0 };
-        byPlatform[plat].open_obligations.push(entry);
-        byPlatform[plat].wip_count++;
-        if (overdue) byPlatform[plat].overdue_count++;
+        if (closingEvent) {
+          closedObligations.push({
+            event_id: ev.event_id,
+            platform: plat,
+            capability_id: capId,
+            closed_by: closingEvent.event_id,
+            closed_kind: closingEvent.kind,
+            capability_ids: [capId],
+          });
+          if (closingEvent.kind === 'platform_closure') {
+            if (!isPlainObject(closingEvent.view_blobs) || Object.keys(closingEvent.view_blobs).length === 0) {
+              missingViewEvidence.push({ event_id: closingEvent.event_id, platform: plat, capability_id: capId, capability_ids: [capId] });
+            }
+            const faberHash = closingEvent.evidence_refs?.faber_render_sha256 ?? null;
+            if (!faberHash || (evidenceIdx.supplied && !evidenceIdx.digests.has(faberHash))) {
+              missingVisualProofs.push({ event_id: closingEvent.event_id, platform: plat, capability_id: capId, capability_ids: [capId], faber_render_sha256: faberHash });
+            }
+          }
+        } else {
+          const entry = {
+            event_id: ev.event_id,
+            platform: plat,
+            capability_id: capId,
+            capability_ids: [capId],
+            taxonomy: ev.taxonomy ?? [],
+            origin_platforms: ev.origin_platforms ?? [],
+            origin_input_blobs: ev.input_blobs ?? {},
+            spec_refs: ev.spec_refs ?? [],
+            summary: ev.summary,
+            sla_tier: tier,
+            age_hours: ageHours,
+            due_at: dueIso,
+            overdue,
+          };
+          openObligations.push(entry);
+          if (!byPlatform[plat]) byPlatform[plat] = { open_obligations: [], wip_count: 0, overdue_count: 0 };
+          byPlatform[plat].open_obligations.push(entry);
+          byPlatform[plat].wip_count++;
+          if (overdue) byPlatform[plat].overdue_count++;
+        }
       }
     }
   }
