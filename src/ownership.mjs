@@ -406,6 +406,19 @@ function tryResolveCandidate(baseRel, relFileSet) {
   return null;
 }
 
+/** Fallback for monorepo packages whose `exports` point to gitignored `dist/*.js` or `build/*.js`. */
+function tryResolveExportTarget(dir, targetRel, relFileSet) {
+  const direct = tryResolveCandidate(`${dir}/${targetRel}`, relFileSet);
+  if (direct) return direct;
+  const clean = targetRel.replace(/^\.\//, '');
+  if (/^(?:dist|build|lib)\//.test(clean)) {
+    const srcRel = clean.replace(/^(?:dist|build|lib)\//, 'src/');
+    const srcHit = tryResolveCandidate(`${dir}/${srcRel}`, relFileSet);
+    if (srcHit) return srcHit;
+  }
+  return null;
+}
+
 function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
   if (typeof spec !== 'string' || !spec) return null;
   if (spec.startsWith('./') || spec.startsWith('../')) {
@@ -422,17 +435,20 @@ function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
   const { dir, pkg } = entry;
   if (!subpath) {
     const exp = pkg.exports;
-    if (typeof exp === 'string') return tryResolveCandidate(`${dir}/${exp}`, relFileSet);
+    if (typeof exp === 'string') return tryResolveExportTarget(dir, exp, relFileSet);
     if (isPlainObject(exp) && exp['.']) {
       const dot = exp['.'];
       const target = typeof dot === 'string'
         ? dot
         : (isPlainObject(dot) ? (dot.import ?? dot.module ?? dot.default ?? dot.types ?? dot.require) : null);
-      if (typeof target === 'string') return tryResolveCandidate(`${dir}/${target}`, relFileSet);
+      if (typeof target === 'string') {
+        const hit = tryResolveExportTarget(dir, target, relFileSet);
+        if (hit) return hit;
+      }
     }
     for (const field of ['module', 'main', 'source']) {
       if (typeof pkg[field] === 'string') {
-        const hit = tryResolveCandidate(`${dir}/${pkg[field]}`, relFileSet);
+        const hit = tryResolveExportTarget(dir, pkg[field], relFileSet);
         if (hit) return hit;
       }
     }
@@ -442,12 +458,12 @@ function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
     const key = `./${subpath}`;
     const expTarget = pkg.exports[key];
     if (typeof expTarget === 'string') {
-      const hit = tryResolveCandidate(`${dir}/${expTarget}`, relFileSet);
+      const hit = tryResolveExportTarget(dir, expTarget, relFileSet);
       if (hit) return hit;
     } else if (isPlainObject(expTarget)) {
       const t = expTarget.import ?? expTarget.default ?? expTarget.module ?? expTarget.require;
       if (typeof t === 'string') {
-        const hit = tryResolveCandidate(`${dir}/${t}`, relFileSet);
+        const hit = tryResolveExportTarget(dir, t, relFileSet);
         if (hit) return hit;
       }
     }
@@ -461,7 +477,7 @@ function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
           ? val
           : (isPlainObject(val) ? (val.import ?? val.default ?? val.module ?? val.require) : null);
         if (typeof tpl === 'string') {
-          const hit = tryResolveCandidate(`${dir}/${tpl.replace('*', mid)}`, relFileSet);
+          const hit = tryResolveExportTarget(dir, tpl.replace('*', mid), relFileSet);
           if (hit) return hit;
         }
       }

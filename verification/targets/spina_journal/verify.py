@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -72,9 +73,24 @@ def verify_frozen() -> dict:
     return receipt
 
 
+def find_node() -> str:
+    hit = shutil.which("node")
+    if hit:
+        return hit
+    for cand in (
+        "/opt/homebrew/bin/node",
+        "/usr/local/bin/node",
+        os.path.expanduser("~/.local/bin/node"),
+        os.path.expanduser("~/.local/share/mise/shims/node"),
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    raise FileNotFoundError("node executable not found on PATH or standard install locations")
+
+
 def run_replay(work_root: Path) -> tuple[bool, str]:
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", REPLAY_JS, str(HERE / "vectors.json")],
+        [find_node(), "--input-type=module", "-e", REPLAY_JS, str(HERE / "vectors.json")],
         cwd=work_root,
         capture_output=True,
         text=True,

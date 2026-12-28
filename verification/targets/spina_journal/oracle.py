@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
@@ -175,6 +177,21 @@ console.log(JSON.stringify(out));
 """
 
 
+def find_node() -> str:
+    hit = shutil.which("node")
+    if hit:
+        return hit
+    for cand in (
+        "/opt/homebrew/bin/node",
+        "/usr/local/bin/node",
+        os.path.expanduser("~/.local/bin/node"),
+        os.path.expanduser("~/.local/share/mise/shims/node"),
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    raise FileNotFoundError("node executable not found on PATH or standard install locations")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -189,7 +206,7 @@ def main() -> int:
     else:
         cases = [[tag, inputs] for _, tag, inputs, _ in SCENARIOS]
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", IMPL_JS, json.dumps(cases)],
+            [find_node(), "--input-type=module", "-e", IMPL_JS, json.dumps(cases)],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,

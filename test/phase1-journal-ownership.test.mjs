@@ -270,6 +270,16 @@ test('ownership: shared primitive resolves transitively, caps fanout > 5 to DESI
     assert.deepEqual(btn.capabilities, ['DESIGN_SYSTEM']);
     assert.equal(btn.reached_capabilities.length, 6);
     assert.equal(btn.fanout_capped, true);
+
+    // 4. Monorepo dist/*.js export fallback resolves gitignored dist -> src cleanly
+    wf(root, 'packages/shared-ui/package.json', JSON.stringify({
+      name: '@demo/shared-ui',
+      exports: { '.': { import: './dist/index.js' } },
+    }, null, 2) + '\n');
+    wf(root, 'packages/shared-ui/src/index.ts', 'export { Card } from "./Card";\n');
+    wf(root, 'web/src/ComposerShell.tsx', 'import { Card } from "@demo/shared-ui";\nexport function ComposerShell() { return <Card>Send</Card>; }\n');
+    g = buildOwnershipGraph(root, cfg, { mode: 'dev' });
+    assert.deepEqual(g.shared_resolutions['packages/shared-ui/src/Card.tsx'].capabilities, ['UI-CMP-01']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
