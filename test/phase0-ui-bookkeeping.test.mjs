@@ -498,6 +498,26 @@ test('dtcg-extended compiles typography (CJK order), extended units, alpha color
     assert.match(xaml, /MochieRadiusRadiusComposerCard">14</);
     assert.match(webCss, /--mochie-radius-radius-composer-card: 14px;/);
 
+    // P1 #7 (R2): HarmonyOS emits high-contrast + named theme in resources/*/element/color.json (0 raw hex in ArkTS);
+    // Windows XAML emits ThemeWashi dictionary with #FFF4EFE6.
+    const harmonyHc = fs.readFileSync(path.join(root, 'harmony/entry/src/main/resources/high-contrast/element/color.json'), 'utf8');
+    const harmonyWashi = fs.readFileSync(path.join(root, 'harmony/entry/src/main/resources/theme-washi/element/color.json'), 'utf8');
+    assert.match(harmonyHc, /#FFFFFF/);
+    assert.match(harmonyWashi, /#F4EFE6/);
+    assert.doesNotMatch(ets, /['"]#[0-9A-Fa-f]{6,8}['"]/);
+    assert.match(xaml, /<ResourceDictionary x:Key="ThemeWashi">[\s\S]*#FFF4EFE6/);
+
+    // P1 #8 (R2): Numeric length tokens default to px in CSS (space.md: 16 -> 16px) while lineHeight stays unitless (1.65).
+    const numLenDoc = extendedTokensDoc();
+    numLenDoc.space.md = { $value: 16 };
+    wf(root, 'contracts/tokens.json', JSON.stringify(numLenDoc, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+    const cssNumLen = fs.readFileSync(path.join(root, 'web/generated/spina-tokens.generated.css'), 'utf8');
+    assert.match(cssNumLen, /--mochie-space-md: 16px;/);
+    assert.match(cssNumLen, /--mochie-leading-chat: 1\.65;/);
+    wf(root, 'contracts/tokens.json', JSON.stringify(docWithVarFont, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+
     // P1 #7: typography.fontSize & layered shadowsLight/shadowsDark emitted on ALL 4 native platforms.
     assert.match(swift, /TypographyFontSize[\s\S]*text_sm: CGFloat = 14/);
     assert.match(kotlin, /TypographyFontSize[\s\S]*text_sm: Float = 14f/);
@@ -724,6 +744,88 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
       assert.match(overlapRes.errors.join('\n'), /overlaps inputs/i);
     } finally {
       fs.rmSync(attackDir, { recursive: true, force: true });
+    }
+
+    // P0 #1 (R2/R3): sibling contracts/tokens-extra.json MUST fail INV_SINGLE_TOKEN_SOT.
+    wf(root, 'contracts/tokens-extra.json', JSON.stringify({ radius: { radiusComposerCard: { $value: '22px' } } }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
+    assert.match(checkSingleTokenSot(root, loadSpinaConfig(root).config).errors.join('\n'), /contracts\/tokens-extra\.json/);
+    fs.rmSync(path.join(root, 'contracts/tokens-extra.json'));
+
+    // P0 #2 (R3): contracts/compile.mjs alone in --changed-only MUST schedule INV_SPINA_CLEAN_GEN & INV_SINGLE_TOKEN_SOT.
+    wf(root, 'contracts/compile.mjs', '// rogue fork in contracts/\n');
+    const changedContractsFork = runCheck(root, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+    assert.equal(changedContractsFork.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    assert.equal(changedContractsFork.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+    fs.rmSync(path.join(root, 'contracts/compile.mjs'));
+
+    // P1 #3 (R3): numeric canonical key in contracts/ui-spec/chrome.json fails; non-token numeric keys (spec_rev, avatar_diameter) pass.
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', spec_rev: 1, avatar_diameter: 24 }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, true);
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', radiusComposerCard: 22 }, null, 2) + '\n');
+    const numChromeRes = checkSingleTokenSot(root, loadSpinaConfig(root).config);
+    assert.equal(numChromeRes.ok, false);
+    assert.match(numChromeRes.errors.join('\n'), /radiuscomposercard/);
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', titlebarHeight: 38 }, null, 2) + '\n');
+
+    // P1 #4 (R3): unrelated groups sharing leaf key (space.md vs fontSize.md) must NOT false-collide.
+    const mdDoc = extendedTokensDoc();
+    mdDoc.space.md = { $value: '16px' };
+    wf(root, 'contracts/tokens.json', JSON.stringify(mdDoc, null, 2) + '\n');
+    wf(root, 'native/tokens/scales.json', JSON.stringify({ fontSize: { md: '14px' } }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, true);
+    fs.rmSync(path.join(root, 'native/tokens/scales.json'));
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+
+    // P1 #5 (R3): tui/internal/app/boot.go schedules wiring & platform boundary checks and marks tui affected.
+    const tuiRoot = mkTmp('spina-tui-impact-');
+    try {
+      initMinimalGit(tuiRoot);
+      assert.equal(initProject(tuiRoot, { name: 'tuiimp', platforms: ['tui'] }).ok, true);
+      execFileSync('git', ['add', '-A'], { cwd: tuiRoot });
+      execFileSync('git', ['commit', '-qm', 'init'], { cwd: tuiRoot });
+      wf(tuiRoot, 'tui/internal/app/boot.go', 'package app\nconst Bad = "packaging/macos-tcc/libtuiimpd.dylib"\n');
+      const tuiImp = runCheck(tuiRoot, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { tui: true } });
+      assert.ok(tuiImp.impact.affected_platforms.includes('tui'));
+      assert.equal(tuiImp.invariants.INV_PLATFORM_BOUNDARY_AND_FAST_LOOP.ok, false);
+      assert.notEqual(tuiImp.invariants.INV_RT_AND_WIRING_ISOLATION.verdict, 'NOT_APPLICABLE');
+    } finally {
+      fs.rmSync(tuiRoot, { recursive: true, force: true });
+    }
+
+    // P1 #6 (R3): declared compiler entry & output outside hardcoded token roots schedule INV_SINGLE_TOKEN_SOT & INV_SPINA_CLEAN_GEN.
+    const extCompDir = mkTmp('spina-ext-comp-');
+    try {
+      initMinimalGit(extCompDir);
+      wf(extCompDir, 'spina.toml', [
+        'schema_version = 1',
+        'app_name = "extc"',
+        'archetype = "inproc"',
+        'platforms = ["web"]',
+        '[contracts]',
+        'tokens = "dtcg-extended"',
+        'i18n = "none"',
+        'schema = "json-lossless"',
+        '[ui_spec]',
+        'dir = "contracts/ui-spec"',
+        '[ui_spec.compilers.chrome]',
+        'entry = "scripts/build-chrome.mjs"',
+        'outputs = ["generated/chrome.json"]',
+      ].join('\n'));
+      wf(extCompDir, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: {} }, null, 2) + '\n');
+      wf(extCompDir, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+      wf(extCompDir, 'scripts/build-chrome.mjs', '// custom chrome compiler\n');
+      wf(extCompDir, 'generated/chrome.json', '{"height":38}\n');
+      assert.equal(runGen(extCompDir).ok, true);
+      execFileSync('git', ['add', '-A'], { cwd: extCompDir });
+      execFileSync('git', ['commit', '-qm', 'init'], { cwd: extCompDir });
+      wf(extCompDir, 'scripts/build-chrome.mjs', '// modified compiler\n');
+      const compChk = runCheck(extCompDir, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+      assert.equal(compChk.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+      assert.equal(compChk.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    } finally {
+      fs.rmSync(extCompDir, { recursive: true, force: true });
     }
 
     // P1 #6 regression: plain JSON contracts/ui-spec/themes/mochie.json with non-color radius override MUST fail.

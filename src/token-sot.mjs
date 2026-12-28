@@ -257,7 +257,7 @@ function isCandidateTokenFile(rel, config, verifiedCompilerOutputs) {
   if (isManagedOutputPath(rel, config)) return false;
   if (THEME_FILE_RE.test(rel) || isUiSpecThemeFile(rel, config)) return false;
   // Never allow [ui_spec.compilers.*].outputs to hide canonical contracts/tokens*.
-  if (rel === 'contracts/tokens.json' || rel.startsWith('contracts/tokens/')) return true;
+  if (/^contracts\/tokens[^/]*\.json$/.test(rel) || rel.startsWith('contracts/tokens/')) return true;
   if (verifiedCompilerOutputs.has(rel)) return false;
   const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
   if (rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/')) return 'inspect';
@@ -266,13 +266,69 @@ function isCandidateTokenFile(rel, config, verifiedCompilerOutputs) {
   return false;
 }
 
-function shouldInspectAsTokenDoc(rel, doc) {
+const GROUP_ALIASES = Object.freeze({
+  radii: 'radius',
+  spacing: 'space',
+  colors: 'color',
+  palette: 'color',
+  palettes: 'color',
+  typography: 'fontsize',
+  fontSize: 'fontsize',
+  fontsize: 'fontsize',
+  border: 'border',
+  borders: 'border',
+  shadow: 'shadow',
+  shadows: 'shadows',
+  motion: 'motion',
+  density: 'density',
+  zindex: 'zindex',
+  breakpoint: 'breakpoints',
+  breakpoints: 'breakpoints',
+});
+
+const SUBGROUP_SKIP_IN_GROUP = new Set(['light', 'dark', 'highcontrast']);
+
+function canonicalGroupForPath(pathSegs) {
+  if (!pathSegs || pathSegs.length === 0) return 'root';
+  const norm = pathSegs.map((s) => s.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean);
+  const cleaned = [];
+  for (let i = 0; i < norm.length; i++) {
+    const seg = norm[i];
+    const prev = i > 0 ? norm[i - 1] : '';
+    if ((prev === 'color' || prev === 'colors' || prev === 'palette' || prev === 'palettes' || prev === 'shadow' || prev === 'shadows') && SUBGROUP_SKIP_IN_GROUP.has(seg)) {
+      continue;
+    }
+    if ((prev === 'theme' || prev === 'themes') && i === norm.length - 1) continue;
+    cleaned.push(GROUP_ALIASES[seg] ?? seg);
+  }
+  // Collapse typography.fontsize -> fontsize, typography.fontweight -> fontweight, etc.
+  if (cleaned.length >= 2 && cleaned[0] === 'fontsize' && (cleaned[1] === 'fontsize' || cleaned[1] === 'fontfamily' || cleaned[1] === 'fontweight' || cleaned[1] === 'lineheight' || cleaned[1] === 'letterspacing' || cleaned[1] === 'measure')) {
+    cleaned.shift();
+  }
+  return cleaned.length > 0 ? cleaned.join('.') : 'root';
+}
+
+function containsCanonicalNumericTokenKey(obj, canonicalKeySet, depth = 0) {
+  if (!isPlainObject(obj) || !canonicalKeySet || canonicalKeySet.size === 0) return false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.startsWith('$')) continue;
+    if (depth === 0 && ROOT_META_KEYS.has(k)) continue;
+    if (typeof v === 'number' && Number.isFinite(v) && canonicalKeySet.has(normalizeTokenKey(k))) {
+      return true;
+    }
+    if (isPlainObject(v) && containsCanonicalNumericTokenKey(v, canonicalKeySet, depth + 1)) return true;
+  }
+  return false;
+}
+
+function shouldInspectAsTokenDoc(rel, doc, canonicalKeySet = null) {
   if (!isPlainObject(doc)) return false;
   if (typeof doc.$schema === 'string' && /json-schema\.org/i.test(doc.$schema)) return false;
   if (TOKEN_BASENAME_RE.test(path.posix.basename(rel))) return true;
   if (typeof doc.schema === 'string' && /token|scale|theme|palette/i.test(doc.schema)) return true;
   if (containsDtcgValue(doc)) return true;
-  return containsTokenLikeValue(doc);
+  if (containsTokenLikeValue(doc)) return true;
+  return containsCanonicalNumericTokenKey(doc, canonicalKeySet);
 }
 
 function themeBucketForPath(pathSegs) {
@@ -303,6 +359,7 @@ function collectTokenDefs(doc, relPath) {
             path: nextSegs.join('.'),
             rawKey: key,
             normKey: normalizeTokenKey(key),
+            group: canonicalGroupForPath(segs),
             themeBucket: themeBucketForPath(segs),
             value: val.$value,
           });
@@ -315,6 +372,7 @@ function collectTokenDefs(doc, relPath) {
           path: nextSegs.join('.'),
           rawKey: key,
           normKey: normalizeTokenKey(key),
+          group: canonicalGroupForPath(segs),
           themeBucket: themeBucketForPath(segs),
           value: val,
         });
@@ -394,7 +452,10 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
   }
 
   // 3. Collect candidate token/scale files and named theme files (incl. ui-spec/themes/*.json).
+  //    First pass loads confirmed token files so ambiguous ui-spec JSON files can match numeric
+  //    keys strictly against the canonical normalized token key set (no false positives on spec_rev).
   const tokenFiles = [];
+  const inspectCandidates = [];
   const themeRels = [];
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
@@ -408,6 +469,20 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
       tokenFiles.push(rel);
       continue;
     }
+    inspectCandidates.push({ abs, rel });
+  }
+
+  const canonicalKeySet = new Set();
+  for (const rel of tokenFiles) {
+    if (!/^contracts\/tokens/.test(rel)) continue;
+    const loaded = readJsonSafe(path.join(repoRoot, rel), rel, { rejectDuplicateKeys: true });
+    if (!loaded.ok) continue;
+    for (const def of collectTokenDefs(loaded.value, rel)) {
+      if (def.normKey) canonicalKeySet.add(def.normKey);
+    }
+  }
+
+  for (const { abs, rel } of inspectCandidates) {
     const loaded = readJsonSafe(abs, rel, { rejectDuplicateKeys: true });
     if (!loaded.ok) {
       if (TOKEN_BASENAME_RE.test(path.posix.basename(rel))) {
@@ -415,7 +490,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
       }
       continue;
     }
-    if (shouldInspectAsTokenDoc(rel, loaded.value)) {
+    if (shouldInspectAsTokenDoc(rel, loaded.value, canonicalKeySet)) {
       tokenFiles.push(rel);
     }
   }
@@ -437,8 +512,10 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
   }
 
   // 4. Parse all candidate token files and detect duplicate normalized token keys across files
-  //    (and same-file colliding keys within the same group/theme bucket).
+  //    (keyed by themeBucket + canonicalGroup + normKey so space.md and fontSize.md never collide,
+  //    while flat root-level keys in ui-spec docs still match any group carrying the same canonical key).
   const crossFileIndex = new Map();
+  const byLeafIndex = new Map(); // `${themeBucket}::${normKey}` -> Map<relPath, def[]>
   for (const rel of tokenFiles.sort(cmpCodeUnit)) {
     const abs = path.join(repoRoot, rel);
     try {
@@ -468,22 +545,42 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
         sameFileGroups.set(sfSlot, def);
       }
 
-      const cfSlot = `${def.themeBucket}::${def.normKey}`;
+      const cfSlot = `${def.themeBucket}::${def.group}::${def.normKey}`;
       if (!crossFileIndex.has(cfSlot)) crossFileIndex.set(cfSlot, new Map());
       const byFile = crossFileIndex.get(cfSlot);
       if (!byFile.has(rel)) byFile.set(rel, []);
       byFile.get(rel).push(def);
+
+      const leafSlot = `${def.themeBucket}::${def.normKey}`;
+      if (!byLeafIndex.has(leafSlot)) byLeafIndex.set(leafSlot, new Map());
+      const leafByFile = byLeafIndex.get(leafSlot);
+      if (!leafByFile.has(rel)) leafByFile.set(rel, []);
+      leafByFile.get(rel).push(def);
     }
   }
 
+  const reportedLeafPairs = new Set();
   for (const [slot, byFile] of [...crossFileIndex.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
     if (byFile.size < 2) continue;
     const entries = [];
     for (const defs of byFile.values()) entries.push(...defs);
-    const [themeBucket, normKey] = slot.split('::');
-    duplicates.push({ scope: 'cross_file', theme_bucket: themeBucket, key: normKey, entries });
+    const [themeBucket, group, normKey] = slot.split('::');
+    reportedLeafPairs.add(`${themeBucket}::${normKey}`);
+    duplicates.push({ scope: 'cross_file', theme_bucket: themeBucket, group, key: normKey, entries });
     const summary = entries.map((d) => `${d.file}:${d.path}=${JSON.stringify(d.value)}`).join(', ');
-    errors.push(`INV_SINGLE_TOKEN_SOT: duplicate token "${normKey}" (${themeBucket}) defined in multiple files: ${summary}`);
+    errors.push(`INV_SINGLE_TOKEN_SOT: duplicate token "${normKey}" (${themeBucket}/${group}) defined in multiple files: ${summary}`);
+  }
+  // Catch flat root-level keys (e.g. contracts/ui-spec/chrome.json: {"radiusComposerCard": 22})
+  // colliding with a grouped canonical token of the same leaf key across files.
+  for (const [leafSlot, byFile] of [...byLeafIndex.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+    if (byFile.size < 2 || reportedLeafPairs.has(leafSlot)) continue;
+    const allDefs = [];
+    for (const defs of byFile.values()) allDefs.push(...defs);
+    if (!allDefs.some((d) => d.group === 'root')) continue;
+    const [themeBucket, normKey] = leafSlot.split('::');
+    duplicates.push({ scope: 'cross_file', theme_bucket: themeBucket, group: 'root', key: normKey, entries: allDefs });
+    const summary = allDefs.map((d) => `${d.file}:${d.path}=${JSON.stringify(d.value)}`).join(', ');
+    errors.push(`INV_SINGLE_TOKEN_SOT: duplicate token "${normKey}" (${themeBucket}/root) defined in multiple files: ${summary}`);
   }
 
   return {

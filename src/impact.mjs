@@ -256,7 +256,7 @@ function matchPlatformRoots(rel, config) {
     else { hits.add('macos'); hits.add('ios'); }
     return hits;
   }
-  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web']) {
+  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web', 'tui']) {
     if (rel.startsWith(`${p[pl]}/`)) {
       hits.add(pl);
       return hits;
@@ -475,6 +475,33 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       }
       continue;
     }
+    const baseName = path.posix.basename(rel);
+    if (FORBIDDEN_LOCAL_GENERATORS.includes(baseName)) {
+      requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
+      requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+    }
+    const compilers = config?.ui_spec?.compilers;
+    if (compilers && typeof compilers === 'object') {
+      const touchesCompiler = Object.values(compilers).some((comp) => {
+        if (!comp || typeof comp !== 'object') return false;
+        const norm = (x) => path.posix.normalize(String(x).replace(/\\/g, '/')).replace(/\/+$/, '');
+        if (typeof comp.entry === 'string' && norm(comp.entry) === rel) return true;
+        for (const list of [comp.inputs, comp.outputs]) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            const np = norm(item);
+            if (rel === np || rel.startsWith(`${np}/`)) return true;
+          }
+        }
+        return false;
+      });
+      if (touchesCompiler) {
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+        requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
+        addAllPlatforms();
+      }
+    }
     if (rel.startsWith('contracts/')) {
       const cat = classifyContractDomain(rel, adaptiveRel);
       const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
@@ -561,19 +588,12 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
     }
 
-    const baseName = path.posix.basename(rel);
-    const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
-    if (
-      rel === 'contracts/tokens.json' || rel.startsWith('contracts/tokens/')
-      || rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/')
-      || rel.startsWith('native/tokens/') || /^packages\/[^/]*tokens[^/]*\//.test(rel)
-    ) {
+    if (/^contracts\/tokens[^/]*\.json$/.test(rel) || rel.startsWith('contracts/tokens/') || rel.startsWith('native/tokens/') || /^packages\/[^/]*tokens[^/]*\//.test(rel)) {
       requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
     }
-    if (baseName === 'secret_patterns.json' || FORBIDDEN_LOCAL_GENERATORS.includes(baseName)) {
+    if (baseName === 'secret_patterns.json') {
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
-      requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
     }
   }

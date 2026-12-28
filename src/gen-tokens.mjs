@@ -442,32 +442,36 @@ function extractExtendedGroup(root, groupObj, groupName, inheritedType = null) {
   return entries;
 }
 
-export function parseExtendedDimension(val, name, { allowNegative = false, allowedUnits = EXTENDED_DIM_UNITS } = {}) {
+export function parseExtendedDimension(val, name, { allowNegative = false, allowedUnits = EXTENDED_DIM_UNITS, defaultUnit = '' } = {}) {
   let num = NaN;
   let unit = '';
+  let explicitUnit = false;
   if (typeof val === 'number') {
     num = val;
     unit = '';
   } else if (isPlainObject(val) && typeof val.value === 'number' && typeof val.unit === 'string') {
     num = val.value;
     unit = val.unit;
+    explicitUnit = unit !== '';
   } else if (typeof val === 'string') {
     const m = val.trim().match(/^(-?\d+(?:\.\d+)?)(px|rem|em|ch|ic|dvh|vw)?$/);
     if (m) {
       num = Number(m[1]);
       unit = m[2] ?? '';
+      explicitUnit = Boolean(m[2]);
     }
   }
   if (!Number.isFinite(num) || (!allowNegative && num < 0) || !allowedUnits.has(unit)) {
     throw new Error(`Invalid extended dimension for ${name}: ${JSON.stringify(val)}`);
   }
   const cleanNum = num === 0 ? 0 : num;
-  const nativePx = unit === 'px' || unit === ''
+  const cssUnit = explicitUnit ? unit : defaultUnit;
+  const nativePx = cssUnit === 'px' || cssUnit === ''
     ? cleanNum
-    : (unit === 'rem' || unit === 'em')
+    : (cssUnit === 'rem' || cssUnit === 'em')
       ? Math.round(cleanNum * 16 * 10000) / 10000
       : null;
-  return { num: cleanNum, unit, css: `${cleanNum}${unit}`, nativePx };
+  return { num: cleanNum, unit: cssUnit, css: `${cleanNum}${cssUnit}`, nativePx };
 }
 
 export function parseExtendedColor(val, name) {
@@ -623,10 +627,10 @@ function parseShadowLayers(val, name) {
   }
   const layers = val.map((layer, idx) => {
     if (!isPlainObject(layer)) throw new Error(`Invalid shadow layer ${name}[${idx}]: expected object`);
-    const x = parseExtendedDimension(layer.x ?? 0, `${name}[${idx}].x`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) });
-    const y = parseExtendedDimension(layer.y ?? 0, `${name}[${idx}].y`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) });
-    const blur = parseExtendedDimension(layer.blur ?? 0, `${name}[${idx}].blur`, { allowNegative: false, allowedUnits: new Set(['px', 'rem', 'em', '']) });
-    const spread = parseExtendedDimension(layer.spread ?? 0, `${name}[${idx}].spread`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) });
+    const x = parseExtendedDimension(layer.x ?? 0, `${name}[${idx}].x`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' });
+    const y = parseExtendedDimension(layer.y ?? 0, `${name}[${idx}].y`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' });
+    const blur = parseExtendedDimension(layer.blur ?? 0, `${name}[${idx}].blur`, { allowNegative: false, allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' });
+    const spread = parseExtendedDimension(layer.spread ?? 0, `${name}[${idx}].spread`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' });
     const color = parseExtendedColor(layer.color, `${name}[${idx}].color`);
     return { x, y, blur, spread, color, css: `${x.css} ${y.css} ${blur.css} ${spread.css} ${color.css}` };
   });
@@ -649,10 +653,10 @@ function validateExtendedTokensDoc(tokens, themesMap = {}) {
   for (const topKey of Object.keys(tokens)) {
     if (!topKey.startsWith('$')) assertNotTier2('', topKey);
   }
-  const space = extractExtendedGroup(tokens, tokens.space, 'space').map(([k, v]) => [k, parseExtendedDimension(v, `space.${k}`)]);
-  const radius = extractExtendedGroup(tokens, tokens.radius, 'radius').map(([k, v]) => [k, parseExtendedDimension(v, `radius.${k}`)]);
-  const shadow = tokens.shadow ? extractExtendedGroup(tokens, tokens.shadow, 'shadow').map(([k, v]) => [k, parseExtendedDimension(v, `shadow.${k}`)]) : [];
-  const fontSize = tokens.fontSize ? extractExtendedGroup(tokens, tokens.fontSize, 'fontSize').map(([k, v]) => [k, parseExtendedDimension(v, `fontSize.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]) : [];
+  const space = extractExtendedGroup(tokens, tokens.space, 'space').map(([k, v]) => [k, parseExtendedDimension(v, `space.${k}`, { defaultUnit: 'px' })]);
+  const radius = extractExtendedGroup(tokens, tokens.radius, 'radius').map(([k, v]) => [k, parseExtendedDimension(v, `radius.${k}`, { defaultUnit: 'px' })]);
+  const shadow = tokens.shadow ? extractExtendedGroup(tokens, tokens.shadow, 'shadow').map(([k, v]) => [k, parseExtendedDimension(v, `shadow.${k}`, { defaultUnit: 'px' })]) : [];
+  const fontSize = tokens.fontSize ? extractExtendedGroup(tokens, tokens.fontSize, 'fontSize').map(([k, v]) => [k, parseExtendedDimension(v, `fontSize.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' })]) : [];
   if (!isPlainObject(tokens.color)) throw new Error('Missing color group in contracts/tokens.json');
   const lightColors = extractExtendedGroup(tokens, tokens.color.light, 'color.light').map(([k, v]) => [k, parseExtendedColor(v, `color.light.${k}`)]);
   const darkColors = extractExtendedGroup(tokens, tokens.color.dark, 'color.dark').map(([k, v]) => [k, parseExtendedColor(v, `color.dark.${k}`)]);
@@ -698,14 +702,14 @@ function validateExtendedTokensDoc(tokens, themesMap = {}) {
     if (!isPlainObject(tokens.typography)) throw new Error('Invalid typography group');
     const ty = tokens.typography;
     if (ty.fontFamily) typography.fontFamily = extractExtendedGroup(tokens, ty.fontFamily, 'typography.fontFamily').map(([k, v]) => [k, parseFontFamilyStack(v, `typography.fontFamily.${k}`)]);
-    if (ty.fontSize) typography.fontSize = extractExtendedGroup(tokens, ty.fontSize, 'typography.fontSize').map(([k, v]) => [k, parseExtendedDimension(v, `typography.fontSize.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]);
+    if (ty.fontSize) typography.fontSize = extractExtendedGroup(tokens, ty.fontSize, 'typography.fontSize').map(([k, v]) => [k, parseExtendedDimension(v, `typography.fontSize.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' })]);
     if (ty.fontWeight) typography.fontWeight = extractExtendedGroup(tokens, ty.fontWeight, 'typography.fontWeight').map(([k, v]) => [k, parseFontWeight(v, `typography.fontWeight.${k}`)]);
     if (ty.lineHeight) typography.lineHeight = extractExtendedGroup(tokens, ty.lineHeight, 'typography.lineHeight').map(([k, v]) => [k, parseExtendedDimension(v, `typography.lineHeight.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]);
-    if (ty.letterSpacing) typography.letterSpacing = extractExtendedGroup(tokens, ty.letterSpacing, 'typography.letterSpacing').map(([k, v]) => [k, parseExtendedDimension(v, `typography.letterSpacing.${k}`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) })]);
+    if (ty.letterSpacing) typography.letterSpacing = extractExtendedGroup(tokens, ty.letterSpacing, 'typography.letterSpacing').map(([k, v]) => [k, parseExtendedDimension(v, `typography.letterSpacing.${k}`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' })]);
     if (ty.measure) typography.measure = extractExtendedGroup(tokens, ty.measure, 'typography.measure').map(([k, v]) => [k, parseExtendedDimension(v, `typography.measure.${k}`, { allowedUnits: new Set(['ch', 'ic', 'em', 'rem', 'px']) })]);
   }
 
-  const border = tokens.border ? extractExtendedGroup(tokens, tokens.border, 'border').map(([k, v]) => [k, parseExtendedDimension(v, `border.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]) : [];
+  const border = tokens.border ? extractExtendedGroup(tokens, tokens.border, 'border').map(([k, v]) => [k, parseExtendedDimension(v, `border.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' })]) : [];
   let shadowsLight = [];
   let shadowsDark = [];
   if (tokens.shadows) {
@@ -723,7 +727,7 @@ function validateExtendedTokensDoc(tokens, themesMap = {}) {
     if (!Number.isInteger(v)) throw new Error(`Invalid integer zIndex for zIndex.${k}: ${JSON.stringify(v)}`);
     return [k, v];
   }) : [];
-  const breakpoints = tokens.breakpoints ? extractExtendedGroup(tokens, tokens.breakpoints, 'breakpoints').map(([k, v]) => [k, parseExtendedDimension(v, `breakpoints.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]) : [];
+  const breakpoints = tokens.breakpoints ? extractExtendedGroup(tokens, tokens.breakpoints, 'breakpoints').map(([k, v]) => [k, parseExtendedDimension(v, `breakpoints.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']), defaultUnit: 'px' })]) : [];
 
   return {
     space,
@@ -894,6 +898,13 @@ function renderExtendedHarmony(parsed, typeName, banner) {
     ets,
     baseColorJson: JSON.stringify({ color: parsed.lightColors.map(([k, c]) => ({ name: cname(k), value: c.harmonyHex })) }, null, 2) + '\n',
     darkColorJson: JSON.stringify({ color: parsed.darkColors.map(([k, c]) => ({ name: cname(k), value: c.harmonyHex })) }, null, 2) + '\n',
+    highContrastColorJson: parsed.highContrastColors.length > 0
+      ? JSON.stringify({ color: parsed.highContrastColors.map(([k, c]) => ({ name: cname(k), value: c.harmonyHex })) }, null, 2) + '\n'
+      : null,
+    themeColorJsons: parsed.themes.map(([tn, entries]) => ({
+      dir: `theme-${camelToKebab(tn)}`,
+      content: JSON.stringify({ color: entries.map(([k, c]) => ({ name: cname(k), value: c.harmonyHex })) }, null, 2) + '\n',
+    })),
   };
 }
 
@@ -926,6 +937,7 @@ function renderExtendedWinUIXaml(parsed, typeName, banner) {
           ...parsed.lightColors.map(([k]) => `            <SolidColorBrush x:Key="${typeName}Brush${extPascal(k)}" Color="{ThemeResource ${highContrastSystemColorFor(k)}}" />`),
         ]),
     '        </ResourceDictionary>',
+    ...parsed.themes.flatMap(([tn, entries]) => dict(`Theme${extPascal(tn)}`, entries)),
     '    </ResourceDictionary.ThemeDictionaries>',
     ...parsed.space.map(([k, d]) => dimLine('Space', k, d)),
     ...parsed.radius.map(([k, d]) => dimLine('Radius', k, d)),
@@ -999,6 +1011,12 @@ function generateExtendedTokens(config, tokensDoc, tokensSha256, options = {}) {
       { relPath: `${p.harmony}/entry/src/main/resources/base/element/color.json`, content: h.baseColorJson },
       { relPath: `${p.harmony}/entry/src/main/resources/dark/element/color.json`, content: h.darkColorJson },
     );
+    if (h.highContrastColorJson) {
+      outputs.push({ relPath: `${p.harmony}/entry/src/main/resources/high-contrast/element/color.json`, content: h.highContrastColorJson });
+    }
+    for (const tc of h.themeColorJsons) {
+      outputs.push({ relPath: `${p.harmony}/entry/src/main/resources/${tc.dir}/element/color.json`, content: tc.content });
+    }
   }
   if (platforms.has('windows')) {
     outputs.push({ relPath: `${p.windows}/Generated/SpinaTokens.generated.xaml`, content: renderExtendedWinUIXaml(parsed, typeName, generatedBanner(tokensSha256, 'xml', 'tokens')) });
