@@ -10,13 +10,14 @@ import {
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_COMPACT_HEIGHT_MAX,
   DEFAULT_LEAK_PATTERNS_REF,
+  DEFAULT_PLATFORM_MODALITY,
   DEFAULT_PLATFORMS,
   SPINA_SCHEMA_VERSION,
   isManagedOutputPath,
   resolvePaths,
 } from './constants.mjs';
 import { defaultAdaptiveDoc, loadAdaptiveContract } from './adaptive.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
+import { copyConfigFlags, loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { formatSpinaToml, assertNoSymlinkEscape, sha256File } from './hash.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { DEFAULT_VIEWPORTS, REMOVE_PLATFORM_CODES, canRemovePlatform } from './lifecycle.mjs';
@@ -464,19 +465,20 @@ export function addPlatforms(repoRoot, newPlatforms) {
       }
     }
   }
-  const updated = {
+  const nextModality = { ...(cfgResult.config.modality ?? {}) };
+  for (const p of merged) {
+    if (!Object.hasOwn(nextModality, p)) nextModality[p] = DEFAULT_PLATFORM_MODALITY[p];
+  }
+  const updated = copyConfigFlags(cfgResult.config, {
     ...cfgResult.config,
     platforms: merged,
+    modality: nextModality,
     viewports: nextViewports,
     core: {
       ...cfgResult.config.core,
       macos_unified_tcc: cfgResult.config.archetype === 'daemon' && addingMacos && !hasExplicitTcc ? true : cfgResult.config.core.macos_unified_tcc,
     },
-  };
-  Object.defineProperty(updated, '_explicitTcc', { value: hasExplicitTcc });
-  Object.defineProperty(updated, '_hasAdaptiveSec', { value: cfgResult.config._hasAdaptiveSec });
-  Object.defineProperty(updated, '_hasPathsSec', { value: cfgResult.config._hasPathsSec });
-  Object.defineProperty(updated, '_hasTargetsSec', { value: cfgResult.config._hasTargetsSec });
+  }, { _explicitTcc: hasExplicitTcc });
   const created = [];
   const createdDirs = [];
   const rollback = () => {
@@ -542,17 +544,23 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   const nextUiSurfaces = { ...(config.ui_surfaces ?? {}) };
   const nextRenderers = { ...(config.renderers ?? {}) };
   const nextTargets = { ...(config.targets ?? {}) };
+  const nextModality = { ...(config.modality ?? {}) };
   for (const pl of removeSet) {
+    delete nextModality[pl];
     delete nextViewports[pl];
     delete nextUiSurfaces[pl];
     delete nextRenderers[pl];
     if (pl === 'linux') delete nextTargets.linux;
   }
-  const updated = { ...config, platforms: nextPlatforms, viewports: nextViewports, ui_surfaces: nextUiSurfaces, renderers: nextRenderers, targets: nextTargets };
-  Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
-  Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
-  Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
-  Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec && !removeSet.has('linux') });
+  const updated = copyConfigFlags(config, {
+    ...config,
+    platforms: nextPlatforms,
+    modality: nextModality,
+    viewports: nextViewports,
+    ui_surfaces: nextUiSurfaces,
+    renderers: nextRenderers,
+    targets: nextTargets,
+  }, { _hasTargetsSec: config._hasTargetsSec && !removeSet.has('linux') });
 
   if (nextPlatforms.length > 0 && isTccDep === 0) {
     try {
@@ -614,15 +622,11 @@ export function initAdaptive(repoRoot, { compactHeightMax = null } = {}) {
       nextViewports[pl] = [...DEFAULT_VIEWPORTS[pl]];
     }
   }
-  const updated = {
+  const updated = copyConfigFlags(config, {
     ...config,
     adaptive: { enabled: true, contract: contractRel, compact_height_max: chm },
     viewports: nextViewports,
-  };
-  Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
-  Object.defineProperty(updated, '_hasAdaptiveSec', { value: true });
-  Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
-  Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
+  }, { _hasAdaptiveSec: true });
   Object.defineProperty(updated.adaptive, 'compact_height_max_explicit', { value: compactHeightMax !== null });
 
   const contractExisted = fs.existsSync(contractAbs);

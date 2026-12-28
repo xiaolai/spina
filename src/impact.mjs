@@ -12,6 +12,7 @@ import {
   CONTRACT_DOMAINS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_PATHS,
+  FORBIDDEN_LOCAL_GENERATORS,
   isManagedOutputPath,
   resolvePaths,
 } from './constants.mjs';
@@ -423,6 +424,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       changedDomains.add('config');
       addAllPlatforms();
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
       requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
@@ -551,8 +553,18 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     }
 
     const baseName = path.posix.basename(rel);
-    if (baseName === 'secret_patterns.json' || ['gen-ui-tokens.mjs', 'gen-i18n.mjs', 'compile.mjs', 'verify-harmonyos.mjs'].includes(baseName)) {
+    const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
+    if (
+      rel === 'contracts/tokens.json' || rel.startsWith('contracts/tokens/')
+      || rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/')
+      || rel.startsWith('native/tokens/') || /^packages\/[^/]*tokens[^/]*\//.test(rel)
+    ) {
+      requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+    }
+    if (baseName === 'secret_patterns.json' || FORBIDDEN_LOCAL_GENERATORS.includes(baseName)) {
+      requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
     }
   }

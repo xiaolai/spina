@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LIMITS } from './constants.mjs';
-import { loadSpinaConfig } from './config.mjs';
+import { copyConfigFlags, loadSpinaConfig } from './config.mjs';
 import { scanStoreAndGoLocs, validateRatchetObject } from './check-ratchet.mjs';
 import { assertNoSymlinkEscape, formatSpinaToml } from './hash.mjs';
 import { tightenRatchetCap } from './lifecycle.mjs';
@@ -100,11 +100,7 @@ export function ratchetInit(repoRoot, { dryRun = false } = {}) {
     prevToml = fs.readFileSync(tomlPath, 'utf8');
     writeFileAtomicExcl(absFile, JSON.stringify(doc, null, 2) + '\n');
     if (!config.guards.ratchet_file) {
-      const updated = { ...config, guards: { ...config.guards, ratchet_file: relFile } };
-      Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
-      Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
-      Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
-      Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
+      const updated = copyConfigFlags(config, { ...config, guards: { ...config.guards, ratchet_file: relFile } });
       writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
     }
   } catch (err) {

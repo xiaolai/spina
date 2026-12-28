@@ -3,24 +3,29 @@
  *
  * Scans candidate token/scale files across:
  *   - contracts/tokens.json & contracts/tokens/**\/*.json (named themes checked separately)
- *   - contracts/ui-spec/**\/*.json (only token/scale files or files with DTCG `$value` entries)
+ *   - contracts/ui-spec/**\/*.json (token/scale/theme docs + plain JSON token-value dicts)
  *   - native/tokens/**\/*.json
  *   - packages/*tokens*\/**\/*.json
- * Excludes declared generated outputs (`isManagedOutputPath`) and `[ui_spec.compilers.<id>].outputs`.
- * Rejects duplicate normalized token keys (e.g. `radius-composer-card` vs `radiusComposerCard`)
- * and undeclared local generator forks outside `[ui_spec.compilers.<id>].entry`.
+ * Excludes Spina managed outputs (`isManagedOutputPath`) and `[ui_spec.compilers.<id>].outputs`
+ * ONLY when those outputs are actually locked and hash-verified in `spina.lock` alongside
+ * matching `entry_sha256` and `inputs_sha256`.
+ * Rejects duplicate normalized token keys (e.g. `radius-composer-card` vs `radiusComposerCard`),
+ * non-color overrides in theme files, and undeclared local generator forks outside
+ * `[ui_spec.compilers.<id>].entry`.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FORBIDDEN_LOCAL_GENERATORS, isManagedOutputPath } from './constants.mjs';
-import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo } from './hash.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from './hash.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
 const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'description', 'license', 'private']);
 const PACKAGE_SKIP_RE = /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]*)?|jsconfig(?:\.[^/]*)?|npm-shrinkwrap)\.json$|\.schema\.json$/i;
 const THEME_FILE_RE = /^contracts\/tokens\/themes\/([^/]+)\.json$/;
 const TOKEN_BASENAME_RE = /token|scale|palette|theme/i;
+const TOKEN_VALUE_RE = /^(?:#[0-9A-Fa-f]{3,8}|(?:rgba?|hsla?|oklch|oklab|color)\(|cubic-bezier\(|-?\d+(?:\.\d+)?(?:px|rem|em|ch|ic|dvh|vw|ms|s))$/i;
 
 /** Canonicalize a token key so kebab/snake/camel/Pascal forms collide identically. */
 export function normalizeTokenKey(key) {
@@ -42,24 +47,144 @@ export function getDeclaredCompilerEntries(config) {
   return out;
 }
 
-function getDeclaredCompilerOutputs(config) {
-  const out = [];
-  for (const c of Object.values(getDeclaredCompilers(config))) {
-    if (!c || !Array.isArray(c.outputs)) continue;
-    for (const o of c.outputs) {
-      if (typeof o === 'string' && o.trim()) {
-        out.push(path.posix.normalize(o.replace(/\\/g, '/')).replace(/\/+$/, ''));
+function hashPathList(repoRoot, relList, label, { requireNonEmpty = false } = {}) {
+  const files = Object.create(null);
+  const errors = [];
+  for (const raw of relList ?? []) {
+    const norm = path.posix.normalize(String(raw).replace(/\\/g, '/')).replace(/\/+$/, '');
+    const abs = path.join(repoRoot, norm);
+    let st;
+    try {
+      assertNoSymlinkEscape(repoRoot, abs);
+      st = fs.lstatSync(abs);
+    } catch (err) {
+      errors.push(`${label} "${norm}" missing or invalid (${err.message})`);
+      continue;
+    }
+    if (st.isFile()) {
+      files[norm] = sha256File(abs);
+    } else if (st.isDirectory()) {
+      const inv = inventoryRepo(abs, { topLevelIgnore: new Set(), alwaysIgnore: new Set(['.git', 'node_modules']) });
+      if (inv.symlinks.length > 0) {
+        errors.push(`${label} "${norm}" contains forbidden symlink`);
+        continue;
       }
+      if (inv.readErrors.length > 0) {
+        errors.push(...inv.readErrors.map((e) => `${label}: ${e}`));
+        continue;
+      }
+      if (requireNonEmpty && inv.files.length === 0) {
+        errors.push(`${label} "${norm}" is empty`);
+        continue;
+      }
+      for (const f of inv.files) {
+        assertNoSymlinkEscape(repoRoot, f);
+        const rel = path.relative(repoRoot, f).split(path.sep).join('/');
+        files[rel] = sha256File(f);
+      }
+    } else {
+      errors.push(`${label} "${norm}" is not a regular file or directory`);
     }
   }
-  return out;
+  const sorted = Object.fromEntries(Object.keys(files).sort(cmpCodeUnit).map((k) => [k, files[k]]));
+  const h = crypto.createHash('sha256');
+  for (const [k, v] of Object.entries(sorted)) h.update(`${k}\0${v}\n`, 'utf8');
+  return { files: sorted, digest: h.digest('hex'), errors };
 }
 
-function isDeclaredOutput(rel, declaredOutputs) {
-  for (const out of declaredOutputs) {
-    if (rel === out || rel.startsWith(`${out}/`)) return true;
+/**
+ * Compute deterministic lock records for all `[ui_spec.compilers.<id>]` entries, inputs, and outputs.
+ */
+export function computeUiSpecCompilersLock(repoRoot, config) {
+  const comps = getDeclaredCompilers(config);
+  const cids = Object.keys(comps).sort(cmpCodeUnit);
+  const lockMap = Object.create(null);
+  const errors = [];
+  for (const cid of cids) {
+    const c = comps[cid];
+    if (!c || typeof c.entry !== 'string') continue;
+    const entryNorm = path.posix.normalize(c.entry.replace(/\\/g, '/'));
+    const entryAbs = path.join(repoRoot, entryNorm);
+    let entrySha = null;
+    try {
+      assertNoSymlinkEscape(repoRoot, entryAbs);
+      const st = fs.lstatSync(entryAbs);
+      if (!st.isFile()) {
+        errors.push(`ui_spec.compilers.${cid}.entry "${entryNorm}" is not a regular file`);
+      } else {
+        entrySha = sha256File(entryAbs);
+      }
+    } catch (err) {
+      errors.push(`ui_spec.compilers.${cid}.entry "${entryNorm}" missing or invalid (${err.message})`);
+    }
+    const inputsRes = hashPathList(repoRoot, c.inputs ?? [], `ui_spec.compilers.${cid}.inputs`, { requireNonEmpty: false });
+    const outputsRes = hashPathList(repoRoot, c.outputs ?? [], `ui_spec.compilers.${cid}.outputs`, { requireNonEmpty: true });
+    errors.push(...inputsRes.errors, ...outputsRes.errors);
+    lockMap[cid] = {
+      entry: entryNorm,
+      entry_sha256: entrySha,
+      inputs_sha256: inputsRes.digest,
+      outputs: outputsRes.files,
+    };
   }
-  return false;
+  return { ok: errors.length === 0, compilers: lockMap, errors };
+}
+
+/**
+ * Build the set of compiler output paths verified against `spina.lock`.
+ * Unverified, stale, missing, or tampered outputs are NEVER excluded from duplicate scanning.
+ */
+export function verifyUiSpecCompilersAgainstLock(repoRoot, config, existingLock = null) {
+  const live = computeUiSpecCompilersLock(repoRoot, config);
+  const cids = Object.keys(live.compilers);
+  if (cids.length === 0) return { ok: true, verifiedOutputs: new Set(), errors: [] };
+  const errors = [...live.errors];
+  const verifiedOutputs = new Set();
+  const lockedMap = existingLock && isPlainObject(existingLock.ui_spec_compilers)
+    ? existingLock.ui_spec_compilers
+    : null;
+  if (!lockedMap) {
+    errors.push('INV_SINGLE_TOKEN_SOT: [ui_spec.compilers.*] requires matching ui_spec_compilers entries in spina.lock (run `spina gen`)');
+    return { ok: false, verifiedOutputs, errors };
+  }
+  for (const cid of cids) {
+    const cur = live.compilers[cid];
+    const lck = lockedMap[cid];
+    if (!isPlainObject(lck)) {
+      errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid} missing from spina.lock (run \`spina gen\`)`);
+      continue;
+    }
+    let compOk = true;
+    if (lck.entry !== cur.entry || lck.entry_sha256 !== cur.entry_sha256) {
+      compOk = false;
+      errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid}.entry modified since spina.lock was written`);
+    }
+    if (lck.inputs_sha256 !== cur.inputs_sha256) {
+      compOk = false;
+      errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid}.inputs modified since spina.lock was written`);
+    }
+    const lckOuts = isPlainObject(lck.outputs) ? lck.outputs : null;
+    if (!lckOuts) {
+      compOk = false;
+      errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid}.outputs missing in spina.lock`);
+    } else {
+      const curKeys = Object.keys(cur.outputs).sort(cmpCodeUnit);
+      const lckKeys = Object.keys(lckOuts).sort(cmpCodeUnit);
+      if (curKeys.length !== lckKeys.length || !curKeys.every((k, i) => k === lckKeys[i] && cur.outputs[k] === lckOuts[k])) {
+        compOk = false;
+        errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid}.outputs drifted from spina.lock (run \`spina gen\`)`);
+      }
+    }
+    if (compOk) {
+      for (const rel of Object.keys(cur.outputs)) verifiedOutputs.add(rel);
+    }
+  }
+  for (const oldCid of Object.keys(lockedMap)) {
+    if (!Object.hasOwn(live.compilers, oldCid)) {
+      errors.push(`INV_SINGLE_TOKEN_SOT: stale ui_spec_compilers.${oldCid} entry in spina.lock`);
+    }
+  }
+  return { ok: errors.length === 0, verifiedOutputs, errors };
 }
 
 function containsDtcgValue(obj) {
@@ -72,14 +197,31 @@ function containsDtcgValue(obj) {
   return false;
 }
 
-function isCandidateTokenFile(rel, config, declaredOutputs) {
+function containsTokenLikeValue(obj, depth = 0) {
+  if (!isPlainObject(obj)) return false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.startsWith('$')) continue;
+    if (depth === 0 && ROOT_META_KEYS.has(k)) continue;
+    if (typeof v === 'string' && TOKEN_VALUE_RE.test(v.trim())) return true;
+    if (isPlainObject(v) && containsTokenLikeValue(v, depth + 1)) return true;
+  }
+  return false;
+}
+
+function isUiSpecThemeFile(rel, config) {
+  const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
+  const escapedUi = uiSpecDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(?:${escapedUi}|contracts/ui-spec)/themes/([^/]+)\\.json$`).test(rel);
+}
+
+function isCandidateTokenFile(rel, config, verifiedCompilerOutputs) {
   if (!rel.endsWith('.json')) return false;
   if (PACKAGE_SKIP_RE.test(rel)) return false;
   if (isManagedOutputPath(rel, config)) return false;
-  if (THEME_FILE_RE.test(rel)) return false; // handled separately as named themes
+  if (THEME_FILE_RE.test(rel) || isUiSpecThemeFile(rel, config)) return false;
   // Never allow [ui_spec.compilers.*].outputs to hide canonical contracts/tokens*.
   if (rel === 'contracts/tokens.json' || rel.startsWith('contracts/tokens/')) return true;
-  if (isDeclaredOutput(rel, declaredOutputs)) return false;
+  if (verifiedCompilerOutputs.has(rel)) return false;
   const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
   if (rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/')) return 'inspect';
   if (rel.startsWith('native/tokens/')) return true;
@@ -91,8 +233,9 @@ function shouldInspectAsTokenDoc(rel, doc) {
   if (!isPlainObject(doc)) return false;
   if (typeof doc.$schema === 'string' && /json-schema\.org/i.test(doc.$schema)) return false;
   if (TOKEN_BASENAME_RE.test(path.posix.basename(rel))) return true;
-  if (typeof doc.schema === 'string' && /token|scale/i.test(doc.schema)) return true;
-  return containsDtcgValue(doc);
+  if (typeof doc.schema === 'string' && /token|scale|theme|palette/i.test(doc.schema)) return true;
+  if (containsDtcgValue(doc)) return true;
+  return containsTokenLikeValue(doc);
 }
 
 function themeBucketForPath(pathSegs) {
@@ -150,9 +293,7 @@ const ALLOWED_THEME_TOP_KEYS = new Set(['color', 'colors']);
 function validateThemeFiles(repoRoot, themeRels, errors) {
   const seenThemeNames = new Map();
   for (const rel of themeRels.sort(cmpCodeUnit)) {
-    const m = THEME_FILE_RE.exec(rel);
-    if (!m) continue;
-    const rawName = m[1];
+    const rawName = path.posix.basename(rel, '.json');
     const normTheme = normalizeTokenKey(rawName);
     if (seenThemeNames.has(normTheme)) {
       errors.push(`INV_SINGLE_TOKEN_SOT: duplicate named theme "${seenThemeNames.get(normTheme)}" and "${rel}"`);
@@ -172,7 +313,7 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
       continue;
     }
     for (const k of Object.keys(loaded.value)) {
-      if (k.startsWith('$')) continue;
+      if (k.startsWith('$') || ROOT_META_KEYS.has(k)) continue;
       if (!ALLOWED_THEME_TOP_KEYS.has(k)) {
         errors.push(`INV_SINGLE_TOKEN_SOT: theme file "${rel}" may only override color tokens (disallowed top-level group "${k}")`);
       }
@@ -185,29 +326,24 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
  * Reports `NOT_APPLICABLE` when the repo has not opted into `dtcg-extended` or `[ui_spec]`
  * AND no competing token files or undeclared generator forks exist.
  */
-export function checkSingleTokenSot(repoRoot, config, { inventory = null } = {}) {
+export function checkSingleTokenSot(repoRoot, config, { inventory = null, existingLock = null } = {}) {
   const errors = [];
   const duplicates = [];
   const undeclaredForks = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
   const declaredEntries = getDeclaredCompilerEntries(config);
-  const declaredOutputs = getDeclaredCompilerOutputs(config);
-  const compilers = getDeclaredCompilers(config);
 
-  // 1. Validate registered [ui_spec.compilers.<id>].entry files exist and are regular files.
-  for (const [cid, comp] of Object.entries(compilers).sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
-    if (!comp || typeof comp.entry !== 'string') continue;
-    const abs = path.join(repoRoot, comp.entry);
-    try {
-      assertNoSymlinkEscape(repoRoot, abs);
-      const st = fs.lstatSync(abs);
-      if (!st.isFile()) {
-        errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid}.entry "${comp.entry}" is not a regular file`);
-      }
-    } catch (err) {
-      errors.push(`INV_SINGLE_TOKEN_SOT: ui_spec.compilers.${cid}.entry "${comp.entry}" missing or invalid (${err.message})`);
-    }
+  let lockObj = existingLock;
+  if (!lockObj && Object.keys(getDeclaredCompilers(config)).length > 0) {
+    const loaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+    if (!loaded.ok) errors.push(`INV_SINGLE_TOKEN_SOT: ${loaded.error}`);
+    else lockObj = loaded.value;
   }
+
+  // 1. Validate registered [ui_spec.compilers.<id>] entries, inputs, and outputs against spina.lock.
+  const compCheck = verifyUiSpecCompilersAgainstLock(repoRoot, config, lockObj);
+  errors.push(...compCheck.errors);
+  const verifiedCompilerOutputs = compCheck.verifiedOutputs;
 
   // 2. Detect undeclared local generator forks (honoring [ui_spec.compilers.<id>].entry).
   for (const abs of [...inv.files, ...inv.symlinks]) {
@@ -220,16 +356,16 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null } = {})
     }
   }
 
-  // 3. Collect candidate token/scale files and named theme files.
+  // 3. Collect candidate token/scale files and named theme files (incl. ui-spec/themes/*.json).
   const tokenFiles = [];
   const themeRels = [];
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (THEME_FILE_RE.test(rel)) {
+    if (THEME_FILE_RE.test(rel) || isUiSpecThemeFile(rel, config)) {
       themeRels.push(rel);
       continue;
     }
-    const kind = isCandidateTokenFile(rel, config, declaredOutputs);
+    const kind = isCandidateTokenFile(rel, config, verifiedCompilerOutputs);
     if (kind === false) continue;
     if (kind === true) {
       tokenFiles.push(rel);
@@ -265,7 +401,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null } = {})
 
   // 4. Parse all candidate token files and detect duplicate normalized token keys across files
   //    (and same-file colliding keys within the same group/theme bucket).
-  const crossFileIndex = new Map(); // `${themeBucket}::${normKey}` -> Map<relPath, def[]>
+  const crossFileIndex = new Map();
   for (const rel of tokenFiles.sort(cmpCodeUnit)) {
     const abs = path.join(repoRoot, rel);
     try {
@@ -283,7 +419,6 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null } = {})
     const sameFileGroups = new Map();
     for (const def of defs) {
       if (!def.normKey) continue;
-      // Same-file collision within the same parent group path (e.g. radius-composer-card vs radiusComposerCard).
       const parentGroup = def.path.includes('.') ? def.path.slice(0, def.path.lastIndexOf('.')) : '';
       const sfSlot = `${parentGroup}::${def.normKey}`;
       if (sameFileGroups.has(sfSlot)) {

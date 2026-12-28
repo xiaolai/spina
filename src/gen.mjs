@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, resolvePaths } from './constants.mjs';
-import { loadSpinaConfig } from './config.mjs';
+import { hasPhase0OptIn, loadSpinaConfig } from './config.mjs';
 import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
 import { generateI18n } from './gen-i18n.mjs';
@@ -15,7 +15,7 @@ import { generateTokens } from './gen-tokens.mjs';
 import { generateAdaptive } from './gen-adaptive.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, sha256File, sha256String } from './hash.mjs';
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, isLockPatchCompatible, isPatchBannerEquivalent } from './lifecycle.mjs';
-import { getDeclaredCompilerEntries } from './token-sot.mjs';
+import { computeUiSpecCompilersLock, getDeclaredCompilerEntries, verifyUiSpecCompilersAgainstLock } from './token-sot.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 function normalizeRel(rel) {
@@ -148,7 +148,19 @@ export function buildAllArtifacts(repoRoot, config) {
     previousPaths = merged;
   }
   const curPaths = resolvePaths(config);
-  const hasNonDefaultPaths = Object.keys(DEFAULT_PATHS).some((k) => curPaths[k] !== DEFAULT_PATHS[k]);
+  const lockPaths = { ...curPaths };
+  if (!config.platforms.includes('tui') && lockPaths.tui === DEFAULT_PATHS.tui) {
+    delete lockPaths.tui;
+  }
+  const hasNonDefaultPaths = Object.keys(lockPaths).some((k) => lockPaths[k] !== DEFAULT_PATHS[k]);
+
+  const hasUiSpecCompilers = Object.keys(config.ui_spec?.compilers ?? {}).length > 0;
+  let uiSpecCompilersLock = null;
+  if (hasUiSpecCompilers) {
+    const compRes = computeUiSpecCompilersLock(repoRoot, config);
+    if (!compRes.ok) throw new Error(compRes.errors.join('; '));
+    uiSpecCompilersLock = compRes.compilers;
+  }
 
   const lockObj = {
     lock_schema_version: LOCK_SCHEMA_VERSION,
@@ -158,7 +170,8 @@ export function buildAllArtifacts(repoRoot, config) {
     domains,
     contracts: contractFiles,
     ...(docsSha256 !== null ? { docs: docFiles } : {}),
-    ...(hasNonDefaultPaths ? { paths: curPaths } : {}),
+    ...(hasNonDefaultPaths ? { paths: lockPaths } : {}),
+    ...(uiSpecCompilersLock ? { ui_spec_compilers: uiSpecCompilersLock } : {}),
     generated: generatedHashes,
     prebuilt_artifacts: prebuiltArtifacts,
   };
@@ -373,6 +386,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
       try { diskLock = JSON.parse(diskLockText); } catch {}
     }
     const verifiedPatchFiles = new Set();
+    const allowLegacy05x = !hasPhase0OptIn(config);
     const lockPatchOk = diskLock !== null && isLockPatchCompatible(diskLock, bundle.lockObj, (rel, lockedSha, dv, bv) => {
       const genText = outByPath.get(rel);
       if (genText === undefined) return false;
@@ -381,13 +395,17 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
         if (!fs.lstatSync(abs).isFile()) return false;
         const diskText = fs.readFileSync(abs, 'utf8');
         if (sha256String(diskText) !== lockedSha) return false;
-        if (!isPatchBannerEquivalent(rel, diskText, genText, dv, bv)) return false;
+        if (!isPatchBannerEquivalent(rel, diskText, genText, dv, bv, { allowLegacy05x })) return false;
         verifiedPatchFiles.add(rel);
         return true;
       } catch {
         return false;
       }
-    });
+    }, { allowLegacy05x });
+    if (Object.keys(config.ui_spec?.compilers ?? {}).length > 0) {
+      const compCheck = verifyUiSpecCompilersAgainstLock(repoRoot, config, diskLock);
+      if (!compCheck.ok) errors.push(...compCheck.errors);
+    }
 
     for (const item of bundle.outputs) {
       const tmpTarget = path.join(tmpDir, item.relPath);

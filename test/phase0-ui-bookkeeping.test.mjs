@@ -13,11 +13,12 @@ import {
   UI_TAXONOMY_CATEGORIES,
 } from '../src/constants.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { formatSpinaToml } from '../src/hash.mjs';
+import { formatSpinaToml, sha256File } from '../src/hash.mjs';
 import { parseToml } from '../src/toml.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
-import { addPlatforms, initProject } from '../src/scaffold.mjs';
+import { addPlatforms, initProject, removePlatforms } from '../src/scaffold.mjs';
+import { runUpgrade } from '../src/ops.mjs';
 import { checkSingleTokenSot } from '../src/token-sot.mjs';
 import {
   isPixelOnlyTuiExempt,
@@ -227,6 +228,19 @@ test('8th platform tui + modality defaults, headless override, and 7-platform ba
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+
+  // TUI-only scaffold must pass INV_RT_AND_WIRING_ISOLATION and all dev invariants.
+  const tuiOnly = mkTmp();
+  try {
+    const initOnly = initProject(tuiOnly, { name: 'tuionly', platforms: ['tui'] });
+    assert.equal(initOnly.ok, true, initOnly.errors?.join('\n'));
+    const chkOnly = runCheck(tuiOnly, { mode: 'dev', toolchains: { tui: true } });
+    assert.equal(chkOnly.invariants.INV_RT_AND_WIRING_ISOLATION.ok, true, chkOnly.invariants.INV_RT_AND_WIRING_ISOLATION.errors.join('\n'));
+    assert.equal(chkOnly.invariants.INV_SPINA_CLEAN_GEN.ok, true, chkOnly.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'));
+    assert.equal(chkOnly.cell_matrix.counts.fail, 0, JSON.stringify(chkOnly.errors));
+  } finally {
+    fs.rmSync(tuiOnly, { recursive: true, force: true });
+  }
 });
 
 test('opt-in spina.toml UI/UX bookkeeping sections parse, validate, and round-trip cleanly', () => {
@@ -307,6 +321,39 @@ test('opt-in spina.toml UI/UX bookkeeping sections parse, validate, and round-tr
   assert.equal(validateAndExpandConfig({ app_name: 'x', platforms: ['web'], ui_spec: { compilers: { chrome: { entry: '../evil.mjs' } } } }).ok, false);
   assert.equal(validateAndExpandConfig({ app_name: 'x', platforms: ['web'], sla: { p0_days: 5, p0_warn_days: 9 } }).ok, false);
   assert.equal(validateAndExpandConfig({ app_name: 'x', platforms: ['web'], journal: { dir: 'contracts/journal' } }).ok, false);
+
+  // P0 #1 regression: addPlatforms, removePlatforms, and runUpgrade(--pin) must preserve all 6 opt-in sections.
+  const root = mkTmp();
+  try {
+    wf(root, 'spina.toml', toml);
+    wf(root, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: {} }, null, 2) + '\n');
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+    wf(root, 'contracts/i18n/en.json', JSON.stringify({ 'app.title': 'Bookkeep' }, null, 2) + '\n');
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', titlebarHeight: 38 }, null, 2) + '\n');
+    wf(root, 'native/tokens/compile.mjs', '// compiler\n');
+    wf(root, 'native/tokens/out/chrome.json', JSON.stringify({ schema: 'chrome-out.v1', titlebarHeight: 38 }, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+
+    assert.equal(addPlatforms(root, ['linux']).ok, true);
+    let afterAdd = fs.readFileSync(path.join(root, 'spina.toml'), 'utf8');
+    for (const sec of ['[modality]', '[ownership]', '[journal]', '[ui_spec]', '[ui_spec.compilers.chrome]', '[sla]', '[governance]']) {
+      assert.ok(afterAdd.includes(sec), `addPlatforms dropped ${sec}`);
+    }
+
+    assert.equal(removePlatforms(root, ['linux']).ok, true);
+    let afterRem = fs.readFileSync(path.join(root, 'spina.toml'), 'utf8');
+    for (const sec of ['[modality]', '[ownership]', '[journal]', '[ui_spec]', '[ui_spec.compilers.chrome]', '[sla]', '[governance]']) {
+      assert.ok(afterRem.includes(sec), `removePlatforms dropped ${sec}`);
+    }
+
+    assert.equal(runUpgrade(root, { pin: true }).ok, true);
+    let afterUpg = fs.readFileSync(path.join(root, 'spina.toml'), 'utf8');
+    for (const sec of ['[modality]', '[ownership]', '[journal]', '[ui_spec]', '[ui_spec.compilers.chrome]', '[sla]', '[governance]']) {
+      assert.ok(afterUpg.includes(sec), `runUpgrade dropped ${sec}`);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('UI/UX bookkeeping schema enforces 5 categories, closed 6-value os_boundary enum, and rejects fake waivers', () => {
@@ -426,6 +473,13 @@ test('dtcg-extended compiles typography (CJK order), extended units, alpha color
       },
     }, null, 2) + '\n');
 
+    // Real Mochie font-sans with var(--font-cjk-sans, "Mochie Sans") must stay intact (no split inside parens).
+    const docWithVarFont = extendedTokensDoc();
+    docWithVarFont.typography.fontFamily.mochieSans = {
+      $value: '"Geist", var(--font-cjk-sans, "Mochie Sans"), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    };
+    wf(root, 'contracts/tokens.json', JSON.stringify(docWithVarFont, null, 2) + '\n');
+
     const gen = runGen(root);
     assert.equal(gen.ok, true, gen.errors.join('\n'));
     const swift = fs.readFileSync(path.join(root, 'apple/Generated/SpinaTokens.generated.swift'), 'utf8');
@@ -436,17 +490,31 @@ test('dtcg-extended compiles typography (CJK order), extended units, alpha color
     const webCss = fs.readFileSync(path.join(root, 'web/generated/spina-tokens.generated.css'), 'utf8');
     const tuiGo = fs.readFileSync(path.join(root, 'tui/generated/spina_tokens.go'), 'utf8');
 
-    // Consistent single value for radius-composer-card (14) across every GUI/web output.
+    // Synthetic single-SoT fixture check: radius-composer-card (14) matches across every GUI/web output.
+    // (Actual mochie-clients 14px vs 22px reconciliation is tracked separately in the mochie-clients repo.)
     assert.match(swift, /radius_composer_card: CGFloat = 14/);
     assert.match(kotlin, /radius_composer_card: Float = 14f/);
     assert.match(ets, /radius_composer_card: number = 14;/);
     assert.match(xaml, /MochieRadiusRadiusComposerCard">14</);
     assert.match(webCss, /--mochie-radius-radius-composer-card: 14px;/);
 
-    // Exact CJK fallback order preserved across platforms.
+    // P1 #7: typography.fontSize & layered shadowsLight/shadowsDark emitted on ALL 4 native platforms.
+    assert.match(swift, /TypographyFontSize[\s\S]*text_sm: CGFloat = 14/);
+    assert.match(kotlin, /TypographyFontSize[\s\S]*text_sm: Float = 14f/);
+    assert.match(ets, /type_text_sm: number = 14;/);
+    assert.match(xaml, /MochieTypographyFontSizeTextSm">14</);
+    assert.match(swift, /ShadowsLight[\s\S]*card:.*0x14000000/);
+    assert.match(swift, /ShadowsDark[\s\S]*card:/);
+    assert.match(kotlin, /ShadowsLight[\s\S]*ShadowLayer\(0f, 1f, 2f, 0f, 0x14000000L\)/);
+    assert.match(ets, /light_card: MochieShadowLayer\[\] = \[\{ x: 0, y: 1, blur: 2, spread: 0, colorArgb: 0x14000000 \}/);
+    assert.match(xaml, /MochieShadowsLightCard">0px 1px 2px 0px rgba\(0, 0, 0, 0\.08\)/);
+
+    // P1 #8: Exact CJK fallback order AND var(--font-cjk-sans, "Mochie Sans") preserved without splitting.
     assert.match(swift, /\["Geist", "Mochie Sans", "ui-sans-serif", "system-ui"\]/);
+    assert.match(swift, /"var\(--font-cjk-sans, \\"Mochie Sans\\"\)"/);
     assert.match(kotlin, /listOf\("Geist", "Mochie Sans", "ui-sans-serif", "system-ui"\)/);
     assert.match(webCss, /"Mochie Sans", ui-sans-serif, system-ui/);
+    assert.match(webCss, /--mochie-font-mochie-sans: Geist, var\(--font-cjk-sans, "Mochie Sans"\), ui-sans-serif/);
 
     // Extended units, negative tracking, alpha colors, named theme, highContrast, multi-layer shadows, easing, density, zIndex, breakpoints.
     assert.match(webCss, /--mochie-measure-latin: 65ch;/);
@@ -528,24 +596,45 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
     wf(root, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
     wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', titlebarHeight: 38 }, null, 2) + '\n');
     wf(root, 'native/tokens/compile.mjs', '// declared compiler\n');
-    wf(root, 'native/tokens/out/derived-tokens.json', JSON.stringify({ radius: { 'radius-composer-card': '22px' } }, null, 2) + '\n');
+    wf(root, 'native/tokens/out/chrome-layout.json', JSON.stringify({ schema: 'chrome-out.v1', titlebarHeight: 38 }, null, 2) + '\n');
 
     assert.equal(runGen(root).ok, true);
     const clean = runCheck(root, { mode: 'dev', toolchains: { web: true } });
     assert.equal(clean.invariants.INV_SINGLE_TOKEN_SOT.ok, true, clean.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'));
     assert.equal(clean.invariants.INV_SPINA_CLEAN_GEN.ok, true, clean.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'));
 
-    // 1. Introduce competing radiusComposerCard: "22px" in a second token file -> FAIL.
+    // P0 #2 regression: tampering with a locked compiler output MUST fail BOTH INV_SPINA_CLEAN_GEN and INV_SINGLE_TOKEN_SOT.
+    const lockedOut = path.join(root, 'native/tokens/out/chrome-layout.json');
+    const origOut = fs.readFileSync(lockedOut, 'utf8');
+    fs.writeFileSync(lockedOut, JSON.stringify({ schema: 'chrome-out.v1', titlebarHeight: 99, radii: { 'radius-composer-card': '22px' } }, null, 2) + '\n');
+    const tampered = runCheck(root, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(tampered.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    assert.equal(tampered.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+    assert.match(tampered.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /drifted from spina\.lock|radiuscomposercard/);
+    fs.writeFileSync(lockedOut, origOut);
+
+    // P1 #5 regression: changed-only mode MUST schedule INV_SINGLE_TOKEN_SOT on native/tokens/scales.json & gen-ui-spec.mjs.
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: root });
     wf(root, 'native/tokens/scales.json', JSON.stringify({
       schema: 'scales.v1',
       radii: { radiusComposerCard: '22px' },
     }, null, 2) + '\n');
-    const dupRes = checkSingleTokenSot(root, loadSpinaConfig(root).config);
-    assert.equal(dupRes.ok, false);
-    assert.match(dupRes.errors.join('\n'), /radiuscomposercard/);
-
-    // 2. Also detect competing definition in contracts/ui-spec/tokens.json & packages/app-tokens/src/scales.json.
+    const changedDup = runCheck(root, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+    assert.equal(changedDup.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+    assert.match(changedDup.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /radiuscomposercard/);
     fs.rmSync(path.join(root, 'native/tokens/scales.json'));
+
+    // P1 #6 regression: plain JSON contracts/ui-spec/themes/mochie.json with non-color radius override MUST fail.
+    wf(root, 'contracts/ui-spec/themes/mochie.json', JSON.stringify({
+      radii: { 'radius-sm': '8px' },
+    }, null, 2) + '\n');
+    const badUiTheme = checkSingleTokenSot(root, loadSpinaConfig(root).config);
+    assert.equal(badUiTheme.ok, false);
+    assert.match(badUiTheme.errors.join('\n'), /may only override color tokens/);
+    fs.rmSync(path.join(root, 'contracts/ui-spec/themes'), { recursive: true, force: true });
+
+    // Also detect competing definition in contracts/ui-spec/tokens.json & packages/app-tokens/src/scales.json.
     wf(root, 'contracts/ui-spec/tokens.json', JSON.stringify({
       schema: 'ui-tokens.v1',
       radii: { 'radius-composer-card': '22px' },
@@ -561,9 +650,12 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
     assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
     fs.rmSync(path.join(root, 'packages'), { recursive: true, force: true });
 
-    // 3. Undeclared compile.mjs / gen-ui-spec.mjs fails both INV_SPINA_CLEAN_GEN and INV_SINGLE_TOKEN_SOT.
-    wf(root, 'scripts/compile.mjs', '// rogue fork\n');
+    // 3. Undeclared compile.mjs / gen-ui-spec.mjs fails both INV_SPINA_CLEAN_GEN and INV_SINGLE_TOKEN_SOT (even in --changed-only).
     wf(root, 'scripts/gen-ui-spec.mjs', '// rogue ui-spec fork\n');
+    const changedFork = runCheck(root, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+    assert.equal(changedFork.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+    assert.equal(changedFork.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    wf(root, 'scripts/compile.mjs', '// rogue fork\n');
     const forkChk = runCheck(root, { mode: 'dev', toolchains: { web: true } });
     assert.equal(forkChk.invariants.INV_SPINA_CLEAN_GEN.ok, false);
     assert.equal(forkChk.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
@@ -579,6 +671,50 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
     const badTheme = checkSingleTokenSot(root, loadSpinaConfig(root).config);
     assert.equal(badTheme.ok, false);
     assert.match(badTheme.errors.join('\n'), /may only override color tokens/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('unmodified 0.5.0 non-opted-in repo passes checkCleanGen on 0.6.0-alpha.1 while opted-in or drifted repos fail closed', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'compat', platforms: ['macos', 'web'] }).ok, true);
+    const tomlPath = path.join(root, 'spina.toml');
+    fs.appendFileSync(tomlPath, '\n[paths]\nweb = "apps/web"\n');
+    fs.rmSync(path.join(root, 'web'), { recursive: true, force: true });
+    assert.equal(runGen(root).ok, true);
+    const lockPath = path.join(root, 'spina.lock');
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    // Simulate a 0.5.0 lock with custom non-tui paths (no "tui" key in lock.paths).
+    const compatGen = { ...lock.generated };
+    for (const rel of Object.keys(compatGen)) {
+      const abs = path.join(root, rel);
+      const orig = fs.readFileSync(abs, 'utf8');
+      const patched = orig.replace(`@generated by spina ${SPINA_VERSION} `, '@generated by spina 0.5.0 ');
+      if (patched !== orig) {
+        fs.writeFileSync(abs, patched);
+        compatGen[rel] = sha256File(abs);
+      }
+    }
+    const compatPaths = { ...lock.paths };
+    delete compatPaths.tui;
+    fs.writeFileSync(lockPath, JSON.stringify({ ...lock, spina_version: '0.5.0', paths: compatPaths, generated: compatGen }, null, 2) + '\n');
+
+    const okChk = runCheck(root, { mode: 'dev', toolchains: { macos: true, web: true } });
+    assert.equal(okChk.invariants.INV_SPINA_CLEAN_GEN.ok, true, okChk.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'));
+    assert.equal(okChk.invariants.INV_SINGLE_TOKEN_SOT.verdict, 'NOT_APPLICABLE');
+
+    // Semantic body edit MUST still fail closed even under legacy 0.5.0 compat.
+    const cssAbs = path.join(root, 'apps/web/generated/spina-tokens.generated.css');
+    const origCss = fs.readFileSync(cssAbs, 'utf8');
+    fs.writeFileSync(cssAbs, origCss + '/* drift */\n');
+    assert.equal(runCheck(root, { mode: 'dev', toolchains: { macos: true, web: true } }).invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    fs.writeFileSync(cssAbs, origCss);
+
+    // Opting into a 0.6.x section disables legacy 0.5.0 banner bypass.
+    fs.appendFileSync(path.join(root, 'spina.toml'), '\n[governance]\nmax_permanent_variances = 10\n');
+    assert.equal(runCheck(root, { mode: 'dev', toolchains: { macos: true, web: true } }).invariants.INV_SPINA_CLEAN_GEN.ok, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

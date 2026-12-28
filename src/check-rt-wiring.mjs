@@ -30,7 +30,7 @@ const SHELL_IMPURE_IMPORT_RE = /(?:^\s*(?:import\s+.*(?:rusqlite|sqlite3|sql\.DB
 
 const makeIsShellFile = (p) => {
   const prefixes = [
-    `${p.apple}/`, `${p.android}/`, `${p.harmony}/`, `${p.windows}/`, `${p.linux}/`, `${p.web}/`,
+    `${p.apple}/`, `${p.android}/`, `${p.harmony}/`, `${p.windows}/`, `${p.linux}/`, `${p.web}/`, `${p.tui}/`,
     ...(p.apple === 'apple' ? ['macos/', 'ios/'] : []),
     ...(p.web === 'web' ? ['clients/'] : []),
   ];

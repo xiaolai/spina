@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, resolvePaths } from './constants.mjs';
-import { loadSpinaConfig } from './config.mjs';
+import { copyConfigFlags, loadSpinaConfig } from './config.mjs';
 import { loadAdaptiveContract } from './adaptive.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
@@ -281,12 +281,7 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
   const prevToml = shouldPin ? fs.readFileSync(tomlPath, 'utf8') : null;
   try {
     if (shouldPin) {
-      const updated = { ...config, spina_version: SPINA_VERSION };
-      Object.defineProperty(updated, '_explicitTcc', { value: config._explicitTcc });
-      Object.defineProperty(updated, '_hasAdaptiveSec', { value: config._hasAdaptiveSec });
-      Object.defineProperty(updated, '_hasEvidenceSec', { value: config._hasEvidenceSec });
-      Object.defineProperty(updated, '_hasPathsSec', { value: config._hasPathsSec });
-      Object.defineProperty(updated, '_hasTargetsSec', { value: config._hasTargetsSec });
+      const updated = copyConfigFlags(config, { ...config, spina_version: SPINA_VERSION });
       writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
     }
     const gen = runGen(repoRoot);

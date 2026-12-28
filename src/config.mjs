@@ -1108,6 +1108,42 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
 
+const CONFIG_FLAG_KEYS = Object.freeze([
+  '_explicitTcc',
+  '_hasAdaptiveSec',
+  '_hasEvidenceSec',
+  '_hasModalitySec',
+  '_hasOwnershipSec',
+  '_hasJournalSec',
+  '_hasUiSpecSec',
+  '_hasSlaSec',
+  '_hasGovernanceSec',
+  '_hasPathsSec',
+  '_hasTargetsSec',
+]);
+
+/** Copy non-enumerable section-presence flags onto a cloned/updated config object. */
+export function copyConfigFlags(src, dest, overrides = {}) {
+  for (const key of CONFIG_FLAG_KEYS) {
+    const val = Object.hasOwn(overrides, key) ? overrides[key] : Boolean(src?.[key]);
+    Object.defineProperty(dest, key, { value: Boolean(val), configurable: true });
+  }
+  return dest;
+}
+
+/** True when a config opts into any Spina 0.6.x UI/UX bookkeeping or TUI feature. */
+export function hasPhase0OptIn(config) {
+  if (!config) return false;
+  return config.contracts?.tokens === 'dtcg-extended'
+    || Boolean(config.platforms?.includes('tui'))
+    || Boolean(config._hasModalitySec)
+    || Boolean(config._hasOwnershipSec)
+    || Boolean(config._hasJournalSec)
+    || Boolean(config._hasUiSpecSec)
+    || Boolean(config._hasSlaSec)
+    || Boolean(config._hasGovernanceSec);
+}
+
 export function loadSpinaConfig(repoRoot, options = {}) {
   const tomlPath = path.join(repoRoot, 'spina.toml');
   let rawText;
