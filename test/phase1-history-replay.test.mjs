@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { rejectBannedCommitTrailers } from '../src/ui-bookkeeping.mjs';
@@ -9,9 +10,10 @@ import { buildReverseImportGraph, resolveSharedPrimitiveOwners } from '../src/ow
 import { inventoryRepo } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
 
-const MC_ROOT = '/Users/joker/github/xiaolai/myprojects/mochie/clients';
-const CL_ROOT = '/Users/joker/github/xiaolai/myprojects/claviger/main';
-const TON_ROOT = '/Users/joker/github/xiaolai/myprojects/tonus/main';
+const CORPUS_BASE = process.env.SPINA_CORPUS_ROOT || path.join(os.homedir(), 'github/xiaolai/myprojects');
+const MC_ROOT = path.join(CORPUS_BASE, 'mochie/clients');
+const CL_ROOT = path.join(CORPUS_BASE, 'claviger/main');
+const TON_ROOT = path.join(CORPUS_BASE, 'tonus/main');
 
 test('history replay: real mochie-clients os_hig_only GTK4 removal commit is rejected', { skip: !fs.existsSync(MC_ROOT) }, () => {
   const raw = execFileSync('git', ['-C', MC_ROOT, 'log', '-n', '300', '--grep=os_hig_only', '--format=%B%x00'], { encoding: 'utf8' });
