@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { checkNoFakeWaiver } from '../src/journal.mjs';
 import { rejectBannedCommitTrailers } from '../src/ui-bookkeeping.mjs';
 import { runMigrate } from '../src/migrate.mjs';
 import { buildReverseImportGraph, resolveSharedPrimitiveOwners } from '../src/ownership.mjs';
@@ -15,17 +16,21 @@ const MC_ROOT = path.join(CORPUS_BASE, 'mochie/clients');
 const CL_ROOT = path.join(CORPUS_BASE, 'claviger/main');
 const TON_ROOT = path.join(CORPUS_BASE, 'tonus/main');
 
-test('history replay: real mochie-clients os_hig_only GTK4 removal commit is rejected', { skip: !fs.existsSync(MC_ROOT) }, () => {
+test('history replay: real mochie-clients os_hig_only GTK4 removal commit is rejected by INV_NO_FAKE_WAIVER', { skip: !fs.existsSync(MC_ROOT) }, () => {
   const raw = execFileSync('git', ['-C', MC_ROOT, 'log', '-n', '300', '--grep=os_hig_only', '--format=%B%x00'], { encoding: 'utf8' });
   const msgs = raw.split('\0').map((s) => s.trim()).filter(Boolean);
   const gtkCommit = msgs.find((m) => /New Topic UI controls/i.test(m));
   assert.ok(gtkCommit, 'expected historical GTK4 New Topic os_hig_only commit in mochie-clients');
-  const res = rejectBannedCommitTrailers([gtkCommit]);
-  assert.equal(res.ok, false);
-  assert.ok(res.violations.some((v) => v.code === 'ERR_BANNED_WAIVER_TRAILER'));
+  const nw = checkNoFakeWaiver(MC_ROOT, { journal: { enabled: true }, governance: { allow_commit_trailers: false } }, {
+    journalEvents: [],
+    commitMessages: [gtkCommit],
+  });
+  assert.equal(nw.ok, false);
+  assert.ok(nw.errors.some((e) => e.includes('ERR_BANNED_WAIVER_TRAILER')));
+  assert.equal(rejectBannedCommitTrailers([gtkCommit]).ok, false);
 });
 
-test('history replay: real mochie-clients & claviger ledgers migrate with zero dropped cells and preserved drifts', { skip: !fs.existsSync(MC_ROOT) || !fs.existsSync(CL_ROOT) }, () => {
+test('history replay: real mochie-clients & claviger ledgers migrate with zero dropped cells, exact applicability, and preserved drifts', { skip: !fs.existsSync(MC_ROOT) || !fs.existsSync(CL_ROOT) }, () => {
   const mc = runMigrate(MC_ROOT, { fromMochieLedger: path.join(MC_ROOT, 'contracts/feature-parity-ledger.json'), write: false });
   assert.equal(mc.ok, true);
   assert.equal(mc.reconciled, true);
@@ -33,8 +38,20 @@ test('history replay: real mochie-clients & claviger ledgers migrate with zero d
   assert.equal(mc.emitted_caps, 227);
   assert.equal(mc.source_cells, 2043); // 227 * 9 (8 client surfaces + backend auxiliary surface)
   assert.equal(mc.emitted_cells, 2043);
-  assert.equal(mc.open_drifts.length, mc.open_drifts_count);
   assert.ok(mc.open_drifts_count > 0);
+  const mcLedger = JSON.parse(fs.readFileSync(path.join(MC_ROOT, 'contracts/feature-parity-ledger.json'), 'utf8'));
+  const mcInapp = new Set(['na', 'not_applicable', 'n/a', 'unsupported', 'inapplicable', 'excluded', 'none']);
+  const expectedMcDrifts = new Set();
+  for (const cap of mcLedger.capabilities) {
+    for (const [pk, cell] of Object.entries(cap.surfaces || {})) {
+      const st = String(cell?.status ?? cell?.state ?? '').toLowerCase();
+      if (st && !['shipped', 'verified', 'pass', 'done', 'complete'].includes(st) && !mcInapp.has(st)) {
+        expectedMcDrifts.add(`${cap.id}:${pk}`);
+      }
+    }
+  }
+  const actualMcDrifts = new Set(mc.open_drifts.map((d) => `${d.capability_id}:${d.platform}`));
+  assert.deepEqual(actualMcDrifts, expectedMcDrifts);
 
   const cl = runMigrate(CL_ROOT, { fromCapabilityLedger: path.join(CL_ROOT, 'contracts/capability-ledger.json'), write: false });
   assert.equal(cl.ok, true);
@@ -43,7 +60,10 @@ test('history replay: real mochie-clients & claviger ledgers migrate with zero d
   assert.equal(cl.emitted_caps, 29);
   assert.equal(cl.source_cells, 290);
   assert.equal(cl.emitted_cells, 290);
-  assert.equal(cl.open_drifts.length, cl.open_drifts_count);
+  const vaultOffline = cl.all_manifests.find((m) => m.id === 'VAULT-OFFLINE-CACHE');
+  assert.ok(vaultOffline, 'expected VAULT-OFFLINE-CACHE in claviger ledger');
+  assert.equal(vaultOffline.applicable_platforms.includes('web'), false, 'web marked not_applicable must not be in applicable_platforms');
+  assert.ok(vaultOffline.inapplicable_platforms?.web, 'web must be retained under inapplicable_platforms');
 });
 
 test('history replay: real mochie-ui Card.tsx and tailwind.css resolve transitively via reverse import graph', { skip: !fs.existsSync(MC_ROOT) }, () => {

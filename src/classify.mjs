@@ -151,11 +151,15 @@ function collectGitDiffEntries(repoRoot, baseSha, headSha, includeWorkingTree, e
       if (!newRel) continue;
       const nr = normPosix(newRel);
       const existsNow = fs.existsSync(path.join(repoRoot, nr));
-      if (code === '??' || x === 'A' || y === 'A') {
-        map.set(nr, 'A');
-      } else if (x === 'D' || y === 'D' || !existsNow) {
+      if (x === 'D' || y === 'D' || !existsNow) {
+        if (x === 'A' && y === 'D' && !map.has(nr)) {
+          // Staged addition deleted from disk before commit: absent in both base and working tree.
+          continue;
+        }
         if (map.get(nr) === 'A') map.delete(nr);
         else map.set(nr, 'D');
+      } else if (code === '??' || x === 'A' || y === 'A') {
+        map.set(nr, 'A');
       } else if (!map.has(nr)) {
         map.set(nr, 'M');
       }
@@ -300,7 +304,7 @@ export function normalizeCss(src) {
     }
     if (ch === '{' || ch === '}' || ch === ':' || ch === ';' || ch === ',' || ch === '(' || ch === ')') {
       if (ch === ';' && prevTok === ';') { i++; pendingSpace = false; continue; }
-      if (ch === '(' && needSpace) tokens.push(' ');
+      if ((ch === '(' || ch === ':') && needSpace) tokens.push(' ');
       tokens.push(ch);
       pendingSpace = false;
       i++;
@@ -757,6 +761,32 @@ function inferTaxonomyForFile(rel, jsonDiff) {
   return [...tax].sort(cmpCodeUnit);
 }
 
+/** Read capability manifest file mappings directly from `baseSha` so deleted files keep original owners even if manifest entry was removed in the same diff. */
+function loadBaseDirectFileCaps(repoRoot, baseSha, capDirRel, env) {
+  const map = new Map();
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', '--name-only', baseSha, '--', capDirRel], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const rel of out.split('\0').filter((s) => s.endsWith('.json'))) {
+      const blob = readGitBlob(repoRoot, baseSha, rel, env);
+      if (!blob.exists || !blob.text) continue;
+      const doc = JSON.parse(blob.text);
+      if (!isPlainObject(doc) || typeof doc.id !== 'string' || !isPlainObject(doc.files)) continue;
+      for (const flist of Object.values(doc.files)) {
+        if (!Array.isArray(flist)) continue;
+        for (const f of flist) {
+          if (typeof f !== 'string') continue;
+          const nf = normPosix(f);
+          if (!map.has(nf)) map.set(nf, new Set());
+          map.get(nf).add(doc.id);
+        }
+      }
+    }
+  } catch {}
+  return map;
+}
+
 /**
  * Execute the full 4-stage `spina classify` pipeline over `base..head` (+ optional working tree).
  */
@@ -779,6 +809,9 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
   } catch (err) {
     return { ok: false, errors: [`git diff failed: ${err.message}`], files: [], obligations: [], diff_facts: null };
   }
+  const baseDirectCaps = entries.some((e) => e.status === 'D')
+    ? loadBaseDirectFileCaps(repoRoot, baseRes.sha, capDirRel, env)
+    : new Map();
 
   const errors = [];
   for (const ge of graph.errors ?? []) {
@@ -839,11 +872,12 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       continue;
     }
 
-    // Stage 1: Ownership Graph lookup (fall back to manifest direct_file_caps for deleted files!).
+    // Stage 1: Ownership Graph lookup (fall back to current OR base manifest direct_file_caps for deleted files!).
     const rawDisp = graph.file_dispositions.get(rel);
-    const deletedCaps = status === 'D' && graph.direct_file_caps?.has(rel)
-      ? [...graph.direct_file_caps.get(rel)].sort(cmpCodeUnit)
+    const fallbackCapSet = status === 'D'
+      ? (graph.direct_file_caps?.get(rel) ?? baseDirectCaps.get(rel) ?? null)
       : null;
+    const deletedCaps = fallbackCapSet ? [...fallbackCapSet].sort(cmpCodeUnit) : null;
     const disp = rawDisp ?? (deletedCaps ? { disposition: 'capability_mapped', capabilities: deletedCaps, platforms: platformForPath(rel, config) } : undefined);
     const inSurface = graph.surface_roots.some((r) => rel === r || rel.startsWith(`${r}/`));
     if (isTestOnlyPath(rel) && (!disp || disp.disposition === 'test_only')) {

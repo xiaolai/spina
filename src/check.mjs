@@ -173,7 +173,9 @@ export function runCheck(repoRoot, {
     base,
     head,
     journalEvents: journalAppendRes.events,
+    addedJournalPaths: journalAppendRes.added,
     diffFacts: classifyRes?.diff_facts ?? null,
+    ownershipGraph,
     mode,
   });
 

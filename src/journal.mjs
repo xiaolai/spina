@@ -294,8 +294,9 @@ export function verifyRefactorEventProofs(event, evidenceIndex, { strict = false
       return { ok: false, error: 'ERR_REFACTOR_MISSING_PROOF: strict verification requires --receipts or --faber-evidence matching refactor_verified hashes' };
     }
     for (const k of presentKeys) {
-      if (!evidenceIndex.digests.has(refs[k])) {
-        return { ok: false, error: `ERR_REFACTOR_HASH_MISMATCH: evidence_refs.${k} (${refs[k]}) not found in verified receipts/Faber evidence` };
+      const kinds = evidenceIndex.digests.get(refs[k]);
+      if (!kinds || !kinds.has(k)) {
+        return { ok: false, error: `ERR_REFACTOR_HASH_MISMATCH: evidence_refs.${k} (${refs[k]}) not found with matching proof kind "${k}" in verified receipts/Faber evidence` };
       }
     }
   }
@@ -420,17 +421,30 @@ function collectJournalMutations(repoRoot, dirRel, { base, head = 'HEAD', includ
     try {
       const raw = execFileSync(
         'git',
-        ['-C', repoRoot, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', dirRel],
+        ['-C', repoRoot, 'status', '--porcelain=v1', '-z', '--untracked-files=all'],
         { env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
       );
+      const inJournal = (p) => p === dirRel || p.startsWith(`${dirRel}/`);
       const parts = raw.split('\0');
-      for (const ent of parts) {
+      for (let i = 0; i < parts.length; i++) {
+        const ent = parts[i];
         if (!ent || ent.length < 4) continue;
         const code = ent.slice(0, 2);
-        const f = ent.slice(3);
-        if (code === '??' || code.includes('A')) {
+        const x = code[0];
+        const y = code[1];
+        const f = normPosix(ent.slice(3));
+        if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+          const oldF = i + 1 < parts.length ? normPosix(parts[++i]) : null;
+          if (oldF && (x === 'R' || y === 'R') && inJournal(oldF) && !deleted.includes(oldF)) {
+            deleted.push(oldF);
+          }
+          if (inJournal(f) && !added.includes(f)) added.push(f);
+          continue;
+        }
+        if (!inJournal(f)) continue;
+        if (code === '??' || (x === 'A' && y !== 'D')) {
           if (!added.includes(f)) added.push(f);
-        } else if (code.includes('D')) {
+        } else if (x === 'D' || y === 'D') {
           if (!deleted.includes(f)) deleted.push(f);
         } else if (code.includes('M') || code.includes('T') || code.includes('U')) {
           if (!modified.includes(f)) modified.push(f);
@@ -510,8 +524,10 @@ export function checkNoFakeWaiver(repoRoot, config, {
   base = null,
   head = 'HEAD',
   journalEvents = null,
+  addedJournalPaths = null,
   diffFacts = null,
   commitMessages = null,
+  ownershipGraph = null,
   mode = 'dev',
   today = new Date().toISOString().slice(0, 10),
 } = {}) {
@@ -543,15 +559,27 @@ export function checkNoFakeWaiver(repoRoot, config, {
   }
 
   const events = journalEvents ?? loadJournalEvents(repoRoot, config, { today }).events;
+  const addedSet = addedJournalPaths
+    ? new Set(addedJournalPaths)
+    : (base ? new Set(collectJournalMutations(repoRoot, journalRelDir(config), { base, head, includeWorkingTree: mode === 'dev' }).added) : null);
   const maxBudget = config?.governance?.max_permanent_variances ?? DEFAULT_MAX_PERMANENT_VARIANCES;
   let permCount = 0;
   for (const ev of events) {
     if (ev.kind !== 'platform_variance') continue;
     if (ev.permanent === true) permCount++;
-    const diffObj = diffFacts ?? ev.diff_facts ?? null;
+    const isNewInDiff = addedSet ? addedSet.has(ev._path) : false;
+    // Never validate a historical variance against unrelated future diff facts.
+    const diffObj = isNewInDiff ? (diffFacts ?? ev.diff_facts ?? null) : (ev.diff_facts ?? null);
+    let capabilityScope = ev.capability_scope ?? null;
+    if (!capabilityScope && ownershipGraph?.capabilities && Array.isArray(ev.capability_ids)) {
+      const scopes = ev.capability_ids.map((id) => ownershipGraph.capabilities.get(id)?.scope).filter(Boolean);
+      if (scopes.includes('cross_platform')) capabilityScope = 'cross_platform';
+      else if (scopes.length > 0) capabilityScope = scopes[0];
+    }
     const vr = validateJournalEventSchema(ev, config, {
       today,
       diff: diffObj,
+      capabilityScope,
       existingPermanentCount: ev.permanent === true ? Math.max(0, permCount - 1) : permCount,
     });
     const hasAddRemove = diffObj && ADD_REMOVE_KEYS.some((k) => Number(diffObj[k] ?? 0) > 0) ? 1 : 0;
@@ -599,10 +627,11 @@ export function projectJournal(repoRoot, config, {
 } = {}) {
   const nowDate = now instanceof Date ? now : new Date(now);
   const todayIso = nowDate.toISOString().slice(0, 10);
-  const evList = events ?? loadJournalEvents(repoRoot, config, { today: todayIso }).events;
+  const loaded = events !== null ? { events, errors: [] } : loadJournalEvents(repoRoot, config, { today: todayIso });
+  const evList = loaded.events;
   const sorted = [...evList].sort((a, b) => cmpCodeUnit(a.event_id ?? '', b.event_id ?? ''));
   const evidenceIdx = loadExternalEvidenceDigests({ receiptsPath, faberEvidencePath });
-  const errors = [...evidenceIdx.errors];
+  const errors = [...loaded.errors, ...evidenceIdx.errors];
 
   const uiChanges = sorted.filter((e) => e.kind === 'ui_change');
   const closures = sorted.filter((e) => e.kind === 'platform_closure');
@@ -624,7 +653,19 @@ export function projectJournal(repoRoot, config, {
   const missingVisualProofs = [];
 
   for (const ev of uiChanges) {
-    const reqPlatforms = Array.isArray(ev.required_platforms) ? ev.required_platforms : [];
+    const reqByCap = isPlainObject(ev.required_by_capability) ? ev.required_by_capability : null;
+    const pairs = [];
+    if (reqByCap) {
+      for (const [capId, plats] of Object.entries(reqByCap).sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+        for (const plat of (Array.isArray(plats) ? plats : [])) pairs.push([plat, capId]);
+      }
+    } else {
+      const reqPlatforms = Array.isArray(ev.required_platforms) ? ev.required_platforms : [];
+      const capIds = Array.isArray(ev.capability_ids) && ev.capability_ids.length > 0 ? ev.capability_ids : ['DESIGN_SYSTEM'];
+      for (const plat of reqPlatforms) {
+        for (const capId of capIds) pairs.push([plat, capId]);
+      }
+    }
     const tier = ev.sla_tier ?? 'P1-Consumer';
     const hardDays = resolveSlaDays(tier, config);
     const createdMs = Date.parse(ev.created_at);
@@ -634,72 +675,66 @@ export function projectJournal(repoRoot, config, {
     const ageHours = Math.max(0, Math.round(((nowDate.getTime() - createdMs) / 3600000) * 10) / 10);
     const overdue = nowDate.getTime() > Date.parse(dueIso);
 
-    for (const plat of reqPlatforms) {
-      const capIds = Array.isArray(ev.capability_ids) && ev.capability_ids.length > 0 ? ev.capability_ids : ['DESIGN_SYSTEM'];
-      for (const capId of capIds) {
-        let closingEvent = null;
-        for (const cl of closures) {
-          const cites = Array.isArray(cl.closes_events) && cl.closes_events.includes(ev.event_id) ? 1 : 0;
-          const pMatch = Array.isArray(cl.origin_platforms) && cl.origin_platforms.includes(plat) ? 1 : 0;
-          const cMatch = Array.isArray(cl.capability_ids) && cl.capability_ids.includes(capId) ? 1 : 0;
-          const evidenceOk = isPlainObject(cl.view_blobs) ? 1 : 0;
-          if (obligationClosedByClosure(1, pMatch, cMatch, cites, evidenceOk) === 1) {
-            closingEvent = cl;
+    for (const [plat, capId] of pairs) {
+      let closingEvent = null;
+      for (const cl of closures) {
+        const cites = Array.isArray(cl.closes_events) && cl.closes_events.includes(ev.event_id) ? 1 : 0;
+        const pMatch = Array.isArray(cl.origin_platforms) && cl.origin_platforms.includes(plat) ? 1 : 0;
+        const cMatch = Array.isArray(cl.capability_ids) && cl.capability_ids.includes(capId) ? 1 : 0;
+        const evidenceOk = isPlainObject(cl.view_blobs) && Object.keys(cl.view_blobs).length > 0 ? 1 : 0;
+        if (obligationClosedByClosure(1, pMatch, cMatch, cites, evidenceOk) === 1) {
+          closingEvent = cl;
+          break;
+        }
+      }
+      if (!closingEvent) {
+        for (const vr of variances) {
+          const cites = Array.isArray(vr.closes_events) && vr.closes_events.includes(ev.event_id) ? 1 : 0;
+          const targets = Array.isArray(vr.target_platforms) ? vr.target_platforms : (Array.isArray(vr.origin_platforms) ? vr.origin_platforms : []);
+          const pMatch = targets.includes(plat) ? 1 : 0;
+          const cMatch = Array.isArray(vr.capability_ids) && vr.capability_ids.includes(capId) ? 1 : 0;
+          if (obligationClosedByClosure(1, pMatch, cMatch, cites, 1) === 1) {
+            closingEvent = vr;
             break;
           }
         }
-        if (!closingEvent) {
-          for (const vr of variances) {
-            const cites = Array.isArray(vr.closes_events) && vr.closes_events.includes(ev.event_id) ? 1 : 0;
-            const targets = Array.isArray(vr.target_platforms) ? vr.target_platforms : (Array.isArray(vr.origin_platforms) ? vr.origin_platforms : []);
-            const pMatch = targets.includes(plat) ? 1 : 0;
-            const cMatch = Array.isArray(vr.capability_ids) && vr.capability_ids.includes(capId) ? 1 : 0;
-            if (obligationClosedByClosure(1, pMatch, cMatch, cites, 1) === 1) {
-              closingEvent = vr;
-              break;
-            }
+      }
+      if (closingEvent) {
+        closedObligations.push({
+          event_id: ev.event_id,
+          platform: plat,
+          capability_id: capId,
+          closed_by: closingEvent.event_id,
+          closed_kind: closingEvent.kind,
+          capability_ids: [capId],
+        });
+        if (closingEvent.kind === 'platform_closure') {
+          const faberHash = closingEvent.evidence_refs?.faber_render_sha256 ?? null;
+          if (!faberHash || (evidenceIdx.supplied && !evidenceIdx.digests.get(faberHash)?.has('faber_render_sha256'))) {
+            missingVisualProofs.push({ event_id: closingEvent.event_id, platform: plat, capability_id: capId, capability_ids: [capId], faber_render_sha256: faberHash });
           }
         }
-        if (closingEvent) {
-          closedObligations.push({
-            event_id: ev.event_id,
-            platform: plat,
-            capability_id: capId,
-            closed_by: closingEvent.event_id,
-            closed_kind: closingEvent.kind,
-            capability_ids: [capId],
-          });
-          if (closingEvent.kind === 'platform_closure') {
-            if (!isPlainObject(closingEvent.view_blobs) || Object.keys(closingEvent.view_blobs).length === 0) {
-              missingViewEvidence.push({ event_id: closingEvent.event_id, platform: plat, capability_id: capId, capability_ids: [capId] });
-            }
-            const faberHash = closingEvent.evidence_refs?.faber_render_sha256 ?? null;
-            if (!faberHash || (evidenceIdx.supplied && !evidenceIdx.digests.has(faberHash))) {
-              missingVisualProofs.push({ event_id: closingEvent.event_id, platform: plat, capability_id: capId, capability_ids: [capId], faber_render_sha256: faberHash });
-            }
-          }
-        } else {
-          const entry = {
-            event_id: ev.event_id,
-            platform: plat,
-            capability_id: capId,
-            capability_ids: [capId],
-            taxonomy: ev.taxonomy ?? [],
-            origin_platforms: ev.origin_platforms ?? [],
-            origin_input_blobs: ev.input_blobs ?? {},
-            spec_refs: ev.spec_refs ?? [],
-            summary: ev.summary,
-            sla_tier: tier,
-            age_hours: ageHours,
-            due_at: dueIso,
-            overdue,
-          };
-          openObligations.push(entry);
-          if (!byPlatform[plat]) byPlatform[plat] = { open_obligations: [], wip_count: 0, overdue_count: 0 };
-          byPlatform[plat].open_obligations.push(entry);
-          byPlatform[plat].wip_count++;
-          if (overdue) byPlatform[plat].overdue_count++;
-        }
+      } else {
+        const entry = {
+          event_id: ev.event_id,
+          platform: plat,
+          capability_id: capId,
+          capability_ids: [capId],
+          taxonomy: ev.taxonomy ?? [],
+          origin_platforms: ev.origin_platforms ?? [],
+          origin_input_blobs: ev.input_blobs ?? {},
+          spec_refs: ev.spec_refs ?? [],
+          summary: ev.summary,
+          sla_tier: tier,
+          age_hours: ageHours,
+          due_at: dueIso,
+          overdue,
+        };
+        openObligations.push(entry);
+        if (!byPlatform[plat]) byPlatform[plat] = { open_obligations: [], wip_count: 0, overdue_count: 0 };
+        byPlatform[plat].open_obligations.push(entry);
+        byPlatform[plat].wip_count++;
+        if (overdue) byPlatform[plat].overdue_count++;
       }
     }
   }
@@ -750,7 +785,7 @@ export function projectJournal(repoRoot, config, {
     errors,
   };
 
-  if (writeCache) {
+  if (writeCache && projection.ok) {
     const outPath = path.join(repoRoot, cacheRelDir(config), 'projection.json');
     assertNoSymlinkEscape(repoRoot, outPath);
     writeFileAtomicExcl(outPath, JSON.stringify(projection, null, 2) + '\n');
@@ -820,7 +855,7 @@ export function checkUiChangeAccounted(repoRoot, config, {
     const hasValidVariance = newEvents.some((ev) => {
       if (ev.kind !== 'platform_variance') return false;
       if (!ev.capability_ids.includes(obl.capability_id)) return false;
-      return validateJournalEventSchema(ev, config, { diff: cls.diff_facts }).ok;
+      return validateJournalEventSchema(ev, config, { diff: cls.diff_facts, capabilityScope: obl.scope }).ok;
     }) ? 1 : 0;
     const hasVerifiedRefactor = newEvents.some((ev) => {
       if (ev.kind !== 'refactor_verified') return false;
@@ -926,6 +961,11 @@ export function recordJournalEvent(repoRoot, config, {
     event.taxonomy = resolvedTax;
     event.spec_refs = [...new Set(cls.obligations.flatMap((o) => o.spec_refs ?? []))].sort(cmpCodeUnit);
     event.required_platforms = reqPlats;
+    if (cls.obligations.length > 0) {
+      event.required_by_capability = Object.fromEntries(
+        cls.obligations.map((o) => [o.capability_id, [...o.required_platforms].sort(cmpCodeUnit)]),
+      );
+    }
     event.auto_exempt_platforms = autoExempt;
     event.input_blobs = inputBlobs;
     event.sla_tier = tier;
@@ -937,6 +977,9 @@ export function recordJournalEvent(repoRoot, config, {
   } else if (kind === 'platform_variance') {
     event.taxonomy = resolvedTax;
     event.os_boundary = osBoundary;
+    event.capability_scope = cls.obligations.some((o) => o.scope === 'cross_platform')
+      ? 'cross_platform'
+      : (primary?.scope ?? 'cross_platform');
     event.permanent = Boolean(permanent);
     if (!permanent && reviewBy) event.review_by = reviewBy;
     if (permanent && approver) event.approver = approver;
@@ -952,6 +995,7 @@ export function recordJournalEvent(repoRoot, config, {
   const vr = validateJournalEventSchema(event, config, {
     today: nowDate.toISOString().slice(0, 10),
     diff: cls.diff_facts,
+    capabilityScope: event.capability_scope ?? primary?.scope ?? null,
     existingPermanentCount: existing.events.filter((e) => e.kind === 'platform_variance' && e.permanent === true).length,
   });
   if (!vr.ok) {

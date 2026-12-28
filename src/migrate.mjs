@@ -13,7 +13,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_PLATFORMS } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit } from './hash.mjs';
+import { computeIdempotencyKey, generateEventId } from './journal.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
+
+const INAPPLICABLE_STATUSES = new Set(['na', 'not_applicable', 'n/a', 'unsupported', 'inapplicable', 'excluded', 'none']);
 
 const CAP_ID_SANITIZE_RE = /[^A-Z0-9_-]+/g;
 
@@ -82,6 +85,7 @@ function extractMochieCapabilities(doc) {
               ? raw.status
               : {};
     const applicable = [];
+    const inapplicablePlatforms = {};
     const files = {};
     const auxiliarySurfaces = {};
     for (const [pk, cell] of Object.entries(cellContainer).sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
@@ -89,9 +93,15 @@ function extractMochieCapabilities(doc) {
       const plat = mapPlatformKey(pk);
       const cellFiles = extractFilesFromCell(cell);
       const st = String(isPlainObject(cell) ? (cell.status ?? cell.state ?? '') : cell).toLowerCase();
+      const obligation = isPlainObject(cell) ? String(cell.obligation ?? '').toLowerCase() : '';
+      const isInapplicable = INAPPLICABLE_STATUSES.has(st) || INAPPLICABLE_STATUSES.has(obligation);
       const targetKey = plat ?? pk;
       if (plat) {
-        applicable.push(plat);
+        if (isInapplicable) {
+          inapplicablePlatforms[plat] = st || obligation || 'not_applicable';
+        } else {
+          applicable.push(plat);
+        }
         if (cellFiles.length > 0) files[plat] = cellFiles;
       } else {
         auxiliarySurfaces[pk] = { status: st || 'unknown', files: cellFiles };
@@ -99,11 +109,11 @@ function extractMochieCapabilities(doc) {
       emittedCells++;
       if (st === 'shipped' || st === 'verified' || st === 'pass' || st === 'done' || st === 'complete') {
         shippedCells++;
-      } else if (st && st !== 'na' && st !== 'not_applicable' && st !== 'n/a' && st !== 'unsupported') {
+      } else if (st && !isInapplicable) {
         openDrifts.push({ capability_id: id, platform: targetKey, status: st });
       }
     }
-    const finalPlats = applicable.length > 0 ? [...new Set(applicable)] : ['macos', 'ios', 'android', 'web'];
+    const finalPlats = applicable.length > 0 ? [...new Set(applicable)] : [];
     manifests.push({
       schema_version: 1,
       id,
@@ -112,6 +122,7 @@ function extractMochieCapabilities(doc) {
       tier: typeof raw.tier === 'string' ? raw.tier : 'P1-Consumer',
       title: title.length >= 4 ? title : `${title} capability`,
       applicable_platforms: finalPlats,
+      ...(Object.keys(inapplicablePlatforms).length > 0 ? { inapplicable_platforms: inapplicablePlatforms } : {}),
       spec_refs: Array.isArray(raw.spec_refs) ? raw.spec_refs.filter((s) => typeof s === 'string') : (typeof raw.spec_ref === 'string' && raw.spec_ref ? [raw.spec_ref] : []),
       token_groups: Array.isArray(raw.token_groups) ? raw.token_groups.filter((s) => typeof s === 'string') : [],
       i18n_prefixes: Array.isArray(raw.i18n_prefixes) ? raw.i18n_prefixes.filter((s) => typeof s === 'string') : [],
@@ -147,12 +158,15 @@ function extractClavigerCapabilities(doc) {
   return extractMochieCapabilities({ capabilities: rawCaps });
 }
 
-/** Migrate a monolithic ledger to sharded `contracts/capabilities/<ID>.json` with strict reconciliation. */
+/** Migrate a monolithic ledger to sharded `contracts/capabilities/<ID>.json` + baseline journal open-drift events. */
 export function runMigrate(repoRoot, {
   fromMochieLedger = null,
   fromCapabilityLedger = null,
   outDir = 'contracts/capabilities',
+  journalDir = '.spina/journal',
+  emitBaselineJournal = true,
   write = false,
+  now = new Date(),
 } = {}) {
   const srcPath = fromMochieLedger ?? fromCapabilityLedger;
   if (!srcPath) {
@@ -198,6 +212,46 @@ export function runMigrate(repoRoot, {
   }
 
   const written = [];
+  const baselineEvents = [];
+  const nowDate = now instanceof Date ? now : new Date(now);
+  // Build deterministic baseline ui_change events per capability with open drifts (preserving exact platform obligations).
+  const driftsByCap = new Map();
+  for (const d of res.open_drifts) {
+    if (!ALL_PLATFORMS.includes(d.platform)) continue;
+    if (!driftsByCap.has(d.capability_id)) driftsByCap.set(d.capability_id, new Set());
+    driftsByCap.get(d.capability_id).add(d.platform);
+  }
+  if (emitBaselineJournal) {
+    for (const [capId, platSet] of [...driftsByCap.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+      const reqPlats = [...platSet].sort(cmpCodeUnit);
+      const evId = generateEventId(nowDate);
+      const ev = {
+        schema_version: 1,
+        event_id: evId,
+        idempotency_key: computeIdempotencyKey({
+          kind: 'ui_change',
+          capability_ids: [capId],
+          origin_platforms: ['web'],
+          taxonomy: ['structure_layout'],
+          input_blobs: { 'migration:source': fromMochieLedger ? 'mochie-ledger' : 'capability-ledger' },
+        }),
+        kind: 'ui_change',
+        created_at: nowDate.toISOString(),
+        origin_tree_sha: '0'.repeat(40),
+        origin_platforms: [reqPlats[0]],
+        capability_ids: [capId],
+        taxonomy: ['structure_layout'],
+        spec_refs: [],
+        required_platforms: reqPlats,
+        required_by_capability: { [capId]: reqPlats },
+        auto_exempt_platforms: {},
+        input_blobs: {},
+        summary: `Baseline open drift migrated for ${capId} (${reqPlats.join(', ')})`,
+        sla_tier: 'P1-Consumer',
+      };
+      baselineEvents.push(ev);
+    }
+  }
   if (write) {
     const outAbs = path.isAbsolute(outDir) ? outDir : path.join(repoRoot, outDir);
     if (outAbs.startsWith(path.resolve(repoRoot) + path.sep)) {
@@ -208,6 +262,19 @@ export function runMigrate(repoRoot, {
       const target = path.join(outAbs, `${m.id}.json`);
       writeFileAtomicExcl(target, JSON.stringify(m, null, 2) + '\n');
       written.push(path.relative(repoRoot, target).split(path.sep).join('/'));
+    }
+    if (emitBaselineJournal && baselineEvents.length > 0) {
+      const ym = `${nowDate.toISOString().slice(0, 7)}`;
+      const jAbs = path.isAbsolute(journalDir) ? path.join(journalDir, ym) : path.join(repoRoot, journalDir, ym);
+      if (jAbs.startsWith(path.resolve(repoRoot) + path.sep)) {
+        assertNoSymlinkEscape(repoRoot, jAbs);
+      }
+      fs.mkdirSync(jAbs, { recursive: true });
+      for (const ev of baselineEvents) {
+        const target = path.join(jAbs, `${ev.event_id}.json`);
+        writeFileAtomicExcl(target, JSON.stringify(ev, null, 2) + '\n');
+        written.push(path.relative(repoRoot, target).split(path.sep).join('/'));
+      }
     }
   }
 
@@ -223,9 +290,11 @@ export function runMigrate(repoRoot, {
     shipped_cells: res.shipped_cells,
     open_drifts_count: res.open_drifts.length,
     open_drifts: res.open_drifts,
+    baseline_events_count: baselineEvents.length,
     written_count: written.length,
     written,
     manifests_preview: write ? undefined : res.manifests.slice(0, 5),
+    all_manifests: write ? undefined : res.manifests,
     errors: [],
   };
 }

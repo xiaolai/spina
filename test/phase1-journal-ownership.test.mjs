@@ -709,6 +709,171 @@ test('audit regressions: CSS BOM + descendant combinator, TS extends, route-arra
   } finally {
     fs.rmSync(r3, { recursive: true, force: true });
   }
+
+  // 9. Round 2 regressions: CSS descendant before pseudo-class, deleted file + manifest removal, porcelain AD,
+  //    cross_platform chrome waiver rejection, empty view_blobs rejection, multi-cap non-Cartesian projection,
+  //    historical variance stability, wrong refactor proof kind, staged journal rename, malformed event projection.
+  assert.notEqual(normalizeCss('a]):not([data-theme="dark"])'), normalizeCss('a]) :not([data-theme="dark"])'));
+  assert.notEqual(normalizeCss('.root :is(strong, em)'), normalizeCss('.root:is(strong, em)'));
+
+  const r4 = minimalPhase1Repo();
+  try {
+    const cfg = loadSpinaConfig(r4).config;
+    const base = git(r4, 'rev-parse', 'HEAD');
+    // Delete ComposerShell.tsx AND remove its manifest entry in the same change -> still owned by UI-CMP-01 via base!
+    const capPath = path.join(r4, 'contracts/capabilities/UI-CMP-01.json');
+    const capObj = JSON.parse(fs.readFileSync(capPath, 'utf8'));
+    capObj.files.web = [];
+    wf(r4, 'contracts/capabilities/UI-CMP-01.json', JSON.stringify(capObj, null, 2) + '\n');
+    fs.unlinkSync(path.join(r4, 'web/src/ComposerShell.tsx'));
+    // Stage a new CSS file then delete it from disk (porcelain AD) -> must NOT report unmapped!
+    wf(r4, 'web/src/Ephemeral.css', '.x { color: blue; }\n');
+    git(r4, 'add', 'web/src/Ephemeral.css');
+    fs.unlinkSync(path.join(r4, 'web/src/Ephemeral.css'));
+    const cls = runClassify(r4, cfg, { base, head: 'HEAD', includeWorkingTree: true });
+    const delWeb = cls.files.find((f) => f.path === 'web/src/ComposerShell.tsx');
+    assert.deepEqual(delWeb.capabilities, ['UI-CMP-01']);
+    assert.equal(cls.files.some((f) => f.path === 'web/src/Ephemeral.css'), false);
+  } finally {
+    fs.rmSync(r4, { recursive: true, force: true });
+  }
+
+  const r5 = minimalPhase1Repo();
+  try {
+    const cfg = loadSpinaConfig(r5).config;
+    const base = git(r5, 'rev-parse', 'HEAD');
+    // Cross-platform flow_interaction cannot receive os_chrome_material waiver
+    wf(r5, 'apple/Sources/ComposerView.swift', 'struct ComposerView { let title = "Send v9" }\n');
+    const badVar = recordJournalEvent(r5, cfg, {
+      base,
+      includeWorkingTree: true,
+      kind: 'platform_variance',
+      osBoundary: 'os_chrome_material',
+      reviewBy: '2027-01-15',
+      summary: 'Attempt invalid chrome waiver on cross-platform flow',
+      now: new Date('2026-12-28T08:00:00Z'),
+    });
+    assert.equal(badVar.ok, false);
+    assert.ok(badVar.errors.some((e) => e.includes('ERR_VARIANCE_CHROME_CROSS_PLATFORM')));
+
+    // Empty view_blobs closure rejected by schema & projection
+    const emptyProj = projectJournal(r5, cfg, {
+      events: [
+        {
+          schema_version: 1,
+          event_id: '20261228T010000Z-0000000000000010',
+          idempotency_key: `sha256:${'1'.repeat(64)}`,
+          kind: 'ui_change',
+          created_at: '2026-12-28T01:00:00Z',
+          origin_platforms: ['macos'],
+          capability_ids: ['UI-CMP-01'],
+          required_platforms: ['android'],
+          taxonomy: ['flow_interaction'],
+          summary: 'Change needing android closure',
+        },
+        {
+          schema_version: 1,
+          event_id: '20261228T020000Z-0000000000000020',
+          idempotency_key: `sha256:${'2'.repeat(64)}`,
+          kind: 'platform_closure',
+          created_at: '2026-12-28T02:00:00Z',
+          origin_platforms: ['android'],
+          capability_ids: ['UI-CMP-01'],
+          closes_events: ['20261228T010000Z-0000000000000010'],
+          view_blobs: {},
+          summary: 'Empty closure must not close',
+        },
+      ],
+      now: new Date('2026-12-28T03:00:00Z'),
+    });
+    assert.equal(emptyProj.open_obligations.length, 1);
+
+    // Multi-capability required_by_capability avoids Cartesian product (2 obligations, not 4)
+    const noCartProj = projectJournal(r5, cfg, {
+      events: [
+        {
+          schema_version: 1,
+          event_id: '20261228T010000Z-0000000000000030',
+          idempotency_key: `sha256:${'3'.repeat(64)}`,
+          kind: 'ui_change',
+          created_at: '2026-12-28T01:00:00Z',
+          origin_platforms: ['macos'],
+          capability_ids: ['AUTH-001', 'CHAT-002'],
+          required_platforms: ['android', 'web'],
+          required_by_capability: { 'AUTH-001': ['android'], 'CHAT-002': ['web'] },
+          taxonomy: ['flow_interaction'],
+          summary: 'Per-capability platform matrix',
+        },
+      ],
+      now: new Date('2026-12-28T03:00:00Z'),
+    });
+    assert.equal(noCartProj.open_obligations.length, 2);
+
+    // Strict refactor proof refuses mismatched proof kind (runner_receipt digest claimed as faber_render_sha256)
+    const receiptSha = sha256('runner-only');
+    const receiptFile = path.join(r5, 'runner-receipt.json');
+    wf(r5, 'runner-receipt.json', JSON.stringify({ runner_receipt_sha256: receiptSha }));
+    const wrongKind = recordJournalEvent(r5, cfg, {
+      base,
+      includeWorkingTree: false,
+      kind: 'refactor_verified',
+      evidenceRefs: { faber_render_sha256: receiptSha },
+      summary: 'Claim wrong proof kind',
+    });
+    assert.equal(wrongKind.ok, true);
+    const wkProj = projectJournal(r5, cfg, { receiptsPath: receiptFile });
+    assert.equal(wkProj.ok, false);
+    assert.ok(wkProj.errors.some((e) => e.includes('ERR_REFACTOR_HASH_MISMATCH')));
+
+    // Staged journal rename from .json to .bak fails INV_JOURNAL_APPEND_ONLY
+    const cWithEv = commitAll(r5, 'add refactor event');
+    const bakPath = wrongKind.path.replace(/\.json$/, '.bak');
+    git(r5, 'mv', wrongKind.path, bakPath);
+    const renChk = checkJournalAppendOnly(r5, cfg, { base: cWithEv, head: 'HEAD', includeWorkingTree: true });
+    assert.equal(renChk.ok, false);
+    assert.ok(renChk.deleted.includes(wrongKind.path));
+
+    // Malformed journal event causes projectJournal to fail closed (never cache incomplete state)
+    wf(r5, '.spina/journal/2026-12/bad.json', '{ broken');
+    const badProj = projectJournal(r5, cfg, { writeCache: true });
+    assert.equal(badProj.ok, false);
+    assert.equal(badProj.cache_path, undefined);
+  } finally {
+    fs.rmSync(r5, { recursive: true, force: true });
+  }
+
+  // 10. Migrate --write emits baseline journal events reconstructing exact open drifts
+  const r6 = mkTmp('spina-mig-j-');
+  try {
+    const ledger = {
+      capabilities: [
+        {
+          id: 'VAULT-01',
+          title: 'Vault offline cache',
+          surfaces: {
+            macos: { status: 'verified' },
+            android: { status: 'pending' },
+            web: { status: 'not_applicable' },
+          },
+        },
+      ],
+    };
+    const lp = path.join(r6, 'ledger.json');
+    wf(r6, 'ledger.json', JSON.stringify(ledger, null, 2));
+    const mr = runMigrate(r6, { fromCapabilityLedger: lp, write: true, now: new Date('2026-12-28T05:00:00Z') });
+    assert.equal(mr.ok, true);
+    assert.equal(mr.baseline_events_count, 1);
+    const manifest = JSON.parse(fs.readFileSync(path.join(r6, 'contracts/capabilities/VAULT-01.json'), 'utf8'));
+    assert.deepEqual(manifest.applicable_platforms, ['android', 'macos']);
+    assert.equal(manifest.inapplicable_platforms.web, 'not_applicable');
+    const proj = projectJournal(r6, { platforms: ['macos', 'android', 'web'] }, { now: new Date('2026-12-28T06:00:00Z') });
+    assert.equal(proj.ok, true);
+    assert.equal(proj.open_obligations.length, 1);
+    assert.equal(proj.open_obligations[0].capability_id, 'VAULT-01');
+    assert.equal(proj.open_obligations[0].platform, 'android');
+  } finally {
+    fs.rmSync(r6, { recursive: true, force: true });
+  }
 });
 
 test('check: non-opted-in repo stays backward-compatible (Phase 1 invariants report NOT_APPLICABLE)', () => {

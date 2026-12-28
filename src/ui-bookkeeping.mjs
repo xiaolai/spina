@@ -324,8 +324,8 @@ export function validateJournalEventSchema(event, config = null, options = {}) {
         }
       }
     }
-    if (!isPlainObject(event.view_blobs)) {
-      push('ERR_VALIDATION', 'platform_closure requires a view_blobs object');
+    if (!isPlainObject(event.view_blobs) || Object.keys(event.view_blobs).length === 0) {
+      push('ERR_VALIDATION', 'platform_closure requires a non-empty view_blobs object');
     }
   }
 

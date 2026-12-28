@@ -79,6 +79,53 @@ const chatStillOpen = multiProj.open_obligations.some((o) => o.platform === 'and
 if (authStillOpen || !chatStillOpen) {
   divergences.push({ id: 'multi-cap-closure-isolation', action: 'projectJournal', expected: 'AUTH=closed,CHAT=open', got: `AUTH=${authStillOpen ? 'open' : 'closed'},CHAT=${chatStillOpen ? 'open' : 'closed'}` });
 }
+// Concurrent E1/E2 exact citation check: closing E1 must NOT close E2.
+const concProj = projectJournal('.', { platforms: ['macos', 'android'] }, {
+  events: [
+    {
+      schema_version: 1,
+      event_id: '20261228T010000Z-0000000000000011',
+      idempotency_key: 'sha256:' + '1'.repeat(64),
+      kind: 'ui_change',
+      created_at: '2026-12-28T01:00:00Z',
+      origin_platforms: ['macos'],
+      capability_ids: ['UI-CMP-01'],
+      required_platforms: ['android'],
+      taxonomy: ['visual_tokens'],
+      summary: 'Concurrent E1 change',
+    },
+    {
+      schema_version: 1,
+      event_id: '20261228T020000Z-0000000000000022',
+      idempotency_key: 'sha256:' + '2'.repeat(64),
+      kind: 'ui_change',
+      created_at: '2026-12-28T02:00:00Z',
+      origin_platforms: ['macos'],
+      capability_ids: ['UI-CMP-01'],
+      required_platforms: ['android'],
+      taxonomy: ['visual_tokens'],
+      summary: 'Concurrent E2 change',
+    },
+    {
+      schema_version: 1,
+      event_id: '20261228T030000Z-0000000000000033',
+      idempotency_key: 'sha256:' + '3'.repeat(64),
+      kind: 'platform_closure',
+      created_at: '2026-12-28T03:00:00Z',
+      origin_platforms: ['android'],
+      capability_ids: ['UI-CMP-01'],
+      closes_events: ['20261228T010000Z-0000000000000011'],
+      view_blobs: { 'android/Composer.kt': '4'.repeat(64) },
+      summary: 'Android closes E1 only',
+    },
+  ],
+  now: new Date('2026-12-28T04:00:00Z'),
+});
+const e1Open = concProj.open_obligations.some((o) => o.event_id === '20261228T010000Z-0000000000000011');
+const e2Open = concProj.open_obligations.some((o) => o.event_id === '20261228T020000Z-0000000000000022');
+if (e1Open || !e2Open) {
+  divergences.push({ id: 'concurrent-e1-e2-citation', action: 'projectJournal', expected: 'E1=closed,E2=open', got: `E1=${e1Open ? 'open' : 'closed'},E2=${e2Open ? 'open' : 'closed'}` });
+}
 if (divergences.length > 0) {
   console.log(JSON.stringify({ ok: false, vector_count: doc.vectors.length, divergence_count: divergences.length, divergences: divergences.slice(0, 15) }));
   process.exit(1);
