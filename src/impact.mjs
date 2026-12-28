@@ -399,6 +399,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   let abiContractChanged = false;
   let abiSourceChanged = false;
   let abiOutputChanged = false;
+  const abiModCache = new Map();
 
   if (varianceRef.invalid) {
     requiredInvariants.add('INV_VARIANCE_HONESTY');
@@ -513,7 +514,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     }
 
     if (rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.core_rt}/`)) {
-      if (!isAbiSurfaceIgnored(rel, config)) {
+      if (!isAbiSurfaceIgnored(rel, config, useWorkingTree ? repoRoot : null, abiModCache)) {
         changedDomains.add('core_source');
         addAllPlatforms();
         requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, LOCK_SCHEMA_VERSION, SPINA_VERSION } from '../src/constants.mjs';
-import { hashAbiSurface, hashContractsDir, hashCoreSources, sha256File, sha256String } from '../src/hash.mjs';
+import { hashAbiSurface, hashContractsDir, hashCoreSources, isAbiSurfaceIgnored, sha256File, sha256String } from '../src/hash.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
 import { runDiff, runDoctor, runUpgrade } from '../src/ops.mjs';
@@ -588,6 +588,97 @@ test('patch-stable lock_schema_version skips lockfile rewrites when outputs are 
     const tomlPath = path.join(dir, 'spina.toml');
     fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.5.99"'));
     assert.equal(runUpgrade(dir, { check: true }).ok, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('isAbiSurfaceIgnored excludes only proved #[cfg(test)] ABI-safe src test modules (#3456)', () => {
+  const root = mkTmp();
+  try {
+    const dir = initGitApp(root, 'abi-test-hygiene', ['--platforms', 'web']);
+    const cfg = { adaptive: { enabled: false, contract: 'contracts/adaptive.json' } };
+
+    // (a) Valid #[cfg(test)] modules are excluded (editing them leaves abi_surface_sha256 unchanged).
+    wf(dir, 'core/src/rooms/mod.rs', 'pub fn room_ok() {}\n\n#[cfg(test)]\nmod tests;\n');
+    wf(dir, 'core/src/rooms/tests.rs', '#[test]\nfn t1() { let _q = \'\\\'\'; }\n');
+    wf(dir, 'core/src/session/task.rs', 'pub fn task_ok() {}\n\n#[cfg(test)]\n#[path = "task_tests.rs"]\nmod tests;\n');
+    wf(dir, 'core/src/session/task_tests.rs', '#[test]\nfn t2() {}\n\n#[cfg(test)]\nmod helpers { pub fn mk() -> i32 { 1 } }\n');
+    wf(dir, 'core/src/wire.rs', 'pub fn wire_ok() {}\n\n#[cfg(test)]\nmod wire_test;\n');
+    wf(dir, 'core/src/wire/wire_test.rs', '#[test]\nfn t3() {}\n');
+    wf(dir, 'core/src/lib.rs', 'pub mod rooms;\npub mod session { pub mod task; }\npub mod wire;\n');
+
+    const baseSha = hashAbiSurface(dir, cfg);
+    wf(dir, 'core/src/rooms/tests.rs', '#[test]\nfn t1() { let _q = \'\\\'\'; assert_eq!(1 + 1, 2); }\n');
+    wf(dir, 'core/src/session/task_tests.rs', '#[test]\nfn t2() { assert_eq!(helpers::mk(), 1); }\n');
+    wf(dir, 'core/src/wire/wire_test.rs', '#[test]\nfn t3() { assert!(true); }\n');
+    assert.equal(hashAbiSurface(dir, cfg), baseSha);
+
+    // Without repoRoot, isAbiSurfaceIgnored fails closed.
+    assert.equal(isAbiSurfaceIgnored('core/src/rooms/tests.rs', cfg), false);
+    assert.equal(isAbiSurfaceIgnored('core/src/rooms/tests.rs', cfg, dir), true);
+    assert.equal(isAbiSurfaceIgnored('core/src/session/task_tests.rs', cfg, dir), true);
+    assert.equal(isAbiSurfaceIgnored('core/src/wire/wire_test.rs', cfg, dir), true);
+
+    // (b) Unsafe test-file contents MUST stay included (hash changes!).
+    const unsafeBodies = [
+      ['pub fn outside cfg(test)', '#[test]\nfn t1() {}\npub fn leaked() {}\n'],
+      ['pub mod + pub fn outside cfg(test)', 'mod helper { pub fn leaked() {} }\n'],
+      ['#[no_mangle]', '#[no_mangle]\nfn leaked() {}\n'],
+      ['#[unsafe(no_mangle)]', '#[unsafe(no_mangle)]\nfn leaked() {}\n'],
+      ['#[cfg_attr(all(), no_mangle)]', '#[cfg_attr(all(), no_mangle)]\nfn leaked() {}\n'],
+      ['extern "C"', 'extern "C" fn leaked() {}\n'],
+      ['#[cfg(not(test))]', '#[cfg(not(test))]\nfn leaked() {}\n'],
+      ['#[cfg_attr(not(test), ...)]', '#[cfg_attr(not(test), allow(dead_code))]\nfn leaked() {}\n'],
+    ];
+    for (const [label, body] of unsafeBodies) {
+      wf(dir, 'core/src/rooms/tests.rs', body);
+      assert.equal(isAbiSurfaceIgnored('core/src/rooms/tests.rs', cfg, dir), false, label);
+      assert.notEqual(hashAbiSurface(dir, cfg), baseSha, label);
+    }
+    // Restore safe body.
+    wf(dir, 'core/src/rooms/tests.rs', '#[test]\nfn t1() {}\n');
+    assert.equal(hashAbiSurface(dir, cfg), baseSha);
+
+    // Missing / weakened #[cfg(test)], pub mod, commented #[cfg(test)], dual ref, or include! stays included.
+    const unsafeModDecls = [
+      ['missing #[cfg(test)]', 'pub fn room_ok() {}\nmod tests;\n'],
+      ['commented #[cfg(test)]', 'pub fn room_ok() {}\n// #[cfg(test)]\nmod tests;\n'],
+      ['cfg(any(test, ...))', 'pub fn room_ok() {}\n#[cfg(any(test, feature = "x"))]\nmod tests;\n'],
+      ['pub mod tests', 'pub fn room_ok() {}\n#[cfg(test)]\npub mod tests;\n'],
+      ['cfg(test) on unrelated fn', 'pub fn room_ok() {}\n#[cfg(test)]\nfn helper() {}\nmod tests;\n'],
+      ['include!("tests.rs")', 'pub fn room_ok() {}\n#[cfg(test)]\nmod tests;\ninclude!("tests.rs");\n'],
+    ];
+    for (const [label, decl] of unsafeModDecls) {
+      wf(dir, 'core/src/rooms/mod.rs', decl);
+      assert.equal(isAbiSurfaceIgnored('core/src/rooms/tests.rs', cfg, dir), false, label);
+    }
+    wf(dir, 'core/src/rooms/mod.rs', 'pub fn room_ok() {}\n\n#[cfg(test)]\nmod tests;\n');
+    assert.equal(hashAbiSurface(dir, cfg), baseSha);
+
+    // Dual declaration from another file in src/ without #[cfg(test)] fails closed.
+    wf(dir, 'core/src/lib.rs', 'pub mod rooms;\npub mod session { pub mod task; }\npub mod wire;\n#[path = "rooms/tests.rs"]\nmod dup;\n');
+    assert.equal(isAbiSurfaceIgnored('core/src/rooms/tests.rs', cfg, dir), false);
+    wf(dir, 'core/src/lib.rs', 'pub mod rooms;\npub mod session { pub mod task; }\npub mod wire;\n');
+    assert.equal(hashAbiSurface(dir, cfg), baseSha);
+
+    // Unreferenced file stays included (hash changes when edited).
+    wf(dir, 'core/src/orphan_tests.rs', '// v1\n');
+    const orphanSha1 = hashAbiSurface(dir, cfg);
+    assert.notEqual(orphanSha1, baseSha);
+    assert.equal(isAbiSurfaceIgnored('core/src/orphan_tests.rs', cfg, dir), false);
+    wf(dir, 'core/src/orphan_tests.rs', '// v2\n');
+    assert.notEqual(hashAbiSurface(dir, cfg), orphanSha1);
+
+    // src/**/generated/** is NEVER ignored, even if named tests.rs under #[cfg(test)].
+    wf(dir, 'core/src/generated/mod.rs', '#[cfg(test)]\nmod tests;\n');
+    wf(dir, 'core/src/generated/tests.rs', '#[test]\nfn g() {}\n');
+    assert.equal(isAbiSurfaceIgnored('core/src/generated/tests.rs', cfg, dir), false);
+    assert.equal(isAbiSurfaceIgnored('core/src/generated/mod.rs', cfg, dir), false);
+
+    // Version parity check for 0.5.1.
+    assert.equal(SPINA_VERSION, '0.5.1');
+    assert.equal(JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version, '0.5.1');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
