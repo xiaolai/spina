@@ -509,12 +509,37 @@ test('dtcg-extended compiles typography (CJK order), extended units, alpha color
     assert.match(ets, /light_card: MochieShadowLayer\[\] = \[\{ x: 0, y: 1, blur: 2, spread: 0, colorArgb: 0x14000000 \}/);
     assert.match(xaml, /MochieShadowsLightCard">0px 1px 2px 0px rgba\(0, 0, 0, 0\.08\)/);
 
-    // P1 #8: Exact CJK fallback order AND var(--font-cjk-sans, "Mochie Sans") preserved without splitting.
+    // P1 #8: Exact CJK fallback order AND var(--font-cjk-sans, "Mochie Sans") preserved in CSS while unwrapped cleanly for native targets.
     assert.match(swift, /\["Geist", "Mochie Sans", "ui-sans-serif", "system-ui"\]/);
-    assert.match(swift, /"var\(--font-cjk-sans, \\"Mochie Sans\\"\)"/);
-    assert.match(kotlin, /listOf\("Geist", "Mochie Sans", "ui-sans-serif", "system-ui"\)/);
+    assert.match(swift, /mochieSans: \[String\] = \["Geist", "Mochie Sans", "ui-sans-serif", "system-ui", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"\]/);
+    assert.doesNotMatch(swift, /var\(--font-cjk-sans/);
+    assert.match(kotlin, /mochieSans: List<String> = listOf\("Geist", "Mochie Sans", "ui-sans-serif"/);
+    assert.doesNotMatch(kotlin, /var\(--font-cjk-sans/);
+    assert.match(ets, /family_mochieSans: string\[\] = \["Geist", "Mochie Sans", "ui-sans-serif"/);
+    assert.doesNotMatch(ets, /var\(--font-cjk-sans/);
+    assert.match(xaml, /MochieFontFamilyMochieSans">Geist, Mochie Sans, ui-sans-serif/);
     assert.match(webCss, /"Mochie Sans", ui-sans-serif, system-ui/);
     assert.match(webCss, /--mochie-font-mochie-sans: Geist, var\(--font-cjk-sans, "Mochie Sans"\), ui-sans-serif/);
+
+    // Nested var(--outer, var(--inner, "Mochie Sans")) unwraps recursively to "Mochie Sans".
+    const nestedVarDoc = extendedTokensDoc();
+    nestedVarDoc.typography.fontFamily.nested = { $value: '"Geist", var(--outer, var(--inner, "Mochie Sans")), sans-serif' };
+    wf(root, 'contracts/tokens.json', JSON.stringify(nestedVarDoc, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+    const swiftNested = fs.readFileSync(path.join(root, 'apple/Generated/SpinaTokens.generated.swift'), 'utf8');
+    assert.match(swiftNested, /nested: \[String\] = \["Geist", "Mochie Sans", "sans-serif"\]/);
+
+    // Negative: var(--font-cjk-sans) without fallback MUST fail closed.
+    const noFallbackDoc = extendedTokensDoc();
+    noFallbackDoc.typography.fontFamily.broken = { $value: '"Geist", var(--font-cjk-sans), sans-serif' };
+    wf(root, 'contracts/tokens.json', JSON.stringify(noFallbackDoc, null, 2) + '\n');
+    const noFbRes = runGen(root);
+    assert.equal(noFbRes.ok, false);
+    assert.match(noFbRes.errors.join('\n'), /requires a fallback family/i);
+
+    // Restore valid extended doc for remaining checks.
+    wf(root, 'contracts/tokens.json', JSON.stringify(docWithVarFont, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
 
     // Extended units, negative tracking, alpha colors, named theme, highContrast, multi-layer shadows, easing, density, zIndex, breakpoints.
     assert.match(webCss, /--mochie-measure-latin: 65ch;/);
@@ -613,9 +638,32 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
     assert.match(tampered.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /drifted from spina\.lock|radiuscomposercard/);
     fs.writeFileSync(lockedOut, origOut);
 
-    // P1 #5 regression: changed-only mode MUST schedule INV_SINGLE_TOKEN_SOT on native/tokens/scales.json & gen-ui-spec.mjs.
+    // P1 #5 regression: changed-only mode MUST schedule INV_SINGLE_TOKEN_SOT on contracts/tokens.json,
+    // contracts/ui-spec/tokens.json, native/tokens/scales.json, and scripts/gen-ui-spec.mjs.
     execFileSync('git', ['add', '-A'], { cwd: root });
     execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: root });
+
+    // Edit confined strictly to contracts/tokens.json alone.
+    const tokFile = path.join(root, 'contracts/tokens.json');
+    const origTokText = fs.readFileSync(tokFile, 'utf8');
+    const editedTok = JSON.parse(origTokText);
+    editedTok.space['space-6'] = { $value: '1.5rem' };
+    fs.writeFileSync(tokFile, JSON.stringify(editedTok, null, 2) + '\n');
+    const changedTokOnly = runCheck(root, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+    assert.notEqual(changedTokOnly.invariants.INV_SINGLE_TOKEN_SOT.verdict, 'NOT_APPLICABLE');
+    assert.equal(changedTokOnly.invariants.INV_SINGLE_TOKEN_SOT.verdict, 'PASS');
+    fs.writeFileSync(tokFile, origTokText);
+
+    // Edit confined strictly to contracts/ui-spec/tokens.json alone introducing conflict.
+    wf(root, 'contracts/ui-spec/tokens.json', JSON.stringify({
+      schema: 'ui-tokens.v1',
+      radii: { 'radius-composer-card': '22px' },
+    }, null, 2) + '\n');
+    const changedUiSpecOnly = runCheck(root, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+    assert.equal(changedUiSpecOnly.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+    assert.match(changedUiSpecOnly.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /radiuscomposercard/);
+    fs.rmSync(path.join(root, 'contracts/ui-spec/tokens.json'));
+
     wf(root, 'native/tokens/scales.json', JSON.stringify({
       schema: 'scales.v1',
       radii: { radiusComposerCard: '22px' },
@@ -624,6 +672,59 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
     assert.equal(changedDup.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
     assert.match(changedDup.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /radiuscomposercard/);
     fs.rmSync(path.join(root, 'native/tokens/scales.json'));
+
+    // P0 #1 (R2) attack regression: declaring native/tokens/scales.json (14px vs 22px conflict)
+    // as a compiler output MUST NOT exempt it from INV_SINGLE_TOKEN_SOT even when freshly locked.
+    const attackDir = mkTmp('spina-p0-attack-');
+    try {
+      wf(attackDir, 'spina.toml', [
+        'schema_version = 1',
+        'app_name = "attack"',
+        'archetype = "inproc"',
+        'platforms = ["web"]',
+        '[contracts]',
+        'tokens = "dtcg-extended"',
+        'i18n = "none"',
+        'schema = "json-lossless"',
+        '[ui_spec]',
+        'dir = "contracts/ui-spec"',
+        '[ui_spec.compilers.chrome]',
+        'entry = "native/tokens/compile.mjs"',
+        'outputs = ["native/tokens/scales.json"]',
+      ].join('\n'));
+      wf(attackDir, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: {} }, null, 2) + '\n');
+      wf(attackDir, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+      wf(attackDir, 'native/tokens/compile.mjs', '// reads scales.json\n');
+      wf(attackDir, 'native/tokens/scales.json', JSON.stringify({ schema: 'scales.v1', radii: { radiusComposerCard: '22px' } }, null, 2) + '\n');
+      assert.equal(runGen(attackDir).ok, true);
+      const atkChk = runCheck(attackDir, { mode: 'dev', toolchains: { web: true } });
+      assert.equal(atkChk.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+      assert.match(atkChk.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /radiuscomposercard/);
+
+      // Overlapping inputs & outputs MUST be rejected loudly during lock creation.
+      fs.writeFileSync(path.join(attackDir, 'spina.toml'), [
+        'schema_version = 1',
+        'app_name = "attack"',
+        'archetype = "inproc"',
+        'platforms = ["web"]',
+        '[contracts]',
+        'tokens = "dtcg-extended"',
+        'i18n = "none"',
+        'schema = "json-lossless"',
+        '[ui_spec]',
+        'dir = "contracts/ui-spec"',
+        '[ui_spec.compilers.chrome]',
+        'entry = "native/tokens/compile.mjs"',
+        'inputs = ["native/tokens"]',
+        'outputs = ["native/tokens/out"]',
+      ].join('\n'));
+      wf(attackDir, 'native/tokens/out/x.json', '{"ok":true}\n');
+      const overlapRes = runGen(attackDir);
+      assert.equal(overlapRes.ok, false);
+      assert.match(overlapRes.errors.join('\n'), /overlaps inputs/i);
+    } finally {
+      fs.rmSync(attackDir, { recursive: true, force: true });
+    }
 
     // P1 #6 regression: plain JSON contracts/ui-spec/themes/mochie.json with non-color radius override MUST fail.
     wf(root, 'contracts/ui-spec/themes/mochie.json', JSON.stringify({

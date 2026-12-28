@@ -477,6 +477,8 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     }
     if (rel.startsWith('contracts/')) {
       const cat = classifyContractDomain(rel, adaptiveRel);
+      const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
+      const isUiSpecPath = rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/');
       if (cat >= 1 && cat <= 6) {
         const domain = CONTRACT_DOMAINS[cat - 1];
         changedDomains.add(domain);
@@ -486,7 +488,9 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
           addAllPlatforms();
         } else {
           addAllPlatforms();
-          if (domain === 'schema') {
+          if (domain === 'tokens') {
+            requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
+          } else if (domain === 'schema') {
             requiredInvariants.add('INV_ONE_OWNER_RATCHET');
             abiContractChanged = true;
           } else if (domain === 'abi') {
@@ -500,7 +504,12 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         addAllPlatforms();
         requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       }
-      // cat === 0 (*.md) and unowned cat === 7 (e.g., proofs PNGs, ledgers) intentionally do not add domains or invariants.
+      if (isUiSpecPath) {
+        addAllPlatforms();
+        requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      }
+      // cat === 0 (*.md) and unowned non-ui-spec cat === 7 (e.g., proofs PNGs, ledgers) intentionally do not add domains or invariants.
       continue;
     }
 

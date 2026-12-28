@@ -507,6 +507,48 @@ export function parseExtendedColor(val, name) {
   };
 }
 
+function stripOuterQuotes(s) {
+  const t = s.trim();
+  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
+    return t.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+  }
+  return t;
+}
+
+function unwrapCssVarFallback(item, name) {
+  const t = item.trim();
+  if (!/^var\s*\(/i.test(t) || !t.endsWith(')')) return stripOuterQuotes(t);
+  const openIdx = t.indexOf('(');
+  const inner = t.slice(openIdx + 1, -1);
+  let quote = null;
+  let depth = 0;
+  let commaIdx = -1;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < inner.length) i++;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+    } else if (ch === ',' && depth === 0) {
+      commaIdx = i;
+      break;
+    }
+  }
+  if (commaIdx === -1) {
+    throw new Error(`CSS var() in fontFamily "${name}" requires a fallback family for native targets: ${JSON.stringify(t)}`);
+  }
+  const fallback = inner.slice(commaIdx + 1).trim();
+  if (!fallback) {
+    throw new Error(`CSS var() in fontFamily "${name}" has an empty fallback: ${JSON.stringify(t)}`);
+  }
+  return unwrapCssVarFallback(fallback, name);
+}
+
 function parseFontFamilyStack(val, name) {
   let parts = [];
   if (Array.isArray(val)) {
@@ -547,17 +589,12 @@ function parseFontFamilyStack(val, name) {
     if (quote) throw new Error(`Unterminated quote in fontFamily stack for ${name}: ${JSON.stringify(val)}`);
     if (parenDepth !== 0) throw new Error(`Unclosed "(" in fontFamily stack for ${name}: ${JSON.stringify(val)}`);
     if (cur.trim()) parts.push(cur.trim());
-    // Strip outer matching quotes for plain quoted family names, keeping var(...) / function expressions verbatim.
-    parts = parts.map((p) => {
-      if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
-        if (p.length >= 2) return p.slice(1, -1).replace(/\\(["'\\])/g, '$1');
-      }
-      return p;
-    });
+    parts = parts.map(stripOuterQuotes);
   }
   if (parts.length === 0) throw new Error(`Invalid empty fontFamily stack for ${name}`);
+  const nativeStack = parts.map((p) => unwrapCssVarFallback(p, name));
   const css = parts.map((p) => (/^(?:[a-zA-Z0-9-]+|var\(.+\))$/.test(p) ? p : `"${p.replace(/["\\]/g, '\\$&')}"`)).join(', ');
-  return { stack: parts, css };
+  return { stack: parts, nativeStack, css };
 }
 
 function parseFontWeight(val, name) {
@@ -762,7 +799,7 @@ function renderExtendedSwift(parsed, typeName, banner) {
     '    public enum Shadow {', ...parsed.shadow.map(([k, d]) => numLine(k, d)), '    }',
     '    public enum FontSize {', ...parsed.fontSize.map(([k, d]) => numLine(k, d)), '    }',
     '    public enum TypographyFontSize {', ...parsed.typography.fontSize.map(([k, d]) => numLine(k, d)), '    }',
-    '    public enum FontFamily {', ...parsed.typography.fontFamily.map(([k, f]) => `        public static let ${extIdent(k)}: [String] = [${f.stack.map((s) => escapeTargetString(s, 'swift')).join(', ')}]`), '    }',
+    '    public enum FontFamily {', ...parsed.typography.fontFamily.map(([k, f]) => `        public static let ${extIdent(k)}: [String] = [${f.nativeStack.map((s) => escapeTargetString(s, 'swift')).join(', ')}]`), '    }',
     '    public enum FontWeight {', ...parsed.typography.fontWeight.map(([k, w]) => `        public static let ${extIdent(k)}: Int = ${w}`), '    }',
     '    public enum LineHeight {', ...parsed.typography.lineHeight.map(([k, d]) => numLine(k, d)), '    }',
     '    public enum LetterSpacing {', ...parsed.typography.letterSpacing.map(([k, d]) => numLine(k, d)), '    }',
@@ -794,7 +831,7 @@ function renderExtendedKotlin(parsed, typeName, pkgSlug, banner) {
     '    object Shadow {', ...parsed.shadow.map(([k, d]) => numLine(k, d)), '    }',
     '    object FontSize {', ...parsed.fontSize.map(([k, d]) => numLine(k, d)), '    }',
     '    object TypographyFontSize {', ...parsed.typography.fontSize.map(([k, d]) => numLine(k, d)), '    }',
-    '    object FontFamily {', ...parsed.typography.fontFamily.map(([k, f]) => `        val ${extIdent(k)}: List<String> = listOf(${f.stack.map((s) => escapeTargetString(s, 'kotlin')).join(', ')})`), '    }',
+    '    object FontFamily {', ...parsed.typography.fontFamily.map(([k, f]) => `        val ${extIdent(k)}: List<String> = listOf(${f.nativeStack.map((s) => escapeTargetString(s, 'kotlin')).join(', ')})`), '    }',
     '    object FontWeight {', ...parsed.typography.fontWeight.map(([k, w]) => `        const val ${extIdent(k)}: Int = ${w}`), '    }',
     '    object LineHeight {', ...parsed.typography.lineHeight.map(([k, d]) => numLine(k, d)), '    }',
     '    object LetterSpacing {', ...parsed.typography.letterSpacing.map(([k, d]) => numLine(k, d)), '    }',
@@ -835,7 +872,7 @@ function renderExtendedHarmony(parsed, typeName, banner) {
     `export class ${typeName}FontTokens {`,
     ...parsed.fontSize.map(([k, d]) => numLine(k, d)),
     ...parsed.typography.fontSize.map(([k, d]) => numLine(`type_${k}`, d)),
-    ...parsed.typography.fontFamily.map(([k, f]) => `  static readonly family_${extIdent(k)}: string[] = [${f.stack.map((s) => escapeTargetString(s, 'ts')).join(', ')}];`),
+    ...parsed.typography.fontFamily.map(([k, f]) => `  static readonly family_${extIdent(k)}: string[] = [${f.nativeStack.map((s) => escapeTargetString(s, 'ts')).join(', ')}];`),
     ...parsed.typography.fontWeight.map(([k, w]) => `  static readonly weight_${extIdent(k)}: number = ${w};`),
     ...parsed.typography.lineHeight.map(([k, d]) => numLine(`leading_${k}`, d)),
     ...parsed.typography.letterSpacing.map(([k, d]) => numLine(`tracking_${k}`, d)),
@@ -898,7 +935,7 @@ function renderExtendedWinUIXaml(parsed, typeName, banner) {
     ...parsed.typography.fontSize.map(([k, d]) => dimLine('TypographyFontSize', k, d)),
     ...parsed.shadowsLight.map(([k, s]) => `    <x:String x:Key="${typeName}ShadowsLight${extPascal(k)}">${xmlEsc(s.css)}</x:String>`),
     ...parsed.shadowsDark.map(([k, s]) => `    <x:String x:Key="${typeName}ShadowsDark${extPascal(k)}">${xmlEsc(s.css)}</x:String>`),
-    ...parsed.typography.fontFamily.map(([k, f]) => `    <x:String x:Key="${typeName}FontFamily${extPascal(k)}">${xmlEsc(f.css)}</x:String>`),
+    ...parsed.typography.fontFamily.map(([k, f]) => `    <x:String x:Key="${typeName}FontFamily${extPascal(k)}">${xmlEsc(f.nativeStack.join(', '))}</x:String>`),
     ...parsed.typography.fontWeight.map(([k, w]) => `    <x:Int32 x:Key="${typeName}FontWeight${extPascal(k)}">${w}</x:Int32>`),
     ...parsed.typography.lineHeight.map(([k, d]) => dimLine('LineHeight', k, d)),
     ...parsed.typography.letterSpacing.map(([k, d]) => dimLine('LetterSpacing', k, d)),

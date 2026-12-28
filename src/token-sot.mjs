@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FORBIDDEN_LOCAL_GENERATORS, isManagedOutputPath } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from './hash.mjs';
+import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE } from './lifecycle.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
 const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'description', 'license', 'private']);
@@ -92,6 +93,31 @@ function hashPathList(repoRoot, relList, label, { requireNonEmpty = false } = {}
   return { files: sorted, digest: h.digest('hex'), errors };
 }
 
+const DEDICATED_GEN_OUT_RE = /^(?:generated\/|.+\/(?:generated|Generated|out)\/)/;
+
+function pathsOverlap(a, b) {
+  const na = path.posix.normalize(String(a).replace(/\\/g, '/')).replace(/\/+$/, '');
+  const nb = path.posix.normalize(String(b).replace(/\\/g, '/')).replace(/\/+$/, '');
+  return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+}
+
+function isDedicatedGeneratedCompilerOutput(repoRoot, rel) {
+  const norm = path.posix.normalize(String(rel).replace(/\\/g, '/'));
+  if (DEDICATED_GEN_OUT_RE.test(norm)) return true;
+  try {
+    const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, norm));
+    if (!fs.lstatSync(abs).isFile()) return false;
+    const text = fs.readFileSync(abs, 'utf8');
+    if (norm.endsWith('.json')) {
+      const obj = JSON.parse(text);
+      return isPlainObject(obj) && typeof obj._generated === 'string' && EXACT_JSON_GENERATED_RE.test(obj._generated);
+    }
+    return text.split(/\r?\n/, 2).some((line) => EXACT_BANNER_LINE_RE.test(line.trim()));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compute deterministic lock records for all `[ui_spec.compilers.<id>]` entries, inputs, and outputs.
  */
@@ -116,6 +142,13 @@ export function computeUiSpecCompilersLock(repoRoot, config) {
       }
     } catch (err) {
       errors.push(`ui_spec.compilers.${cid}.entry "${entryNorm}" missing or invalid (${err.message})`);
+    }
+    for (const inp of c.inputs ?? []) {
+      for (const out of c.outputs ?? []) {
+        if (pathsOverlap(inp, out)) {
+          errors.push(`ui_spec.compilers.${cid}.outputs "${out}" overlaps inputs "${inp}"`);
+        }
+      }
     }
     const inputsRes = hashPathList(repoRoot, c.inputs ?? [], `ui_spec.compilers.${cid}.inputs`, { requireNonEmpty: false });
     const outputsRes = hashPathList(repoRoot, c.outputs ?? [], `ui_spec.compilers.${cid}.outputs`, { requireNonEmpty: true });
@@ -176,7 +209,11 @@ export function verifyUiSpecCompilersAgainstLock(repoRoot, config, existingLock 
       }
     }
     if (compOk) {
-      for (const rel of Object.keys(cur.outputs)) verifiedOutputs.add(rel);
+      for (const rel of Object.keys(cur.outputs)) {
+        if (isDedicatedGeneratedCompilerOutput(repoRoot, rel)) {
+          verifiedOutputs.add(rel);
+        }
+      }
     }
   }
   for (const oldCid of Object.keys(lockedMap)) {
