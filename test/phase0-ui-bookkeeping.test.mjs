@@ -573,13 +573,52 @@ test('dtcg-extended compiles typography (CJK order), extended units, alpha color
     assert.match(harmonyBase, /#80141413/);
     assert.match(swift, /ThemeWashiColorARGB/);
 
-    // TUI excludes pixel-only groups (radius, shadow, shadows, easing).
+    // TUI excludes pixel-only groups (radius, shadow, shadows, easing) and preserves color alpha (#AARRGGBB).
     assert.match(tuiGo, /LightColors/);
+    assert.match(tuiGo, /"overlay": "#80141413"/);
+    assert.match(tuiGo, /"overlay": "#80FFFFFF"/);
     assert.match(tuiGo, /ThemeWashiColors/);
     assert.match(tuiGo, /FontWeight/);
     assert.match(tuiGo, /Density/);
     assert.doesNotMatch(tuiGo, /radius-composer-card/i);
     assert.doesNotMatch(tuiGo, /cubic-bezier/i);
+
+    // Named web theme selector appears BEFORE high-contrast selector (which also matches [data-theme][data-contrast="high"]).
+    assert.ok(webCss.indexOf('data-theme="washi"') < webCss.indexOf(':root[data-theme][data-contrast="high"]'));
+
+    // WinUI high-contrast kebab-case foreground token resolves to SystemColorWindowTextColor (not WindowColor).
+    const hcKebabDoc = extendedTokensDoc();
+    delete hcKebabDoc.color.highContrast;
+    hcKebabDoc.color.light['on-surface'] = { $value: '#111111' };
+    hcKebabDoc.color.dark['on-surface'] = { $value: '#EEEEEE' };
+    wf(root, 'contracts/tokens.json', JSON.stringify(hcKebabDoc, null, 2) + '\n');
+    wf(root, 'contracts/tokens/themes/washi.json', JSON.stringify({
+      color: {
+        surface: { $value: '#F4EFE6' },
+        overlay: { $value: { hex: '#1F1E1C', alpha: 0.45 } },
+        'on-surface': { $value: '#222222' },
+      },
+    }, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+    const xamlHc = fs.readFileSync(path.join(root, 'windows/Generated/SpinaTokens.generated.xaml'), 'utf8');
+    assert.match(xamlHc, /MochieColorOnSurface">\{ThemeResource SystemColorWindowTextColor\}/);
+
+    // Incompatible DTCG alias (duration referenced from untyped radius group) MUST fail loudly.
+    const badAliasDoc = extendedTokensDoc();
+    delete badAliasDoc.radius.$type;
+    badAliasDoc.motion.fast.$type = 'duration';
+    badAliasDoc.radius['radius-composer-card'] = { $value: '{motion.fast}' };
+    wf(root, 'contracts/tokens.json', JSON.stringify(badAliasDoc, null, 2) + '\n');
+    wf(root, 'contracts/tokens/themes/washi.json', JSON.stringify({
+      color: { surface: { $value: '#F4EFE6' }, overlay: { $value: { hex: '#1F1E1C', alpha: 0.45 } } },
+    }, null, 2) + '\n');
+    const badAliasRes = runGen(root);
+    assert.equal(badAliasRes.ok, false);
+    assert.match(badAliasRes.errors.join('\n'), /incompatible with group "radius"/i);
+
+    // Restore docWithVarFont for remaining clean checks.
+    wf(root, 'contracts/tokens.json', JSON.stringify(docWithVarFont, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
 
     const chk = runCheck(root, {
       mode: 'dev',
@@ -746,11 +785,60 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
       fs.rmSync(attackDir, { recursive: true, force: true });
     }
 
-    // P0 #1 (R2/R3): sibling contracts/tokens-extra.json MUST fail INV_SINGLE_TOKEN_SOT.
+    // P0 #1 (R2/R3): sibling contracts/tokens-extra.json MUST fail INV_SINGLE_TOKEN_SOT AND --changed-only.
     wf(root, 'contracts/tokens-extra.json', JSON.stringify({ radius: { radiusComposerCard: { $value: '22px' } } }, null, 2) + '\n');
     assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
     assert.match(checkSingleTokenSot(root, loadSpinaConfig(root).config).errors.join('\n'), /contracts\/tokens-extra\.json/);
+    const changedExtra = runCheck(root, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true } });
+    assert.equal(changedExtra.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
     fs.rmSync(path.join(root, 'contracts/tokens-extra.json'));
+
+    // Shard R1 regressions (token-sot): nested non-canonical ui-spec key, elevation alias, cubic-bezier, font array,
+    // plus theme schema / contrast metadata exclusion.
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', composer_card: { radiusComposerCard: '22px' } }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', motion: { easing: { standard: 'cubic-bezier(0.1, 0.2, 0.3, 0.4)' } } }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', typography: { fontFamily: { sans: ['Inter', 'sans-serif'] } } }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', titlebarHeight: 38 }, null, 2) + '\n');
+    wf(root, 'native/tokens/scales.json', JSON.stringify({ elevation: { 'elevation-sm': '6px' } }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
+    fs.rmSync(path.join(root, 'native/tokens/scales.json'));
+    wf(root, 'contracts/ui-spec/themes/tokens.schema.json', JSON.stringify({ $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object' }, null, 2) + '\n');
+    wf(root, 'contracts/ui-spec/themes/contrast.json', JSON.stringify({ schema: 'mochie-contrast-source.v1', textPairs: [] }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, true);
+    fs.rmSync(path.join(root, 'contracts/ui-spec/themes'), { recursive: true, force: true });
+
+    // Shard R1 regressions (impact): tui/generated/extra.go schedules INV_SPINA_CLEAN_GEN, and compiler input on contracts/brand.json schedules compiler lock check.
+    const brandCompDir = mkTmp('spina-brand-comp-');
+    try {
+      initMinimalGit(brandCompDir);
+      wf(brandCompDir, 'spina.toml', [
+        'schema_version = 1', 'app_name = "bc"', 'archetype = "inproc"', 'platforms = ["web", "tui"]',
+        '[contracts]', 'tokens = "dtcg-extended"', 'i18n = "none"', 'schema = "json-lossless"',
+        '[ui_spec]', 'dir = "contracts/ui-spec"',
+        '[ui_spec.compilers.brand]', 'entry = "scripts/build-brand.mjs"', 'inputs = ["contracts/brand.json"]', 'outputs = ["generated/brand.json"]',
+      ].join('\n'));
+      wf(brandCompDir, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: {} }, null, 2) + '\n');
+      wf(brandCompDir, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+      wf(brandCompDir, 'contracts/brand.json', JSON.stringify({ forbidden_terms: [] }, null, 2) + '\n');
+      wf(brandCompDir, 'scripts/build-brand.mjs', '// ok\n');
+      wf(brandCompDir, 'generated/brand.json', '{"ok":true}\n');
+      assert.equal(runGen(brandCompDir).ok, true);
+      execFileSync('git', ['add', '-A'], { cwd: brandCompDir });
+      execFileSync('git', ['commit', '-qm', 'init'], { cwd: brandCompDir });
+      wf(brandCompDir, 'contracts/brand.json', JSON.stringify({ forbidden_terms: ['Old'] }, null, 2) + '\n');
+      const brChk = runCheck(brandCompDir, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true, tui: true } });
+      assert.equal(brChk.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+      assert.equal(brChk.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+      execFileSync('git', ['checkout', '--', 'contracts/brand.json'], { cwd: brandCompDir });
+      wf(brandCompDir, 'tui/generated/extra.go', 'package generated\n');
+      const tuiExtra = runCheck(brandCompDir, { mode: 'dev', changedOnly: true, base: 'HEAD', toolchains: { web: true, tui: true } });
+      assert.equal(tuiExtra.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    } finally {
+      fs.rmSync(brandCompDir, { recursive: true, force: true });
+    }
 
     // P0 #2 (R3): contracts/compile.mjs alone in --changed-only MUST schedule INV_SPINA_CLEAN_GEN & INV_SINGLE_TOKEN_SOT.
     wf(root, 'contracts/compile.mjs', '// rogue fork in contracts/\n');

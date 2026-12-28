@@ -222,10 +222,11 @@ function validateTokensDoc(tokens) {
 }
 
 function highContrastSystemColorFor(key) {
-  if (/^onPrimary|^onSecondary|^onTertiary|^onError/.test(key)) return 'SystemColorHighlightTextColor';
-  if (/^primary|^secondary|^tertiary|^error/.test(key)) return 'SystemColorHighlightColor';
-  if (/^onBackground|^onSurface|^foreground/.test(key)) return 'SystemColorWindowTextColor';
-  if (/^outline/.test(key)) return 'SystemColorGrayTextColor';
+  const k = String(key).replace(/[-_]+([a-zA-Z0-9])/g, (_, ch) => ch.toUpperCase()).replace(/-/g, '');
+  if (/^onPrimary|^onSecondary|^onTertiary|^onError/.test(k)) return 'SystemColorHighlightTextColor';
+  if (/^primary|^secondary|^tertiary|^error/.test(k)) return 'SystemColorHighlightColor';
+  if (/^onBackground|^onSurface|^foreground/.test(k)) return 'SystemColorWindowTextColor';
+  if (/^outline/.test(k)) return 'SystemColorGrayTextColor';
   return 'SystemColorWindowColor';
 }
 
@@ -270,7 +271,7 @@ function renderHarmony(parsed, typeName, banner) {
     `export class ${typeName}FontTokens {`, ...parsed.fontSize.map(([k, v]) => `  static readonly ${safeIdent(k)}: number = ${parsePxNumber(v, `fontSize.${k}`)};`), '}',
     `export class ${typeName}MotionTokens {`, ...parsed.motion.map(([k, v]) => `  static readonly ${safeIdent(k)}: number = ${parseDurationMs(v, `motion.${k}`)};`), '}', '',
   ].join('\n');
-  if (HARMONY_HEX_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain raw hex color');
+  if (HARMONY_HEX_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain raw quoted hex color string');
   if (HARMONY_OHOS_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain legacy ohos_id_*');
   return {
     ets,
@@ -406,16 +407,42 @@ function checkExtendedKeyCollisions(entries, groupName) {
   }
 }
 
+const EXTENDED_GROUP_EXPECTED_TYPES = Object.freeze({
+  space: new Set(['dimension']),
+  radius: new Set(['dimension']),
+  shadow: new Set(['dimension']),
+  fontSize: new Set(['dimension']),
+  border: new Set(['dimension']),
+  breakpoints: new Set(['dimension']),
+  'typography.fontSize': new Set(['dimension']),
+  'typography.letterSpacing': new Set(['dimension']),
+  'typography.measure': new Set(['dimension']),
+  motion: new Set(['duration']),
+  'color.light': new Set(['color']),
+  'color.dark': new Set(['color']),
+  'color.highContrast': new Set(['color']),
+});
+
+function expectedTypesForExtendedGroup(groupName) {
+  if (Object.hasOwn(EXTENDED_GROUP_EXPECTED_TYPES, groupName)) return EXTENDED_GROUP_EXPECTED_TYPES[groupName];
+  if (/^themes\.[^.]+\.color$/.test(groupName)) return new Set(['color']);
+  return null;
+}
+
 function extractExtendedGroup(root, groupObj, groupName, inheritedType = null) {
   if (!isPlainObject(groupObj)) {
     throw new Error(`Missing or invalid token group "${groupName}"`);
   }
+  const allowedTypes = expectedTypesForExtendedGroup(groupName);
   let groupType = inheritedType;
   if (Object.hasOwn(groupObj, '$type')) {
     if (typeof groupObj.$type !== 'string' || groupObj.$type.length === 0) {
       throw new Error(`Invalid group $type ${JSON.stringify(groupObj.$type)} for "${groupName}"`);
     }
     groupType = groupObj.$type;
+  }
+  if (groupType !== null && allowedTypes && !allowedTypes.has(groupType)) {
+    throw new Error(`Invalid group $type ${JSON.stringify(groupType)} for "${groupName}"`);
   }
   const entries = [];
   for (const key of Object.keys(groupObj).sort(cmpCodeUnit)) {
@@ -435,7 +462,13 @@ function extractExtendedGroup(root, groupObj, groupName, inheritedType = null) {
       }
       leafType = val.$type;
     }
+    if (leafType !== null && allowedTypes && !allowedTypes.has(leafType)) {
+      throw new Error(`Invalid $type ${JSON.stringify(leafType)} for token "${groupName}.${key}"`);
+    }
     const resolved = resolveTokenRef(root, val.$value, new Set(), leafType);
+    if (resolved.type !== null && allowedTypes && !allowedTypes.has(resolved.type)) {
+      throw new Error(`Referenced token $type ${JSON.stringify(resolved.type)} incompatible with group "${groupName}" at "${key}"`);
+    }
     entries.push([key, resolved.value, val.$description ?? '']);
   }
   checkExtendedKeyCollisions(entries, groupName);
@@ -782,11 +815,11 @@ function renderExtendedCssVars(parsed, prefix, { darkWindowSelector = null, colo
     lines.push(':root[data-theme="dark"] {', ...(colorScheme ? ['  color-scheme: dark;'] : []), ...parsed.darkColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), ...parsed.shadowsDark.map(([k, s]) => `  --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`), '}', '');
     lines.push('@media (prefers-color-scheme: dark) {', '  :root:not([data-theme="light"]) {', ...(colorScheme ? ['    color-scheme: dark;'] : []), ...parsed.darkColors.map(([k, c]) => `    --${prefix}-color-${camelToKebab(k)}: ${c.css};`), ...parsed.shadowsDark.map(([k, s]) => `    --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`), '  }', '}', '');
   }
-  if (parsed.highContrastColors.length > 0) {
-    lines.push(':root[data-contrast="high"] {', ...parsed.highContrastColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), '}', '');
-  }
   for (const [themeName, entries] of parsed.themes) {
     lines.push(`:root[data-theme="${camelToKebab(themeName)}"] {`, ...entries.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), '}', '');
+  }
+  if (parsed.highContrastColors.length > 0) {
+    lines.push(':root[data-contrast="high"],', ':root[data-theme][data-contrast="high"] {', ...parsed.highContrastColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), '}', '');
   }
   return lines;
 }
@@ -892,7 +925,7 @@ function renderExtendedHarmony(parsed, typeName, banner) {
     ...parsed.breakpoints.map(([k, d]) => numLine(`bp_${k}`, d)),
     '}', '',
   ].join('\n');
-  if (HARMONY_HEX_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain raw hex color');
+  if (HARMONY_HEX_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain raw quoted hex color string');
   if (HARMONY_OHOS_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain legacy ohos_id_*');
   return {
     ets,
@@ -968,14 +1001,14 @@ function renderGoTui(parsed, banner) {
     'package generated',
     '',
     'var LightColors = map[string]string{',
-    ...parsed.lightColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`),
+    ...parsed.lightColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.harmonyHex, 'go')},`),
     '}',
     '',
     'var DarkColors = map[string]string{',
-    ...parsed.darkColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`),
+    ...parsed.darkColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.harmonyHex, 'go')},`),
     '}',
-    ...(parsed.highContrastColors.length > 0 ? ['', 'var HighContrastColors = map[string]string{', ...parsed.highContrastColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`), '}'] : []),
-    ...parsed.themes.flatMap(([tn, entries]) => ['', `var Theme${extPascal(tn)}Colors = map[string]string{`, ...entries.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`), '}']),
+    ...(parsed.highContrastColors.length > 0 ? ['', 'var HighContrastColors = map[string]string{', ...parsed.highContrastColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.harmonyHex, 'go')},`), '}'] : []),
+    ...parsed.themes.flatMap(([tn, entries]) => ['', `var Theme${extPascal(tn)}Colors = map[string]string{`, ...entries.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.harmonyHex, 'go')},`), '}']),
     '',
     'var SpacePx = map[string]float64{',
     ...parsed.space.filter(([, d]) => d.nativePx !== null).map(([k, d]) => `\t${escapeTargetString(k, 'go')}: ${d.nativePx},`),

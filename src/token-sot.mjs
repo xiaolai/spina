@@ -26,7 +26,7 @@ const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'descrip
 const PACKAGE_SKIP_RE = /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]*)?|jsconfig(?:\.[^/]*)?|npm-shrinkwrap)\.json$|\.schema\.json$/i;
 const THEME_FILE_RE = /^contracts\/tokens\/themes\/([^/]+)\.json$/;
 const TOKEN_BASENAME_RE = /token|scale|palette|theme/i;
-const TOKEN_VALUE_RE = /^(?:#[0-9A-Fa-f]{3,8}|(?:rgba?|hsla?|oklch|oklab|color)\(|cubic-bezier\(|-?\d+(?:\.\d+)?(?:px|rem|em|ch|ic|dvh|vw|ms|s))$/i;
+const TOKEN_VALUE_RE = /^(?:#[0-9A-Fa-f]{3,8}|(?:rgba?|hsla?|oklch|oklab|color)\(.*\)|cubic-bezier\(.*\)|-?\d+(?:\.\d+)?(?:px|rem|em|ch|ic|dvh|vw|ms|s))$/i;
 
 /** Canonicalize a token key so kebab/snake/camel/Pascal forms collide identically. */
 export function normalizeTokenKey(key) {
@@ -234,13 +234,14 @@ function containsDtcgValue(obj) {
   return false;
 }
 
-function containsTokenLikeValue(obj, depth = 0) {
+function containsTokenLikeValue(obj, canonicalKeySet = null, depth = 0) {
   if (!isPlainObject(obj)) return false;
   for (const [k, v] of Object.entries(obj)) {
     if (k.startsWith('$')) continue;
     if (depth === 0 && ROOT_META_KEYS.has(k)) continue;
     if (typeof v === 'string' && TOKEN_VALUE_RE.test(v.trim())) return true;
-    if (isPlainObject(v) && containsTokenLikeValue(v, depth + 1)) return true;
+    if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string') && canonicalKeySet?.has(normalizeTokenKey(k))) return true;
+    if (isPlainObject(v) && containsTokenLikeValue(v, canonicalKeySet, depth + 1)) return true;
   }
   return false;
 }
@@ -279,6 +280,8 @@ const GROUP_ALIASES = Object.freeze({
   borders: 'border',
   shadow: 'shadow',
   shadows: 'shadows',
+  elevation: 'shadow',
+  elevations: 'shadow',
   motion: 'motion',
   density: 'density',
   zindex: 'zindex',
@@ -321,13 +324,33 @@ function containsCanonicalNumericTokenKey(obj, canonicalKeySet, depth = 0) {
   return false;
 }
 
+const KNOWN_CANONICAL_GROUPS = new Set([
+  'space',
+  'radius',
+  'color',
+  'fontsize',
+  'fontfamily',
+  'fontweight',
+  'lineheight',
+  'letterspacing',
+  'measure',
+  'border',
+  'shadow',
+  'shadows',
+  'motion',
+  'easing',
+  'density',
+  'zindex',
+  'breakpoints',
+]);
+
 function shouldInspectAsTokenDoc(rel, doc, canonicalKeySet = null) {
   if (!isPlainObject(doc)) return false;
   if (typeof doc.$schema === 'string' && /json-schema\.org/i.test(doc.$schema)) return false;
   if (TOKEN_BASENAME_RE.test(path.posix.basename(rel))) return true;
   if (typeof doc.schema === 'string' && /token|scale|theme|palette/i.test(doc.schema)) return true;
   if (containsDtcgValue(doc)) return true;
-  if (containsTokenLikeValue(doc)) return true;
+  if (containsTokenLikeValue(doc, canonicalKeySet)) return true;
   return containsCanonicalNumericTokenKey(doc, canonicalKeySet);
 }
 
@@ -385,16 +408,17 @@ function collectTokenDefs(doc, relPath) {
 
 const ALLOWED_THEME_TOP_KEYS = new Set(['color', 'colors']);
 
+function isNonTokenThemeMetadata(rel, doc) {
+  if (!isPlainObject(doc)) return false;
+  if (typeof doc.$schema === 'string' && /json-schema\.org/i.test(doc.$schema)) return true;
+  if (path.posix.basename(rel).toLowerCase() === 'contrast.json' && !Object.hasOwn(doc, 'color') && !Object.hasOwn(doc, 'colors')) return true;
+  if (typeof doc.schema === 'string' && /contrast/i.test(doc.schema) && !Object.hasOwn(doc, 'color') && !Object.hasOwn(doc, 'colors')) return true;
+  return false;
+}
+
 function validateThemeFiles(repoRoot, themeRels, errors) {
   const seenThemeNames = new Map();
   for (const rel of themeRels.sort(cmpCodeUnit)) {
-    const rawName = path.posix.basename(rel, '.json');
-    const normTheme = normalizeTokenKey(rawName);
-    if (seenThemeNames.has(normTheme)) {
-      errors.push(`INV_SINGLE_TOKEN_SOT: duplicate named theme "${seenThemeNames.get(normTheme)}" and "${rel}"`);
-      continue;
-    }
-    seenThemeNames.set(normTheme, rel);
     const abs = path.join(repoRoot, rel);
     try {
       assertNoSymlinkEscape(repoRoot, abs);
@@ -407,6 +431,14 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
       errors.push(`INV_SINGLE_TOKEN_SOT: ${loaded.error}`);
       continue;
     }
+    if (isNonTokenThemeMetadata(rel, loaded.value)) continue;
+    const rawName = path.posix.basename(rel, '.json');
+    const normTheme = normalizeTokenKey(rawName);
+    if (seenThemeNames.has(normTheme)) {
+      errors.push(`INV_SINGLE_TOKEN_SOT: duplicate named theme "${seenThemeNames.get(normTheme)}" and "${rel}"`);
+      continue;
+    }
+    seenThemeNames.set(normTheme, rel);
     for (const k of Object.keys(loaded.value)) {
       if (k.startsWith('$') || ROOT_META_KEYS.has(k)) continue;
       if (!ALLOWED_THEME_TOP_KEYS.has(k)) {
@@ -459,6 +491,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
   const themeRels = [];
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (PACKAGE_SKIP_RE.test(rel)) continue;
     if (THEME_FILE_RE.test(rel) || isUiSpecThemeFile(rel, config)) {
       themeRels.push(rel);
       continue;
@@ -570,17 +603,20 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
     const summary = entries.map((d) => `${d.file}:${d.path}=${JSON.stringify(d.value)}`).join(', ');
     errors.push(`INV_SINGLE_TOKEN_SOT: duplicate token "${normKey}" (${themeBucket}/${group}) defined in multiple files: ${summary}`);
   }
-  // Catch flat root-level keys (e.g. contracts/ui-spec/chrome.json: {"radiusComposerCard": 22})
-  // colliding with a grouped canonical token of the same leaf key across files.
+  // Catch flat root-level or non-canonical nested ui-spec keys (e.g. chrome.json:
+  // {"radiusComposerCard": 22} or {"composer_card": {"radiusComposerCard": "22px"}})
+  // colliding with a grouped canonical token of the same leaf key across files, without
+  // false-positiving distinct canonical groups (space.md vs fontSize.md).
   for (const [leafSlot, byFile] of [...byLeafIndex.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
     if (byFile.size < 2 || reportedLeafPairs.has(leafSlot)) continue;
     const allDefs = [];
     for (const defs of byFile.values()) allDefs.push(...defs);
-    if (!allDefs.some((d) => d.group === 'root')) continue;
+    const hasNonCanonicalGroup = allDefs.some((d) => d.group === 'root' || !KNOWN_CANONICAL_GROUPS.has(d.group.split('.')[0]));
+    if (!hasNonCanonicalGroup) continue;
     const [themeBucket, normKey] = leafSlot.split('::');
     duplicates.push({ scope: 'cross_file', theme_bucket: themeBucket, group: 'root', key: normKey, entries: allDefs });
     const summary = allDefs.map((d) => `${d.file}:${d.path}=${JSON.stringify(d.value)}`).join(', ');
-    errors.push(`INV_SINGLE_TOKEN_SOT: duplicate token "${normKey}" (${themeBucket}/root) defined in multiple files: ${summary}`);
+    errors.push(`INV_SINGLE_TOKEN_SOT: duplicate token "${normKey}" (${themeBucket}/unscoped) defined in multiple files: ${summary}`);
   }
 
   return {

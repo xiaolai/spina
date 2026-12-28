@@ -240,6 +240,7 @@ function managedOutputDirs(config) {
     `${p.harmony}/generated/`,
     `${p.windows}/Generated/`,
     `${p.linux}/generated/`,
+    `${p.tui}/generated/`,
     `${p.core}/generated/`,
     `${p.core}/include/`,
     `${p.daemon}/internal/generated/`,
@@ -448,33 +449,6 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
       continue;
     }
-    if (rel === 'contracts/surfaces.json') {
-      changedDomains.add('surfaces');
-      addAllPlatforms();
-      requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
-      if (isContractPathIncluded(rel, config)) {
-        changedDomains.add('contracts_include');
-        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
-      }
-      continue;
-    }
-    if (rel === 'contracts/coverage.json') {
-      changedDomains.add('coverage');
-      addAllPlatforms();
-      requiredInvariants.add('INV_SPINA_CLEAN_GEN');
-      requiredInvariants.add('INV_EVIDENCE_COVERAGE');
-      continue;
-    }
-    if (rel === 'contracts/brand.json') {
-      changedDomains.add('brand');
-      addAllPlatforms();
-      requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
-      if (isContractPathIncluded(rel, config)) {
-        changedDomains.add('contracts_include');
-        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
-      }
-      continue;
-    }
     const baseName = path.posix.basename(rel);
     if (FORBIDDEN_LOCAL_GENERATORS.includes(baseName)) {
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
@@ -502,10 +476,38 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         addAllPlatforms();
       }
     }
+    if (rel === 'contracts/surfaces.json') {
+      changedDomains.add('surfaces');
+      addAllPlatforms();
+      requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
+      if (isContractPathIncluded(rel, config)) {
+        changedDomains.add('contracts_include');
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      }
+      continue;
+    }
+    if (rel === 'contracts/coverage.json') {
+      changedDomains.add('coverage');
+      addAllPlatforms();
+      requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      requiredInvariants.add('INV_EVIDENCE_COVERAGE');
+      continue;
+    }
+    if (rel === 'contracts/brand.json') {
+      changedDomains.add('brand');
+      addAllPlatforms();
+      requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+      if (isContractPathIncluded(rel, config)) {
+        changedDomains.add('contracts_include');
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+      }
+      continue;
+    }
     if (rel.startsWith('contracts/')) {
       const cat = classifyContractDomain(rel, adaptiveRel);
       const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
       const isUiSpecPath = rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/');
+      const isTokenSibling = /^contracts\/tokens[^/]*\.json$/.test(rel);
       if (cat >= 1 && cat <= 6) {
         const domain = CONTRACT_DOMAINS[cat - 1];
         changedDomains.add(domain);
@@ -531,12 +533,12 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         addAllPlatforms();
         requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       }
-      if (isUiSpecPath) {
+      if (isUiSpecPath || isTokenSibling) {
         addAllPlatforms();
         requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
         requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       }
-      // cat === 0 (*.md) and unowned non-ui-spec cat === 7 (e.g., proofs PNGs, ledgers) intentionally do not add domains or invariants.
+      // cat === 0 (*.md) and unowned non-ui-spec/non-token cat === 7 (e.g., proofs PNGs, ledgers) intentionally do not add domains or invariants.
       continue;
     }
 
