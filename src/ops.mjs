@@ -254,7 +254,7 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
     const mismatches = [];
     if (lockSchemaVersion !== LOCK_SCHEMA_VERSION) {
       mismatches.push(`spina.lock lock_schema_version (${lockSchemaVersion ?? 'missing'}) !== CLI (${LOCK_SCHEMA_VERSION})`);
-    } else if (!isSamePatchLineage(lockVersion, SPINA_VERSION)) {
+    } else if (lockVersion !== SPINA_VERSION && !isSamePatchLineage(lockVersion, SPINA_VERSION)) {
       mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${SPINA_VERSION})`);
     }
     if (pinVersion && pinVersion !== SPINA_VERSION) mismatches.push(`spina.toml spina_version pin (${pinVersion}) !== CLI (${SPINA_VERSION})`);

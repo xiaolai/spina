@@ -38,7 +38,7 @@ test('CLI --help and --version document adaptive & flags accurately', () => {
   assert.match(h.stdout, /--help \| -h/);
   const v = runCli(['--version']);
   assert.equal(v.status, 0);
-  assert.match(v.stdout.trim(), /^\d+\.\d+\.\d+$/);
+  assert.match(v.stdout.trim(), /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/);
 });
 
 test('Tonus-shape backwards compatibility: no [adaptive] emits 0 adaptive files and NOT_APPLICABLE cells', () => {
@@ -53,16 +53,16 @@ test('Tonus-shape backwards compatibility: no [adaptive] emits 0 adaptive files 
     assert.equal(fs.existsSync(path.join(appDir, 'apple/Generated/SpinaAdaptive.generated.swift')), false);
     assert.equal(fs.existsSync(path.join(appDir, 'linux/generated/spina-adaptive.generated.css')), false);
 
-    const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
+    const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true, tui: true } });
     const adpCells = chk.cell_matrix.cells.filter((c) => c.col === 'INV_ADAPTIVE_NO_DEVICE_HARDCODE');
-    assert.equal(adpCells.length, 7);
+    assert.equal(adpCells.length, 8);
     assert.ok(adpCells.every((c) => c.status === 'NOT_APPLICABLE' && c.reason === 'adaptive contract not enabled'));
     assert.equal(chk.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.ok, true);
     assert.equal(chk.invariants.INV_SPINA_CLEAN_GEN.ok, true);
 
     // Orphan contracts/adaptive.json fails closed cleanly when [adaptive] is disabled.
     fs.writeFileSync(path.join(appDir, 'contracts/adaptive.json'), JSON.stringify(defaultAdaptiveDoc(['macos']), null, 2) + '\n');
-    const orphan = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
+    const orphan = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true, tui: true } });
     assert.equal(orphan.invariants.INV_SPINA_CLEAN_GEN.ok, false);
     assert.match(orphan.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'), /contracts\/adaptive\.json exists but \[adaptive\] is not enabled/i);
   } finally {

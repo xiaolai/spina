@@ -52,12 +52,12 @@ function storeBaseName(filePath) {
 
 function storePlatformBucket(rel, p = null) {
   if (p) {
-    for (const k of ['apple', 'android', 'harmony', 'windows', 'linux', 'web']) {
+    for (const k of ['apple', 'android', 'harmony', 'windows', 'linux', 'web', 'tui']) {
       if (rel.startsWith(`${p[k]}/`)) return k;
     }
   }
   const parts = path.posix.dirname(rel).toLowerCase().split('/');
-  const nonApple = new Set(['android', 'harmony', 'windows', 'linux', 'web']);
+  const nonApple = new Set(['android', 'harmony', 'windows', 'linux', 'web', 'tui']);
   const appleRoots = new Set(['macos', 'ios', 'apple']);
   if (appleRoots.has(parts[0]) || (parts[0] === 'clients' && appleRoots.has(parts[1]))) return 'apple';
   if (nonApple.has(parts[0]) || (parts[0] === 'clients' && nonApple.has(parts[1]))) return parts[0] === 'clients' ? parts[1] : parts[0];

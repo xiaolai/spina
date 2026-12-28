@@ -111,7 +111,7 @@ export function detectToolchains() {
   if (process.env.SPINA_TOOLCHAINS_OVERRIDE) {
     const allowed = new Set(process.env.SPINA_TOOLCHAINS_OVERRIDE.split(',').map((s) => s.trim()).filter(Boolean));
     return {
-      map: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'].map((p) => [p, allowed.has(p)])),
+      map: Object.fromEntries(['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web', 'tui'].map((p) => [p, allowed.has(p)])),
       overrideActive: true,
     };
   }
@@ -128,6 +128,7 @@ export function detectToolchains() {
       windows: isWin && (hasBinary('msbuild') || hasBinary('cl')),
       linux: hasBinary('cargo') && hasPkgConfig('gtk4'),
       web: hasBinary('node'),
+      tui: hasBinary('go'),
     },
     overrideActive: false,
   };
@@ -405,7 +406,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   ];
 
   const p = resolvePaths(config);
-  const allPlatformPrefixes = ['apple', 'android', 'harmony', 'windows', 'linux', 'web'].map((k) => `${p[k]}/`);
+  const allPlatformPrefixes = ['apple', 'android', 'harmony', 'windows', 'linux', 'web', 'tui'].map((k) => `${p[k]}/`);
   const sharedPrefixes = [`${p.core}/`, `${p.core_rt}/`, `${p.daemon}/`, 'contracts/', 'generated/'];
   const cleanGenDetail = (platform, res) => {
     const errs = res?.errors ?? [];
@@ -471,6 +472,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         }
         if (platform === 'linux' && linuxTarget === 'none') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'targets.linux = "none" (no Spina code bridge emitted)', true, true));
+          continue;
+        }
+        if (platform === 'tui') {
+          cells.push(makeCell('cabi_x_platform', sym, platform, false, 'tui modality has no generated C-ABI bridge stub in 0.6.0-alpha', true, true));
           continue;
         }
         const rel = bridgeFiles[platform];

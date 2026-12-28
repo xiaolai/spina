@@ -921,6 +921,72 @@ export function formatSpinaToml(config) {
     lines.push('[evidence]');
     if (typeof config.evidence?.strict === 'boolean') lines.push(`strict = ${config.evidence.strict ? 'true' : 'false'}`);
   }
+  if (config._hasModalitySec && config.modality && typeof config.modality === 'object') {
+    const modPlats = ALL_PLATFORMS.filter((pl) => Object.hasOwn(config.modality, pl));
+    if (modPlats.length > 0) {
+      lines.push('');
+      lines.push('[modality]');
+      for (const pl of modPlats) lines.push(`${pl} = ${JSON.stringify(config.modality[pl])}`);
+    }
+  }
+  if (config._hasOwnershipSec && config.ownership && typeof config.ownership === 'object') {
+    const ow = config.ownership;
+    lines.push('');
+    lines.push('[ownership]');
+    lines.push(`enabled = ${ow.enabled ? 'true' : 'false'}`);
+    if (Array.isArray(ow.surface_roots) && ow.surface_roots.length > 0) {
+      lines.push(`surface_roots = [${ow.surface_roots.map((s) => JSON.stringify(s)).join(', ')}]`);
+    }
+    if (Array.isArray(ow.shared_ui_roots) && ow.shared_ui_roots.length > 0) {
+      lines.push(`shared_ui_roots = [${ow.shared_ui_roots.map((s) => JSON.stringify(s)).join(', ')}]`);
+    }
+    if (ow.capabilities_dir && ow.capabilities_dir !== 'contracts/capabilities') lines.push(`capabilities_dir = ${JSON.stringify(ow.capabilities_dir)}`);
+    if (ow.routes_file && ow.routes_file !== 'contracts/routes.json') lines.push(`routes_file = ${JSON.stringify(ow.routes_file)}`);
+    if (ow.infra_file && ow.infra_file !== 'contracts/ownership-infra.json') lines.push(`infra_file = ${JSON.stringify(ow.infra_file)}`);
+    if (typeof ow.fanout_cap === 'number' && ow.fanout_cap !== 5) lines.push(`fanout_cap = ${ow.fanout_cap}`);
+  }
+  if (config._hasJournalSec && config.journal && typeof config.journal === 'object') {
+    const jn = config.journal;
+    lines.push('');
+    lines.push('[journal]');
+    lines.push(`enabled = ${jn.enabled ? 'true' : 'false'}`);
+    if (jn.dir && jn.dir !== '.spina/journal') lines.push(`dir = ${JSON.stringify(jn.dir)}`);
+    if (jn.cache_dir && jn.cache_dir !== '.spina/cache') lines.push(`cache_dir = ${JSON.stringify(jn.cache_dir)}`);
+    if (jn.strict === true) lines.push('strict = true');
+  }
+  if (config._hasUiSpecSec && config.ui_spec && typeof config.ui_spec === 'object') {
+    const us = config.ui_spec;
+    lines.push('');
+    lines.push('[ui_spec]');
+    if (us.dir) lines.push(`dir = ${JSON.stringify(us.dir)}`);
+    if (us.compilers && typeof us.compilers === 'object') {
+      for (const cid of Object.keys(us.compilers).sort(cmpCodeUnit)) {
+        const c = us.compilers[cid];
+        if (!c || typeof c !== 'object') continue;
+        lines.push('');
+        lines.push(`[ui_spec.compilers.${cid}]`);
+        lines.push(`entry = ${JSON.stringify(c.entry)}`);
+        if (c.command) lines.push(`command = ${JSON.stringify(c.command)}`);
+        if (Array.isArray(c.inputs) && c.inputs.length > 0) lines.push(`inputs = [${c.inputs.map((s) => JSON.stringify(s)).join(', ')}]`);
+        if (Array.isArray(c.outputs) && c.outputs.length > 0) lines.push(`outputs = [${c.outputs.map((s) => JSON.stringify(s)).join(', ')}]`);
+      }
+    }
+  }
+  if (config._hasSlaSec && config.sla && typeof config.sla === 'object') {
+    const s = config.sla;
+    lines.push('');
+    lines.push('[sla]');
+    for (const k of ['p0_days', 'p0_warn_days', 'p0_max_open', 'p1_days', 'p1_warn_days', 'p1_max_open', 'p2_days', 'p2_warn_days', 'p2_max_open']) {
+      if (typeof s[k] === 'number') lines.push(`${k} = ${s[k]}`);
+    }
+  }
+  if (config._hasGovernanceSec && config.governance && typeof config.governance === 'object') {
+    const g = config.governance;
+    lines.push('');
+    lines.push('[governance]');
+    if (typeof g.max_permanent_variances === 'number') lines.push(`max_permanent_variances = ${g.max_permanent_variances}`);
+    if (g.allow_commit_trailers === true) lines.push('allow_commit_trailers = true');
+  }
   if (config.evidence_targets && typeof config.evidence_targets === 'object') {
     for (const tid of Object.keys(config.evidence_targets).sort(cmpCodeUnit)) {
       const t = config.evidence_targets[tid];

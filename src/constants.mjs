@@ -4,7 +4,7 @@
  * 7-symbol `cabi-bytes` v1 C-ABI contract.
  */
 
-export const SPINA_VERSION = '0.5.1';
+export const SPINA_VERSION = '0.6.0-alpha.1';
 export const SPINA_SCHEMA_VERSION = 1;
 export const LOCK_SCHEMA_VERSION = 2;
 export const CABI_BYTES_ABI_VERSION = 1;
@@ -17,15 +17,68 @@ export const ALL_PLATFORMS = Object.freeze([
   'windows',
   'linux',
   'web',
+  'tui',
 ]);
 
 export const DEFAULT_PLATFORMS = Object.freeze(['macos', 'ios', 'android', 'web']);
+
+export const ALLOWED_MODALITIES = Object.freeze(['gui', 'web', 'tui', 'headless']);
+export const DEFAULT_PLATFORM_MODALITY = Object.freeze({
+  macos: 'gui',
+  ios: 'gui',
+  android: 'gui',
+  harmony: 'gui',
+  windows: 'gui',
+  linux: 'gui',
+  web: 'web',
+  tui: 'tui',
+});
+
+/** Opt-in UI/UX bookkeeping enums & defaults (Universal UI/UX Bookkeeping RFC v1.0). */
+export const UI_TAXONOMY_CATEGORIES = Object.freeze([
+  'visual_tokens',
+  'structure_layout',
+  'flow_interaction',
+  'copy_a11y_input',
+  'platform_variance',
+]);
+export const OS_BOUNDARY_ENUM = Object.freeze([
+  'os_chrome_material',
+  'os_permission_tcc',
+  'os_windowing_tray',
+  'os_safe_area_gesture',
+  'os_ipc_transport',
+  'modality_tui_no_pixel',
+]);
+export const TUI_EXEMPT_TOKEN_GROUPS = Object.freeze([
+  'blur',
+  'shadow',
+  'shadows',
+  'elevation',
+  'radius',
+  'radii',
+  'easing',
+  'raster_icon',
+]);
+export const JOURNAL_EVENT_KINDS = Object.freeze([
+  'ui_change',
+  'platform_closure',
+  'platform_variance',
+  'refactor_verified',
+]);
+export const SLA_TIER_DEFAULTS = Object.freeze({
+  'P0-MVP': Object.freeze({ hard_days: 7, warn_days: 3, max_open_per_platform: 10 }),
+  'P1-Consumer': Object.freeze({ hard_days: 14, warn_days: 7, max_open_per_platform: 25 }),
+  'P2-Polish': Object.freeze({ hard_days: 30, warn_days: 14, max_open_per_platform: 50 }),
+});
+export const DEFAULT_MAX_PERMANENT_VARIANCES = 20;
+export const MAX_TEMP_VARIANCE_REVIEW_DAYS = 90;
 
 export const ALLOWED_ARCHETYPES = Object.freeze(['inproc', 'daemon']);
 export const ALLOWED_BRIDGES = Object.freeze(['cabi-bytes', 'uniffi']);
 export const ALLOWED_TRANSPORTS = Object.freeze(['loopback-http', 'uds']);
 export const ALLOWED_TIMELINE_DIFFS = Object.freeze(['none', 'vector-diff']);
-export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'none']);
+export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'dtcg-extended', 'none']);
 export const ALLOWED_I18N = Object.freeze(['json', 'none']);
 export const ALLOWED_SCHEMAS = Object.freeze(['json-lossless', 'protobuf']);
 export const ALLOWED_LINUX_TARGETS = Object.freeze(['rust', 'ts', 'none']);
@@ -103,10 +156,11 @@ export const LIMITS = Object.freeze({
 /** External secret pattern catalog path (zero forked regexes inside Spina). */
 export const DEFAULT_LEAK_PATTERNS_REF = '$LEGION13_ROOT/scripts/secret_patterns.json';
 
-/** Forbidden local generator fork names (INV_SPINA_CLEAN_GEN). */
+/** Forbidden local generator fork names (INV_SPINA_CLEAN_GEN / INV_SINGLE_TOKEN_SOT). */
 export const FORBIDDEN_LOCAL_GENERATORS = Object.freeze([
   'gen-ui-tokens.mjs',
   'gen-i18n.mjs',
+  'gen-ui-spec.mjs',
   'compile.mjs',
   'verify-harmonyos.mjs',
 ]);
@@ -127,7 +181,7 @@ export const FORBIDDEN_TIER2_TOKEN_PREFIXES = Object.freeze([
 ]);
 
 /** Canonical managed output path patterns (never bare basenames — Task #3095 P0). */
-export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|spina-(?:defaults|adaptive|kernel-bridge)\.generated\.ts|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
+export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|spina-(?:defaults|adaptive|kernel-bridge)\.generated\.ts|po\/[a-zA-Z0-9-]+\.po)|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|tui\/generated\/spina_tokens\.go|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
 
 /** Map a generated output repo-relative path to its owning contract domain. */
 export function artifactDomainKey(relPath) {
@@ -137,7 +191,7 @@ export function artifactDomainKey(relPath) {
   if (
     base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt'
     || base === 'SpinaTokens.generated.ets' || base === 'SpinaTokens.generated.xaml'
-    || base === 'spina-tokens.generated.css' || base === 'color.json'
+    || base === 'spina-tokens.generated.css' || base === 'spina_tokens.go' || base === 'color.json'
   ) return 'tokens';
   if (
     base === 'Localizable.xcstrings' || base === 'strings.xml' || base === 'Resources.resw'
@@ -161,6 +215,7 @@ export const DEFAULT_PATHS = Object.freeze({
   windows: 'windows',
   linux: 'linux',
   web: 'web',
+  tui: 'tui',
   core: 'core',
   core_rt: 'core-rt',
   daemon: 'daemon',

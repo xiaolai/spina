@@ -298,7 +298,8 @@ function scaffoldPlatformExtras(targetDir, config, created = null, createdDirs =
     : platforms.has('android') ? [`${p.android}/src/AppBoot.kt`, 'fun bootApp(): String = "spina.ping"\n']
     : platforms.has('linux') ? [`${p.linux}/src/app.rs`, 'pub fn boot_app() -> &\'static str { "spina.ping" }\n']
     : platforms.has('windows') ? [`${p.windows}/AppBoot.cs`, 'public static class AppBoot { public static string Boot() => "spina.ping"; }\n']
-    : platforms.has('harmony') ? [`${p.harmony}/entry/src/main/ets/AppBoot.ets`, 'export function bootApp(): string { return "spina.ping"; }\n'] : null;
+    : platforms.has('harmony') ? [`${p.harmony}/entry/src/main/ets/AppBoot.ets`, 'export function bootApp(): string { return "spina.ping"; }\n']
+    : platforms.has('tui') ? [`${p.tui}/internal/app/boot.go`, 'package app\n\nconst PingCommand = "spina.ping"\n'] : null;
   if (boot) writeIfMissing(targetDir, path.join(targetDir, boot[0]), boot[1], created, createdDirs);
 }
 
@@ -361,7 +362,7 @@ export function initProject(targetDir, opts) {
   if (opts.dryRun) {
     const p = resolvePaths(config);
     const planned = ['spina.toml', 'contracts/schema_v1.json', 'contracts/surfaces.json', 'contracts/brand.json'];
-    if (config.contracts.tokens === 'dtcg') planned.push('contracts/tokens.json');
+    if (config.contracts.tokens === 'dtcg' || config.contracts.tokens === 'dtcg-extended') planned.push('contracts/tokens.json');
     if (config.contracts.i18n === 'json') planned.push('contracts/i18n/en.json', 'contracts/i18n/zh-Hans.json');
     if (config.adaptive?.enabled) planned.push(config.adaptive.contract);
     if (config.archetype === 'inproc') planned.push(`${p.core}/src/lib.rs`);
@@ -386,7 +387,7 @@ export function initProject(targetDir, opts) {
   try {
     mkdirTracked(targetDir, targetDir, createdDirs);
     writeIfMissing(targetDir, path.join(targetDir, 'spina.toml'), formatSpinaToml(config), created, createdDirs);
-    if (config.contracts.tokens === 'dtcg') {
+    if (config.contracts.tokens === 'dtcg' || config.contracts.tokens === 'dtcg-extended') {
       writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'tokens.json'), JSON.stringify(defaultTokensDoc(), null, 2) + '\n', created, createdDirs);
     }
     writeIfMissing(targetDir, path.join(targetDir, 'contracts', 'schema_v1.json'), JSON.stringify(defaultSchemaDoc(), null, 2) + '\n', created, createdDirs);

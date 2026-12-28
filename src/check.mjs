@@ -12,11 +12,13 @@ import { checkRtAndWiringIsolation } from './check-rt-wiring.mjs';
 import { checkPlatformBoundary } from './check-boundary.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { checkConsumption, checkVariances } from './contract-guard.mjs';
+import { checkSingleTokenSot } from './token-sot.mjs';
 import { runImpact } from './impact.mjs';
 import { runEvidence } from './evidence.mjs';
 
 const ALL_INVARIANT_IDS = [
   'INV_SPINA_CLEAN_GEN',
+  'INV_SINGLE_TOKEN_SOT',
   'INV_ONE_OWNER_RATCHET',
   'INV_RT_AND_WIRING_ISOLATION',
   'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
@@ -103,6 +105,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
   const anyActive = ALL_INVARIANT_IDS.some(need);
   const inventory = anyActive ? inventoryRepo(repoRoot) : null;
   const cleanGen = need('INV_SPINA_CLEAN_GEN') ? checkCleanGen(repoRoot, config, null, inventory) : null;
+  const singleTokenSot = need('INV_SINGLE_TOKEN_SOT') ? checkSingleTokenSot(repoRoot, config, { inventory }) : skipResult('INV_SINGLE_TOKEN_SOT');
   const oneOwner = need('INV_ONE_OWNER_RATCHET') ? checkOneOwnerRatchet(repoRoot, config, { mode, inventory }) : skipResult('INV_ONE_OWNER_RATCHET');
   const rtWiring = need('INV_RT_AND_WIRING_ISOLATION') ? checkRtAndWiringIsolation(repoRoot, config, { inventory }) : skipResult('INV_RT_AND_WIRING_ISOLATION');
   const boundary = need('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP') ? checkPlatformBoundary(repoRoot, config, { mode, inventory }) : skipResult('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
@@ -114,6 +117,7 @@ export function runCheck(repoRoot, { mode = 'dev', toolchains = null, changedOnl
     INV_SPINA_CLEAN_GEN: cleanGen
       ? { invariant: 'INV_SPINA_CLEAN_GEN', ok: cleanGen.ok, errors: cleanGen.errors, drifted: cleanGen.drifted }
       : { ...skipResult('INV_SPINA_CLEAN_GEN'), drifted: [] },
+    INV_SINGLE_TOKEN_SOT: singleTokenSot,
     INV_ONE_OWNER_RATCHET: oneOwner,
     INV_RT_AND_WIRING_ISOLATION: rtWiring,
     INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: boundary,

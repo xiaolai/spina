@@ -14,7 +14,7 @@ import { assertNoSymlinkEscape, inventoryRepo, sha256File } from './hash.mjs';
 import { langForPath, maskStrings, stripComments } from './lexer.mjs';
 import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
 
-const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web)\//i;
+const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web|tui)\//i;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown|ESObject)\b)|\bas\s+(?:any|unknown|ESObject)\b|<\s*(?:[^>\n]*\b(?:any|unknown|ESObject)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown|ESObject)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
@@ -200,7 +200,7 @@ function checkMacosTccBoundary(repoRoot, config, allFiles, errors, p) {
   if (config.archetype === 'daemon' && config.core.macos_unified_tcc && !tccExists) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: macos_unified_tcc = true expects packaging/macos-tcc/ directory');
   }
-  const nonMacRoots = [p.android, p.harmony, p.windows, p.linux, p.web].map((d) => `${d}/`);
+  const nonMacRoots = [p.android, p.harmony, p.windows, p.linux, p.web, p.tui].map((d) => `${d}/`);
   const dylibRe = new RegExp(`packaging/macos-tcc|lib${config.app_name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}d\\.dylib`, 'i');
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');

@@ -287,7 +287,7 @@ test('*.md exclusion & domain-scoped hashes eliminate cross-domain codegen churn
       assert.equal(sTok.lock.domains[k], sOther.lock.domains[k], `${k} must not change on tokens.json edit`);
     }
     for (const rel of Object.keys(sTok.contents)) {
-      const isTokenFile = /Tokens\.generated\.|spina-tokens\.generated\.|base\/element\/color\.json$/.test(rel);
+      const isTokenFile = /Tokens\.generated\.|spina-tokens\.generated\.|spina_tokens\.go$|base\/element\/color\.json$/.test(rel);
       const isDarkColor = /dark\/element\/color\.json$/.test(rel);
       if (isTokenFile) assert.notEqual(sTok.contents[rel], sOther.contents[rel], `token file ${rel} should update`);
       else if (isDarkColor) assert.equal(sTok.contents[rel], sOther.contents[rel], `unchanged dark color.json ${rel} should stay identical`);

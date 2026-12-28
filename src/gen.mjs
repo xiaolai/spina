@@ -15,6 +15,7 @@ import { generateTokens } from './gen-tokens.mjs';
 import { generateAdaptive } from './gen-adaptive.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, sha256File, sha256String } from './hash.mjs';
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, isLockPatchCompatible, isPatchBannerEquivalent } from './lifecycle.mjs';
+import { getDeclaredCompilerEntries } from './token-sot.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 function normalizeRel(rel) {
@@ -63,10 +64,31 @@ export function buildAllArtifacts(repoRoot, config) {
   const { files: contractFiles, contractSha256, docs: docFiles, docsSha256, domains } = hashContractsDir(repoRoot, config);
   const outputs = [];
 
-  if (config.contracts.tokens === 'dtcg') {
+  if (config.contracts.tokens === 'dtcg' || config.contracts.tokens === 'dtcg-extended') {
     const tok = readJsonSafe(path.join(repoRoot, 'contracts', 'tokens.json'), 'contracts/tokens.json', { rejectDuplicateKeys: true });
     if (!tok.ok) throw new Error(tok.error);
-    outputs.push(...generateTokens(config, tok.value, domains.tokens_sha256));
+    const themes = {};
+    if (config.contracts.tokens === 'dtcg-extended') {
+      const themesDir = path.join(repoRoot, 'contracts', 'tokens', 'themes');
+      let hasThemesDir = false;
+      try {
+        assertNoSymlinkEscape(repoRoot, themesDir);
+        hasThemesDir = fs.lstatSync(themesDir).isDirectory();
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+      if (hasThemesDir) {
+        const entries = fs.readdirSync(themesDir).filter((f) => f.endsWith('.json')).sort(cmpCodeUnit);
+        for (const file of entries) {
+          const themeRel = `contracts/tokens/themes/${file}`;
+          const abs = assertNoSymlinkEscape(repoRoot, path.join(themesDir, file));
+          const loaded = readJsonSafe(abs, themeRel, { rejectDuplicateKeys: true });
+          if (!loaded.ok) throw new Error(loaded.error);
+          themes[file.slice(0, -5)] = loaded.value;
+        }
+      }
+    }
+    outputs.push(...generateTokens(config, tok.value, domains.tokens_sha256, { themes }));
   }
   if (config.contracts.i18n === 'json') {
     outputs.push(...generateI18n(config, repoRoot, domains.i18n_sha256));
@@ -295,10 +317,12 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
   for (const sym of inv.symlinks) {
     errors.push(`INV_SPINA_CLEAN_GEN: symlink forbidden inside repository: ${path.relative(repoRoot, sym).split(path.sep).join('/')}`);
   }
+  const declaredCompilerEntries = getDeclaredCompilerEntries(config);
   for (const abs of [...inv.files, ...inv.symlinks]) {
-    if (FORBIDDEN_LOCAL_GENERATORS.includes(path.basename(abs))) {
-      errors.push(`INV_SPINA_CLEAN_GEN: forbidden local generator fork "${path.relative(repoRoot, abs).split(path.sep).join('/')}"`);
-    }
+    if (!FORBIDDEN_LOCAL_GENERATORS.includes(path.basename(abs))) continue;
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (declaredCompilerEntries.has(rel)) continue;
+    errors.push(`INV_SPINA_CLEAN_GEN: forbidden local generator fork "${rel}"`);
   }
   const orphanAdaptive = path.join(repoRoot, 'contracts', 'adaptive.json');
   if (!config.adaptive?.enabled && fs.existsSync(orphanAdaptive)) {
@@ -327,7 +351,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
   const p = resolvePaths(config);
   const managedDirs = [
     `${p.web}/generated/`, `${p.apple}/Generated/`, `${p.android}/generated/`, `${p.harmony}/generated/`,
-    `${p.windows}/Generated/`, `${p.linux}/generated/`, `${p.core}/generated/`, `${p.core}/include/`, `${p.daemon}/internal/generated/`,
+    `${p.windows}/Generated/`, `${p.linux}/generated/`, `${p.tui}/generated/`, `${p.core}/generated/`, `${p.core}/include/`, `${p.daemon}/internal/generated/`,
   ];
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');

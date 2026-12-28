@@ -1,0 +1,585 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import {
+  ALL_PLATFORMS,
+  ALLOWED_MODALITIES,
+  DEFAULT_PLATFORM_MODALITY,
+  OS_BOUNDARY_ENUM,
+  SPINA_VERSION,
+  UI_TAXONOMY_CATEGORIES,
+} from '../src/constants.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
+import { formatSpinaToml } from '../src/hash.mjs';
+import { parseToml } from '../src/toml.mjs';
+import { runGen } from '../src/gen.mjs';
+import { runCheck } from '../src/check.mjs';
+import { addPlatforms, initProject } from '../src/scaffold.mjs';
+import { checkSingleTokenSot } from '../src/token-sot.mjs';
+import {
+  isPixelOnlyTuiExempt,
+  rejectBannedCommitTrailers,
+  validateJournalEventSchema,
+  validatePlatformVariance,
+} from '../src/ui-bookkeeping.mjs';
+
+function mkTmp(prefix = 'spina-phase0-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function wf(root, rel, content) {
+  const full = path.join(root, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+}
+
+function initMinimalGit(root) {
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['config', 'user.email', 'test@spina.local'], { cwd: root });
+  execFileSync('git', ['config', 'user.name', 'Spina Test'], { cwd: root });
+}
+
+function extendedTokensDoc() {
+  return {
+    $schema: 'https://www.designtokens.org/TR/2025.10/format/',
+    space: {
+      $type: 'dimension',
+      'space-0': { $value: '0px' },
+      'space-2': { $value: '0.5rem' },
+      'space-4': { $value: '1rem' },
+    },
+    radius: {
+      $type: 'dimension',
+      'radius-composer-card': { $value: '14px' },
+      'radius-pill': { $value: '9999px' },
+    },
+    border: {
+      $type: 'dimension',
+      hairline: { $value: '0.5px' },
+      focus: { $value: '1.5px' },
+    },
+    shadow: {
+      $type: 'dimension',
+      'elevation-sm': { $value: '2px' },
+    },
+    shadows: {
+      light: {
+        card: {
+          $value: [
+            { x: '0px', y: '1px', blur: '2px', spread: '0px', color: { hex: '#000000', alpha: 0.08 } },
+            { x: '0px', y: '4px', blur: '12px', spread: '-2px', color: '#00000014' },
+          ],
+        },
+      },
+      dark: {
+        card: {
+          $value: [
+            { x: '0px', y: '1px', blur: '2px', spread: '0px', color: { hex: '#000000', alpha: 0.4 } },
+          ],
+        },
+      },
+    },
+    fontSize: {
+      $type: 'dimension',
+      'text-chat': { $value: '0.9375rem' },
+    },
+    typography: {
+      fontFamily: {
+        sans: { $value: ['Geist', 'Mochie Sans', 'ui-sans-serif', 'system-ui'] },
+        mono: { $value: '"Geist Mono", "Mochie Mono", ui-monospace, monospace' },
+      },
+      fontSize: {
+        'text-sm': { $value: '0.875rem' },
+      },
+      fontWeight: {
+        medium: { $value: 500 },
+        semibold: { $value: 600 },
+      },
+      lineHeight: {
+        chat: { $value: 1.65 },
+        compact: { $value: '1.125rem' },
+      },
+      letterSpacing: {
+        tight: { $value: '-0.02em' },
+        caps: { $value: '0.04em' },
+      },
+      measure: {
+        latin: { $value: '65ch' },
+        cjk: { $value: '36ic' },
+        viewport: { $value: '37em' },
+      },
+    },
+    motion: {
+      fast: { $value: '150ms' },
+      easing: {
+        standard: { $value: 'cubic-bezier(0.2, 0.0, 0.0, 1.0)' },
+      },
+    },
+    density: {
+      compact: { $value: 0.85 },
+      balanced: { $value: 1 },
+      comfortable: { $value: 1.15 },
+    },
+    zIndex: {
+      popover: { $value: 40 },
+      modal: { $value: 100 },
+    },
+    breakpoints: {
+      compact: { $value: '600px' },
+      expanded: { $value: '840px' },
+      wide: { $value: '1280px' },
+    },
+    color: {
+      light: {
+        surface: { $value: '#FAF9F5' },
+        overlay: { $value: { hex: '#141413', alpha: 0.5 } },
+      },
+      dark: {
+        surface: { $value: '#181817' },
+        overlay: { $value: '#FFFFFF80' },
+      },
+      highContrast: {
+        surface: { $value: '#FFFFFF' },
+        overlay: { $value: '#000000' },
+      },
+    },
+  };
+}
+
+function baseVarianceEvent(overrides = {}) {
+  return {
+    schema_version: 1,
+    event_id: '20261228T083012Z-01JGX7K9Q2M8N4P6',
+    idempotency_key: `sha256:${'a'.repeat(64)}`,
+    kind: 'platform_variance',
+    created_at: '2026-12-28T08:30:12Z',
+    origin_platforms: ['macos'],
+    capability_ids: ['UI-CMP-01'],
+    taxonomy: ['platform_variance', 'visual_tokens'],
+    os_boundary: 'os_chrome_material',
+    permanent: false,
+    review_by: '2027-01-15',
+    summary: 'macOS Liquid Glass window material divergence',
+    ...overrides,
+  };
+}
+
+test('8th platform tui + modality defaults, headless override, and 7-platform backward compatibility', () => {
+  assert.equal(ALL_PLATFORMS.length, 8);
+  assert.ok(ALL_PLATFORMS.includes('tui'));
+  assert.deepEqual([...ALLOWED_MODALITIES], ['gui', 'web', 'tui', 'headless']);
+  assert.equal(DEFAULT_PLATFORM_MODALITY.tui, 'tui');
+  assert.equal(DEFAULT_PLATFORM_MODALITY.web, 'web');
+  assert.equal(DEFAULT_PLATFORM_MODALITY.macos, 'gui');
+
+  // Existing 7-platform config without [modality] still validates cleanly with defaults.
+  const legacy = validateAndExpandConfig({
+    schema_version: 1,
+    app_name: 'legacy',
+    archetype: 'inproc',
+    platforms: ['macos', 'ios', 'android', 'harmony', 'windows', 'linux', 'web'],
+    core: { bridge: 'cabi-bytes' },
+    contracts: { tokens: 'dtcg', i18n: 'json', schema: 'json-lossless' },
+  });
+  assert.equal(legacy.ok, true, legacy.errors.join('\n'));
+  assert.equal(legacy.config.modality.macos, 'gui');
+  assert.equal(legacy.config.modality.web, 'web');
+  assert.equal(legacy.config.modality.tui, undefined);
+  assert.doesNotMatch(formatSpinaToml(legacy.config), /\[modality\]/);
+
+  // Overriding platform modality to "headless" is allowed; cross-modality (macos -> tui) is rejected.
+  const headlessOk = validateAndExpandConfig({
+    schema_version: 1,
+    app_name: 'svc',
+    archetype: 'inproc',
+    platforms: ['macos', 'linux', 'tui'],
+    modality: { linux: 'headless', tui: 'tui' },
+    contracts: { tokens: 'dtcg', i18n: 'none', schema: 'json-lossless' },
+  });
+  assert.equal(headlessOk.ok, true, headlessOk.errors.join('\n'));
+  assert.equal(headlessOk.config.modality.linux, 'headless');
+  assert.equal(headlessOk.config.modality.tui, 'tui');
+
+  const badMod = validateAndExpandConfig({
+    schema_version: 1,
+    app_name: 'badmod',
+    archetype: 'inproc',
+    platforms: ['macos', 'tui'],
+    modality: { macos: 'tui' },
+  });
+  assert.equal(badMod.ok, false);
+  assert.match(badMod.errors.join('\n'), /only use default "gui" or "headless"/);
+
+  const root = mkTmp();
+  try {
+    const init = initProject(root, { name: 'tuiapp', platforms: ['macos', 'web'] });
+    assert.equal(init.ok, true, init.errors?.join('\n'));
+    const added = addPlatforms(root, ['tui']);
+    assert.equal(added.ok, true, added.errors?.join('\n'));
+    assert.ok(fs.existsSync(path.join(root, 'tui/generated/spina_tokens.go')));
+    const chk = runCheck(root, { mode: 'dev', toolchains: { macos: true, web: true, tui: true } });
+    assert.equal(chk.invariants.INV_SPINA_CLEAN_GEN.ok, true, chk.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'));
+    assert.equal(chk.invariants.INV_SINGLE_TOKEN_SOT.verdict, 'NOT_APPLICABLE');
+    assert.ok(chk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'tui').every((c) => c.status === 'NOT_APPLICABLE'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('opt-in spina.toml UI/UX bookkeeping sections parse, validate, and round-trip cleanly', () => {
+  const toml = [
+    'schema_version = 1',
+    `spina_version = "${SPINA_VERSION}"`,
+    'app_name = "bookkeep"',
+    'archetype = "inproc"',
+    'platforms = ["macos", "web", "tui"]',
+    '',
+    '[modality]',
+    'macos = "gui"',
+    'web = "web"',
+    'tui = "tui"',
+    '',
+    '[contracts]',
+    'tokens = "dtcg-extended"',
+    'i18n = "json"',
+    'schema = "json-lossless"',
+    '',
+    '[ownership]',
+    'enabled = true',
+    'surface_roots = ["apple/Sources", "web/src"]',
+    'shared_ui_roots = ["packages/ui/src"]',
+    'fanout_cap = 5',
+    '',
+    '[journal]',
+    'enabled = true',
+    'strict = true',
+    '',
+    '[ui_spec]',
+    'dir = "contracts/ui-spec"',
+    '',
+    '[ui_spec.compilers.chrome]',
+    'entry = "native/tokens/compile.mjs"',
+    'inputs = ["contracts/ui-spec/chrome.json"]',
+    'outputs = ["native/tokens/out"]',
+    '',
+    '[sla]',
+    'p0_days = 7',
+    'p0_warn_days = 3',
+    'p0_max_open = 10',
+    'p1_days = 14',
+    'p1_warn_days = 7',
+    'p1_max_open = 25',
+    'p2_days = 30',
+    'p2_warn_days = 14',
+    'p2_max_open = 50',
+    '',
+    '[governance]',
+    'max_permanent_variances = 5',
+    '',
+  ].join('\n');
+
+  const parsed = parseToml(toml);
+  const res = validateAndExpandConfig(parsed);
+  assert.equal(res.ok, true, res.errors.join('\n'));
+  const serialized = formatSpinaToml(res.config);
+  const reparsed = validateAndExpandConfig(parseToml(serialized));
+  assert.equal(reparsed.ok, true, reparsed.errors.join('\n'));
+  assert.equal(reparsed.config.ui_spec.compilers.chrome.entry, 'native/tokens/compile.mjs');
+  assert.equal(reparsed.config.governance.max_permanent_variances, 5);
+
+  // [ui_spec] may appear AFTER [ui_spec.compilers.<id>] too.
+  const reverseOrder = parseToml([
+    'schema_version = 1',
+    'app_name = "rev"',
+    'platforms = ["web"]',
+    '[ui_spec.compilers.chrome]',
+    'entry = "scripts/compile.mjs"',
+    '[ui_spec]',
+    'dir = "contracts/ui-spec"',
+  ].join('\n'));
+  assert.equal(validateAndExpandConfig(reverseOrder).ok, true);
+
+  // Reject colliding scalar/table, invalid compiler id, traversal, and warn > hard days.
+  assert.throws(() => parseToml('[ui_spec]\ncompilers = "bad"\n[ui_spec.compilers.a]\nentry = "x.mjs"\n'), /Duplicate or colliding/);
+  assert.equal(validateAndExpandConfig({ app_name: 'x', platforms: ['web'], ui_spec: { compilers: { chrome: { entry: '../evil.mjs' } } } }).ok, false);
+  assert.equal(validateAndExpandConfig({ app_name: 'x', platforms: ['web'], sla: { p0_days: 5, p0_warn_days: 9 } }).ok, false);
+  assert.equal(validateAndExpandConfig({ app_name: 'x', platforms: ['web'], journal: { dir: 'contracts/journal' } }).ok, false);
+});
+
+test('UI/UX bookkeeping schema enforces 5 categories, closed 6-value os_boundary enum, and rejects fake waivers', () => {
+  assert.equal(UI_TAXONOMY_CATEGORIES.length, 5);
+  assert.equal(OS_BOUNDARY_ENUM.length, 6);
+
+  const cfg = validateAndExpandConfig({
+    app_name: 'mochie',
+    platforms: ['macos', 'linux', 'tui'],
+    governance: { max_permanent_variances: 1 },
+  }).config;
+  const opts = { today: '2026-12-28', originOwners: ['macos-owner'], existingPermanentCount: 0 };
+
+  // Valid temporary variance passes.
+  assert.equal(validateJournalEventSchema(baseVarianceEvent(), cfg, opts).ok, true);
+
+  // Valid permanent variance with independent approver passes; self-approval & budget overrun fail.
+  assert.equal(validateJournalEventSchema(baseVarianceEvent({ permanent: true, review_by: undefined, approver: 'octavian-cto' }), cfg, opts).ok, true);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ permanent: true, review_by: undefined, approver: 'macos-owner' }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ permanent: true, review_by: undefined, approver: 'octavian-cto' }), cfg, { ...opts, existingPermanentCount: 1 }).ok, false);
+
+  // Reject missing/invalid os_boundary.
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ os_boundary: 'os_hig_only' }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ os_boundary: undefined }), cfg, opts).ok, false);
+
+  // Reject cross-platform add/remove ("Linux GTK4 removes manual New Topic UI controls").
+  const addRem = validatePlatformVariance(baseVarianceEvent({ origin_platforms: ['linux'], os_boundary: 'os_windowing_tray' }), cfg, {
+    ...opts,
+    diff: { deleted_exports: 1 },
+  });
+  assert.equal(addRem.ok, false);
+  assert.ok(addRem.errors.some((e) => e.code === 'ERR_VARIANCE_ADD_REMOVE'));
+
+  // Reject edits to shared contract files (`tokens`, `i18n`, `adaptive`, `ui-spec`).
+  for (const rel of ['contracts/tokens.json', 'contracts/i18n/en.json', 'contracts/adaptive.json', 'contracts/ui-spec/chrome.json']) {
+    const r = validatePlatformVariance(baseVarianceEvent(), cfg, { ...opts, diff: { changed_files: [rel] } });
+    assert.equal(r.ok, false, rel);
+    assert.ok(r.errors.some((e) => e.code === 'ERR_VARIANCE_CONTRACT_EDIT'));
+  }
+
+  // Reject os_chrome_material on cross_platform flow/copy changes.
+  const chromeBad = validatePlatformVariance(
+    baseVarianceEvent({ taxonomy: ['platform_variance', 'flow_interaction'] }),
+    cfg,
+    { ...opts, capabilityScope: 'cross_platform' },
+  );
+  assert.equal(chromeBad.ok, false);
+  assert.ok(chromeBad.errors.some((e) => e.code === 'ERR_VARIANCE_CHROME_CROSS_PLATFORM'));
+
+  // Reject modality_tui_no_pixel on non-tui platform or non-pixel taxonomy / token group.
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ origin_platforms: ['macos'], os_boundary: 'modality_tui_no_pixel' }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ origin_platforms: ['tui'], os_boundary: 'modality_tui_no_pixel', taxonomy: ['platform_variance', 'copy_a11y_input'] }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ origin_platforms: ['tui'], os_boundary: 'modality_tui_no_pixel', changed_token_groups: ['spacing'] }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ origin_platforms: ['tui'], os_boundary: 'modality_tui_no_pixel', changed_token_groups: ['shadow', 'radius'] }), cfg, opts).ok, true);
+
+  // Reject missing, past, invalid, or > 90d review_by.
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ review_by: undefined }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ review_by: '2026-12-27' }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ review_by: '2027-04-15' }), cfg, opts).ok, false);
+  assert.equal(validatePlatformVariance(baseVarianceEvent({ review_by: '2027-02-30' }), cfg, opts).ok, false);
+
+  // Auto-exemption helper for tui pixel-only groups.
+  assert.equal(isPixelOnlyTuiExempt('tui', 'tui', 'shadow').exempt, true);
+  assert.equal(isPixelOnlyTuiExempt('tui', 'tui', 'spacing').exempt, false);
+  assert.equal(isPixelOnlyTuiExempt('macos', 'gui', 'shadow').exempt, false);
+
+  // refactor_verified requires at least one sha256 output digest.
+  const badRefactor = validateJournalEventSchema({
+    schema_version: 1,
+    event_id: '20261228T090000Z-01JGX7K9Q2M8N4P7',
+    idempotency_key: `sha256:${'b'.repeat(64)}`,
+    kind: 'refactor_verified',
+    created_at: '2026-12-28T09:00:00Z',
+    origin_platforms: ['web'],
+    capability_ids: ['UI-CMP-01'],
+    summary: 'Pure refactor with no proof hash',
+    evidence_refs: {},
+  }, cfg, opts);
+  assert.equal(badRefactor.ok, false);
+  assert.ok(badRefactor.errors.some((e) => e.code === 'ERR_REFACTOR_MISSING_PROOF'));
+
+  // Banned free-form commit trailers detected cleanly.
+  const badTrailers = rejectBannedCommitTrailers([
+    'fix: update card\n\nos_hig_only: Linux GTK4 desktop removes manual New Topic UI controls',
+    'chore: bump\nParity-Scope: macos',
+    'chore: x\nSpina-Scope: web',
+  ]);
+  assert.equal(badTrailers.ok, false);
+  assert.equal(badTrailers.violations.length, 3);
+  assert.equal(rejectBannedCommitTrailers(['fix: normal commit message']).ok, true);
+});
+
+test('dtcg-extended compiles typography (CJK order), extended units, alpha colors, multi-theme, shadows, easing, density, zIndex, breakpoints, and tui Go output', () => {
+  const root = mkTmp();
+  try {
+    wf(root, 'spina.toml', [
+      'schema_version = 1',
+      'app_name = "mochie"',
+      'archetype = "inproc"',
+      'platforms = ["macos", "ios", "android", "harmony", "windows", "linux", "web", "tui"]',
+      '',
+      '[core]',
+      'bridge = "cabi-bytes"',
+      '',
+      '[contracts]',
+      'tokens = "dtcg-extended"',
+      'i18n = "none"',
+      'schema = "json-lossless"',
+      '',
+    ].join('\n'));
+    wf(root, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: { a: { owner: 'core', type: 'bool', default: true } } }, null, 2) + '\n');
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+    wf(root, 'contracts/tokens/themes/washi.json', JSON.stringify({
+      color: {
+        surface: { $value: '#F4EFE6' },
+        overlay: { $value: { hex: '#1F1E1C', alpha: 0.45 } },
+      },
+    }, null, 2) + '\n');
+
+    const gen = runGen(root);
+    assert.equal(gen.ok, true, gen.errors.join('\n'));
+    const swift = fs.readFileSync(path.join(root, 'apple/Generated/SpinaTokens.generated.swift'), 'utf8');
+    const kotlin = fs.readFileSync(path.join(root, 'android/generated/SpinaTokens.generated.kt'), 'utf8');
+    const ets = fs.readFileSync(path.join(root, 'harmony/generated/SpinaTokens.generated.ets'), 'utf8');
+    const harmonyBase = fs.readFileSync(path.join(root, 'harmony/entry/src/main/resources/base/element/color.json'), 'utf8');
+    const xaml = fs.readFileSync(path.join(root, 'windows/Generated/SpinaTokens.generated.xaml'), 'utf8');
+    const webCss = fs.readFileSync(path.join(root, 'web/generated/spina-tokens.generated.css'), 'utf8');
+    const tuiGo = fs.readFileSync(path.join(root, 'tui/generated/spina_tokens.go'), 'utf8');
+
+    // Consistent single value for radius-composer-card (14) across every GUI/web output.
+    assert.match(swift, /radius_composer_card: CGFloat = 14/);
+    assert.match(kotlin, /radius_composer_card: Float = 14f/);
+    assert.match(ets, /radius_composer_card: number = 14;/);
+    assert.match(xaml, /MochieRadiusRadiusComposerCard">14</);
+    assert.match(webCss, /--mochie-radius-radius-composer-card: 14px;/);
+
+    // Exact CJK fallback order preserved across platforms.
+    assert.match(swift, /\["Geist", "Mochie Sans", "ui-sans-serif", "system-ui"\]/);
+    assert.match(kotlin, /listOf\("Geist", "Mochie Sans", "ui-sans-serif", "system-ui"\)/);
+    assert.match(webCss, /"Mochie Sans", ui-sans-serif, system-ui/);
+
+    // Extended units, negative tracking, alpha colors, named theme, highContrast, multi-layer shadows, easing, density, zIndex, breakpoints.
+    assert.match(webCss, /--mochie-measure-latin: 65ch;/);
+    assert.match(webCss, /--mochie-measure-cjk: 36ic;/);
+    assert.match(webCss, /--mochie-tracking-tight: -0\.02em;/);
+    assert.match(webCss, /--mochie-easing-standard: cubic-bezier\(0\.2, 0, 0, 1\);/);
+    assert.match(webCss, /data-theme="washi"/);
+    assert.match(webCss, /data-contrast="high"/);
+    assert.match(webCss, /rgba\(20, 20, 19, 0\.5\)/);
+    assert.match(webCss, /--mochie-shadows-card: 0px 1px 2px 0px rgba\(0, 0, 0, 0\.08\)/);
+    assert.match(harmonyBase, /#80141413/);
+    assert.match(swift, /ThemeWashiColorARGB/);
+
+    // TUI excludes pixel-only groups (radius, shadow, shadows, easing).
+    assert.match(tuiGo, /LightColors/);
+    assert.match(tuiGo, /ThemeWashiColors/);
+    assert.match(tuiGo, /FontWeight/);
+    assert.match(tuiGo, /Density/);
+    assert.doesNotMatch(tuiGo, /radius-composer-card/i);
+    assert.doesNotMatch(tuiGo, /cubic-bezier/i);
+
+    const chk = runCheck(root, {
+      mode: 'dev',
+      toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true, tui: true },
+    });
+    assert.equal(chk.invariants.INV_SPINA_CLEAN_GEN.ok, true, chk.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'));
+    assert.equal(chk.invariants.INV_SINGLE_TOKEN_SOT.ok, true, chk.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'));
+    assert.equal(chk.invariants.INV_SINGLE_TOKEN_SOT.verdict, 'PASS');
+
+    // Negative: same-file kebab vs camel collision fails loudly.
+    const dupDoc = extendedTokensDoc();
+    dupDoc.radius.radiusComposerCard = { $value: '22px' };
+    wf(root, 'contracts/tokens.json', JSON.stringify(dupDoc, null, 2) + '\n');
+    const badGen = runGen(root);
+    assert.equal(badGen.ok, false);
+    assert.match(badGen.errors.join('\n'), /collision/i);
+
+    // Negative: invalid cubic-bezier x1 > 1 fails loudly.
+    const badEase = extendedTokensDoc();
+    badEase.motion.easing.standard.$value = 'cubic-bezier(1.5, 0, 0, 1)';
+    wf(root, 'contracts/tokens.json', JSON.stringify(badEase, null, 2) + '\n');
+    assert.equal(runGen(root).ok, false);
+
+    // Negative: Tier-2 OS chrome token inside extended shadows fails loudly.
+    const tier2 = extendedTokensDoc();
+    tier2.shadows.light.liquidGlassCard = tier2.shadows.light.card;
+    tier2.shadows.dark.liquidGlassCard = tier2.shadows.dark.card;
+    wf(root, 'contracts/tokens.json', JSON.stringify(tier2, null, 2) + '\n');
+    assert.match(runGen(root).errors.join('\n'), /Tier-2 OS chrome/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undeclared generator forks, while honoring [ui_spec.compilers.*]', () => {
+  const root = mkTmp();
+  try {
+    initMinimalGit(root);
+    wf(root, 'spina.toml', [
+      'schema_version = 1',
+      'app_name = "sotapp"',
+      'archetype = "inproc"',
+      'platforms = ["web"]',
+      '',
+      '[contracts]',
+      'tokens = "dtcg-extended"',
+      'i18n = "none"',
+      'schema = "json-lossless"',
+      '',
+      '[ui_spec]',
+      'dir = "contracts/ui-spec"',
+      '',
+      '[ui_spec.compilers.chrome]',
+      'entry = "native/tokens/compile.mjs"',
+      'outputs = ["native/tokens/out"]',
+      '',
+    ].join('\n'));
+    wf(root, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: {} }, null, 2) + '\n');
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedTokensDoc(), null, 2) + '\n');
+    wf(root, 'contracts/ui-spec/chrome.json', JSON.stringify({ schema: 'chrome.v1', titlebarHeight: 38 }, null, 2) + '\n');
+    wf(root, 'native/tokens/compile.mjs', '// declared compiler\n');
+    wf(root, 'native/tokens/out/derived-tokens.json', JSON.stringify({ radius: { 'radius-composer-card': '22px' } }, null, 2) + '\n');
+
+    assert.equal(runGen(root).ok, true);
+    const clean = runCheck(root, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(clean.invariants.INV_SINGLE_TOKEN_SOT.ok, true, clean.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'));
+    assert.equal(clean.invariants.INV_SPINA_CLEAN_GEN.ok, true, clean.invariants.INV_SPINA_CLEAN_GEN.errors.join('\n'));
+
+    // 1. Introduce competing radiusComposerCard: "22px" in a second token file -> FAIL.
+    wf(root, 'native/tokens/scales.json', JSON.stringify({
+      schema: 'scales.v1',
+      radii: { radiusComposerCard: '22px' },
+    }, null, 2) + '\n');
+    const dupRes = checkSingleTokenSot(root, loadSpinaConfig(root).config);
+    assert.equal(dupRes.ok, false);
+    assert.match(dupRes.errors.join('\n'), /radiuscomposercard/);
+
+    // 2. Also detect competing definition in contracts/ui-spec/tokens.json & packages/app-tokens/src/scales.json.
+    fs.rmSync(path.join(root, 'native/tokens/scales.json'));
+    wf(root, 'contracts/ui-spec/tokens.json', JSON.stringify({
+      schema: 'ui-tokens.v1',
+      radii: { 'radius-composer-card': '22px' },
+    }, null, 2) + '\n');
+    const uiDup = checkSingleTokenSot(root, loadSpinaConfig(root).config);
+    assert.equal(uiDup.ok, false);
+    assert.match(uiDup.errors.join('\n'), /contracts\/ui-spec\/tokens\.json/);
+    fs.rmSync(path.join(root, 'contracts/ui-spec/tokens.json'));
+
+    wf(root, 'packages/app-tokens/src/scales.json', JSON.stringify({
+      radii: { 'radius-composer-card': '22px' },
+    }, null, 2) + '\n');
+    assert.equal(checkSingleTokenSot(root, loadSpinaConfig(root).config).ok, false);
+    fs.rmSync(path.join(root, 'packages'), { recursive: true, force: true });
+
+    // 3. Undeclared compile.mjs / gen-ui-spec.mjs fails both INV_SPINA_CLEAN_GEN and INV_SINGLE_TOKEN_SOT.
+    wf(root, 'scripts/compile.mjs', '// rogue fork\n');
+    wf(root, 'scripts/gen-ui-spec.mjs', '// rogue ui-spec fork\n');
+    const forkChk = runCheck(root, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(forkChk.invariants.INV_SPINA_CLEAN_GEN.ok, false);
+    assert.equal(forkChk.invariants.INV_SINGLE_TOKEN_SOT.ok, false);
+    assert.match(forkChk.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /scripts\/compile\.mjs/);
+    assert.match(forkChk.invariants.INV_SINGLE_TOKEN_SOT.errors.join('\n'), /scripts\/gen-ui-spec\.mjs/);
+
+    // 4. Theme file defining non-color scale token fails INV_SINGLE_TOKEN_SOT.
+    fs.rmSync(path.join(root, 'scripts'), { recursive: true, force: true });
+    wf(root, 'contracts/tokens/themes/bad.json', JSON.stringify({
+      color: { surface: { $value: '#EEEEEE' }, overlay: { $value: '#000000' } },
+      radius: { 'radius-composer-card': { $value: '22px' } },
+    }, null, 2) + '\n');
+    const badTheme = checkSingleTokenSot(root, loadSpinaConfig(root).config);
+    assert.equal(badTheme.ok, false);
+    assert.match(badTheme.errors.join('\n'), /may only override color tokens/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -31,6 +31,15 @@ export const IDENT_KEYWORDS = new Set([
 export const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export const cmpCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** Strict YYYY-MM-DD calendar date validation (rejects 2026-02-30 etc.). */
+export function isStrictIsoDate(val) {
+  if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split('-').map((n) => Number.parseInt(n, 10));
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 export const camelToKebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
 export const camelToSnake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 export const camelToPascal = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);

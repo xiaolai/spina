@@ -12,6 +12,7 @@ import {
   ALLOWED_CONSUMPTION_POLICIES,
   ALLOWED_I18N,
   ALLOWED_LINUX_TARGETS,
+  ALLOWED_MODALITIES,
   ALLOWED_SCHEMAS,
   ALLOWED_TIMELINE_DIFFS,
   ALLOWED_TOKENS,
@@ -19,10 +20,13 @@ import {
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_COMPACT_HEIGHT_MAX,
   DEFAULT_LEAK_PATTERNS_REF,
+  DEFAULT_MAX_PERMANENT_VARIANCES,
   DEFAULT_PATHS,
+  DEFAULT_PLATFORM_MODALITY,
   DEFAULT_PLATFORMS,
   ERROR_CODES,
   PATH_KEYS,
+  SLA_TIER_DEFAULTS,
   SPINA_SCHEMA_VERSION,
 } from './constants.mjs';
 import { parseToml } from './toml.mjs';
@@ -34,6 +38,7 @@ const TOP_LEVEL_KEYS = new Set([
   'app_name',
   'archetype',
   'platforms',
+  'modality',
   'core',
   'contracts',
   'guards',
@@ -43,6 +48,11 @@ const TOP_LEVEL_KEYS = new Set([
   'renderers',
   'evidence',
   'evidence_targets',
+  'ownership',
+  'journal',
+  'ui_spec',
+  'sla',
+  'governance',
   'paths',
   'targets',
 ]);
@@ -74,6 +84,46 @@ const EVIDENCE_TARGET_KEYS = new Set([
   'require_abi',
   'result_mode',
   'timeout_sec',
+]);
+const OWNERSHIP_KEYS = new Set([
+  'enabled',
+  'surface_roots',
+  'shared_ui_roots',
+  'capabilities_dir',
+  'routes_file',
+  'infra_file',
+  'fanout_cap',
+]);
+const JOURNAL_KEYS = new Set([
+  'enabled',
+  'dir',
+  'cache_dir',
+  'strict',
+]);
+const UI_SPEC_KEYS = new Set([
+  'dir',
+  'compilers',
+]);
+const UI_SPEC_COMPILER_KEYS = new Set([
+  'entry',
+  'command',
+  'inputs',
+  'outputs',
+]);
+const SLA_KEYS = new Set([
+  'p0_days',
+  'p0_warn_days',
+  'p0_max_open',
+  'p1_days',
+  'p1_warn_days',
+  'p1_max_open',
+  'p2_days',
+  'p2_warn_days',
+  'p2_max_open',
+]);
+const GOVERNANCE_KEYS = new Set([
+  'max_permanent_variances',
+  'allow_commit_trailers',
 ]);
 const ALLOWED_EVIDENCE_SCOPES = new Set(['fixture', 'native']);
 const ALLOWED_TARGET_OS = new Set(['darwin', 'linux', 'win32']);
@@ -157,6 +207,11 @@ function collectUnknownKeys(raw) {
     ['guards', GUARD_KEYS],
     ['adaptive', ADAPTIVE_KEYS],
     ['evidence', EVIDENCE_KEYS],
+    ['ownership', OWNERSHIP_KEYS],
+    ['journal', JOURNAL_KEYS],
+    ['ui_spec', UI_SPEC_KEYS],
+    ['sla', SLA_KEYS],
+    ['governance', GOVERNANCE_KEYS],
     ['paths', PATH_KEYS_SET],
     ['targets', TARGET_KEYS],
   ]) {
@@ -168,6 +223,37 @@ function collectUnknownKeys(raw) {
         for (const k of Object.keys(obj)) {
           if (!allowed.has(k)) unknown.push(`${sec}.${k}`);
         }
+      }
+    }
+  }
+  if (Object.hasOwn(raw, 'ui_spec') && raw.ui_spec && typeof raw.ui_spec === 'object' && !Array.isArray(raw.ui_spec) && Object.hasOwn(raw.ui_spec, 'compilers')) {
+    const comps = raw.ui_spec.compilers;
+    if (!comps || typeof comps !== 'object' || Array.isArray(comps)) {
+      unknown.push('ui_spec.compilers (must be table)');
+    } else {
+      for (const cid of Object.keys(comps)) {
+        if (!TARGET_ID_RE.test(cid)) {
+          unknown.push(`ui_spec.compilers.${cid} (invalid compiler id)`);
+          continue;
+        }
+        const entry = comps[cid];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          unknown.push(`ui_spec.compilers.${cid} (must be table)`);
+          continue;
+        }
+        for (const k of Object.keys(entry)) {
+          if (!UI_SPEC_COMPILER_KEYS.has(k)) unknown.push(`ui_spec.compilers.${cid}.${k}`);
+        }
+      }
+    }
+  }
+  if (Object.hasOwn(raw, 'modality')) {
+    const md = raw.modality;
+    if (!md || typeof md !== 'object' || Array.isArray(md)) {
+      unknown.push('modality (must be table)');
+    } else {
+      for (const k of Object.keys(md)) {
+        if (!ALL_PLATFORMS.includes(k)) unknown.push(`modality.${k}`);
       }
     }
   }
@@ -298,6 +384,18 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const evidenceRaw = hasEvidenceSec ? raw.evidence : {};
   const hasEvidenceTargetsSec = Object.hasOwn(raw, 'evidence_targets') && raw.evidence_targets && typeof raw.evidence_targets === 'object' && !Array.isArray(raw.evidence_targets);
   const evidenceTargetsRaw = hasEvidenceTargetsSec ? raw.evidence_targets : {};
+  const hasModalitySec = Object.hasOwn(raw, 'modality') && raw.modality && typeof raw.modality === 'object' && !Array.isArray(raw.modality);
+  const modalityRaw = hasModalitySec ? raw.modality : {};
+  const hasOwnershipSec = Object.hasOwn(raw, 'ownership') && raw.ownership && typeof raw.ownership === 'object' && !Array.isArray(raw.ownership);
+  const ownershipRaw = hasOwnershipSec ? raw.ownership : {};
+  const hasJournalSec = Object.hasOwn(raw, 'journal') && raw.journal && typeof raw.journal === 'object' && !Array.isArray(raw.journal);
+  const journalRaw = hasJournalSec ? raw.journal : {};
+  const hasUiSpecSec = Object.hasOwn(raw, 'ui_spec') && raw.ui_spec && typeof raw.ui_spec === 'object' && !Array.isArray(raw.ui_spec);
+  const uiSpecRaw = hasUiSpecSec ? raw.ui_spec : {};
+  const hasSlaSec = Object.hasOwn(raw, 'sla') && raw.sla && typeof raw.sla === 'object' && !Array.isArray(raw.sla);
+  const slaRaw = hasSlaSec ? raw.sla : {};
+  const hasGovernanceSec = Object.hasOwn(raw, 'governance') && raw.governance && typeof raw.governance === 'object' && !Array.isArray(raw.governance);
+  const governanceRaw = hasGovernanceSec ? raw.governance : {};
   const hasPathsSec = Object.hasOwn(raw, 'paths') && raw.paths && typeof raw.paths === 'object' && !Array.isArray(raw.paths);
   const pathsRaw = hasPathsSec ? raw.paths : {};
   const hasTargetsSec = Object.hasOwn(raw, 'targets') && raw.targets && typeof raw.targets === 'object' && !Array.isArray(raw.targets);
@@ -631,6 +729,235 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   if (core.audio_rt !== undefined && typeof core.audio_rt !== 'boolean') {
     errors.push('core.audio_rt must be a boolean');
   }
+
+  const isSafeRepoRelPath = (v) => (
+    typeof v === 'string' && v.trim() !== '' && v === v.trim()
+    && !v.includes('\\') && !v.includes('\0') && !v.startsWith('-')
+    && !path.isAbsolute(v) && !path.win32.isAbsolute(v) && !/^[a-zA-Z]:/.test(v)
+    && !v.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git')
+    && SAFE_PATH_RE.test(v)
+  );
+  const validateSafePathList = (arr, label) => {
+    if (!Array.isArray(arr)) {
+      errors.push(`${label} must be an array of safe repo-relative paths`);
+      return [];
+    }
+    const out = [];
+    for (const item of arr) {
+      if (!isSafeRepoRelPath(item)) {
+        errors.push(`${label} entry must be a safe repo-relative path: ${JSON.stringify(item)}`);
+      } else {
+        out.push(item);
+      }
+    }
+    return [...new Set(out)];
+  };
+
+  // [modality] — built-in default per platform, overridable ONLY to "headless".
+  const resolvedModality = {};
+  for (const plat of ALL_PLATFORMS) {
+    if (!platforms.includes(plat)) continue;
+    resolvedModality[plat] = DEFAULT_PLATFORM_MODALITY[plat];
+  }
+  if (hasModalitySec) {
+    for (const [plat, modVal] of Object.entries(modalityRaw)) {
+      if (!ALL_PLATFORMS.includes(plat)) continue;
+      if (!platforms.includes(plat)) {
+        errors.push(`modality.${plat} targets platform "${plat}" which is not enabled in platforms`);
+        continue;
+      }
+      if (typeof modVal !== 'string' || !ALLOWED_MODALITIES.includes(modVal)) {
+        errors.push(`Invalid modality.${plat}: ${JSON.stringify(modVal)} (allowed: ${ALLOWED_MODALITIES.join(', ')})`);
+        continue;
+      }
+      const defMod = DEFAULT_PLATFORM_MODALITY[plat];
+      if (modVal !== defMod && modVal !== 'headless') {
+        errors.push(`modality.${plat} may only use default "${defMod}" or "headless" (got ${JSON.stringify(modVal)})`);
+        continue;
+      }
+      resolvedModality[plat] = modVal;
+    }
+  }
+
+  // [ownership] — opt-in 5-kind ownership manifest config (RFC §4.1).
+  const resolvedOwnership = {
+    enabled: false,
+    surface_roots: [],
+    shared_ui_roots: [],
+    capabilities_dir: 'contracts/capabilities',
+    routes_file: 'contracts/routes.json',
+    infra_file: 'contracts/ownership-infra.json',
+    fanout_cap: 5,
+  };
+  if (hasOwnershipSec) {
+    resolvedOwnership.enabled = Object.hasOwn(ownershipRaw, 'enabled')
+      ? (typeof ownershipRaw.enabled === 'boolean' ? ownershipRaw.enabled : (errors.push('ownership.enabled must be a boolean'), false))
+      : true;
+    if (Object.hasOwn(ownershipRaw, 'surface_roots')) {
+      resolvedOwnership.surface_roots = validateSafePathList(ownershipRaw.surface_roots, 'ownership.surface_roots');
+    }
+    if (Object.hasOwn(ownershipRaw, 'shared_ui_roots')) {
+      resolvedOwnership.shared_ui_roots = validateSafePathList(ownershipRaw.shared_ui_roots, 'ownership.shared_ui_roots');
+    }
+    if (Object.hasOwn(ownershipRaw, 'capabilities_dir')) {
+      if (!isSafeRepoRelPath(ownershipRaw.capabilities_dir) || !ownershipRaw.capabilities_dir.startsWith('contracts/')) {
+        errors.push(`ownership.capabilities_dir must be a safe path under contracts/: ${JSON.stringify(ownershipRaw.capabilities_dir)}`);
+      } else {
+        resolvedOwnership.capabilities_dir = ownershipRaw.capabilities_dir;
+      }
+    }
+    for (const [k, def] of [['routes_file', 'contracts/routes.json'], ['infra_file', 'contracts/ownership-infra.json']]) {
+      if (!Object.hasOwn(ownershipRaw, k)) continue;
+      const v = ownershipRaw[k];
+      if (!isSafeRepoRelPath(v) || !v.startsWith('contracts/') || !v.endsWith('.json')) {
+        errors.push(`ownership.${k} must be a safe .json path under contracts/: ${JSON.stringify(v)}`);
+      } else {
+        resolvedOwnership[k] = v;
+      }
+    }
+    if (Object.hasOwn(ownershipRaw, 'fanout_cap')) {
+      if (!Number.isInteger(ownershipRaw.fanout_cap) || ownershipRaw.fanout_cap < 1 || ownershipRaw.fanout_cap > 100) {
+        errors.push(`ownership.fanout_cap must be an integer in [1, 100] (got ${JSON.stringify(ownershipRaw.fanout_cap)})`);
+      } else {
+        resolvedOwnership.fanout_cap = ownershipRaw.fanout_cap;
+      }
+    }
+  }
+
+  // [journal] — opt-in append-only event journal config (RFC §5.2).
+  const resolvedJournal = {
+    enabled: false,
+    dir: '.spina/journal',
+    cache_dir: '.spina/cache',
+    strict: false,
+  };
+  if (hasJournalSec) {
+    resolvedJournal.enabled = Object.hasOwn(journalRaw, 'enabled')
+      ? (typeof journalRaw.enabled === 'boolean' ? journalRaw.enabled : (errors.push('journal.enabled must be a boolean'), false))
+      : true;
+    for (const k of ['dir', 'cache_dir']) {
+      if (!Object.hasOwn(journalRaw, k)) continue;
+      const v = journalRaw[k];
+      if (!isSafeRepoRelPath(v)) {
+        errors.push(`journal.${k} must be a safe repo-relative directory path: ${JSON.stringify(v)}`);
+      } else if (v.toLowerCase() === 'contracts' || v.toLowerCase().startsWith('contracts/') || v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
+        errors.push(`journal.${k} (${JSON.stringify(v)}) cannot overlap contracts/ or generated/`);
+      } else {
+        resolvedJournal[k] = v;
+      }
+    }
+    if (resolvedJournal.dir.toLowerCase() === resolvedJournal.cache_dir.toLowerCase()
+      || resolvedJournal.dir.toLowerCase().startsWith(`${resolvedJournal.cache_dir.toLowerCase()}/`)
+      || resolvedJournal.cache_dir.toLowerCase().startsWith(`${resolvedJournal.dir.toLowerCase()}/`)) {
+      errors.push(`journal.dir (${JSON.stringify(resolvedJournal.dir)}) cannot overlap journal.cache_dir (${JSON.stringify(resolvedJournal.cache_dir)})`);
+    }
+    if (Object.hasOwn(journalRaw, 'strict')) {
+      if (typeof journalRaw.strict !== 'boolean') errors.push('journal.strict must be a boolean');
+      else resolvedJournal.strict = journalRaw.strict;
+    }
+  }
+
+  // [ui_spec] & [ui_spec.compilers.<id>] — app-specific spec plugins (RFC §4.3).
+  const resolvedUiSpec = {
+    dir: 'contracts/ui-spec',
+    compilers: {},
+  };
+  if (hasUiSpecSec) {
+    if (Object.hasOwn(uiSpecRaw, 'dir')) {
+      const d = uiSpecRaw.dir;
+      if (!isSafeRepoRelPath(d) || !d.startsWith('contracts/')) {
+        errors.push(`ui_spec.dir must be a safe path under contracts/: ${JSON.stringify(d)}`);
+      } else {
+        resolvedUiSpec.dir = d;
+      }
+    }
+    if (Object.hasOwn(uiSpecRaw, 'compilers') && uiSpecRaw.compilers && typeof uiSpecRaw.compilers === 'object' && !Array.isArray(uiSpecRaw.compilers)) {
+      for (const [cid, entry] of Object.entries(uiSpecRaw.compilers)) {
+        if (!TARGET_ID_RE.test(cid) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const prefix = `ui_spec.compilers.${cid}`;
+        let okComp = true;
+        if (!isSafeRepoRelPath(entry.entry)) {
+          errors.push(`${prefix}.entry must be a safe repo-relative script path: ${JSON.stringify(entry.entry)}`);
+          okComp = false;
+        }
+        let command = null;
+        if (Object.hasOwn(entry, 'command')) {
+          if (typeof entry.command !== 'string' || entry.command.trim() === '' || entry.command.includes('\0')) {
+            errors.push(`${prefix}.command must be a non-empty string with no NUL bytes`);
+            okComp = false;
+          } else if (!/\s/.test(entry.command.trim()) && DOC_ONLY_CMD_RE.test(entry.command.trim())) {
+            errors.push(`${prefix}.command cannot be a bare documentation file (${JSON.stringify(entry.command)})`);
+            okComp = false;
+          } else {
+            command = entry.command.trim();
+          }
+        }
+        const inputs = Object.hasOwn(entry, 'inputs') ? validateSafePathList(entry.inputs, `${prefix}.inputs`) : [];
+        const outputs = Object.hasOwn(entry, 'outputs') ? validateSafePathList(entry.outputs, `${prefix}.outputs`) : [];
+        if (okComp) {
+          resolvedUiSpec.compilers[cid] = {
+            entry: entry.entry,
+            ...(command ? { command } : {}),
+            inputs,
+            outputs,
+          };
+        }
+      }
+    }
+  }
+
+  // [sla] — catch-up SLA tiers & WIP limits (RFC §6.2).
+  const resolvedSla = {
+    p0_days: SLA_TIER_DEFAULTS['P0-MVP'].hard_days,
+    p0_warn_days: SLA_TIER_DEFAULTS['P0-MVP'].warn_days,
+    p0_max_open: SLA_TIER_DEFAULTS['P0-MVP'].max_open_per_platform,
+    p1_days: SLA_TIER_DEFAULTS['P1-Consumer'].hard_days,
+    p1_warn_days: SLA_TIER_DEFAULTS['P1-Consumer'].warn_days,
+    p1_max_open: SLA_TIER_DEFAULTS['P1-Consumer'].max_open_per_platform,
+    p2_days: SLA_TIER_DEFAULTS['P2-Polish'].hard_days,
+    p2_warn_days: SLA_TIER_DEFAULTS['P2-Polish'].warn_days,
+    p2_max_open: SLA_TIER_DEFAULTS['P2-Polish'].max_open_per_platform,
+  };
+  if (hasSlaSec) {
+    for (const tier of ['p0', 'p1', 'p2']) {
+      for (const [suffix, min, max] of [['days', 1, 365], ['warn_days', 0, 365], ['max_open', 1, 500]]) {
+        const k = `${tier}_${suffix}`;
+        if (!Object.hasOwn(slaRaw, k)) continue;
+        const v = slaRaw[k];
+        if (!Number.isInteger(v) || v < min || v > max) {
+          errors.push(`sla.${k} must be an integer in [${min}, ${max}] (got ${JSON.stringify(v)})`);
+        } else {
+          resolvedSla[k] = v;
+        }
+      }
+      if (resolvedSla[`${tier}_warn_days`] > resolvedSla[`${tier}_days`]) {
+        errors.push(`sla.${tier}_warn_days (${resolvedSla[`${tier}_warn_days`]}) cannot exceed sla.${tier}_days (${resolvedSla[`${tier}_days`]})`);
+      }
+    }
+  }
+
+  // [governance] — permanent variance budget & commit-trailer policy (RFC §4.4).
+  const resolvedGovernance = {
+    max_permanent_variances: DEFAULT_MAX_PERMANENT_VARIANCES,
+    allow_commit_trailers: false,
+  };
+  if (hasGovernanceSec) {
+    if (Object.hasOwn(governanceRaw, 'max_permanent_variances')) {
+      const v = governanceRaw.max_permanent_variances;
+      if (!Number.isInteger(v) || v < 0 || v > 1000) {
+        errors.push(`governance.max_permanent_variances must be an integer in [0, 1000] (got ${JSON.stringify(v)})`);
+      } else {
+        resolvedGovernance.max_permanent_variances = v;
+      }
+    }
+    if (Object.hasOwn(governanceRaw, 'allow_commit_trailers')) {
+      if (typeof governanceRaw.allow_commit_trailers !== 'boolean') {
+        errors.push('governance.allow_commit_trailers must be a boolean');
+      } else {
+        resolvedGovernance.allow_commit_trailers = governanceRaw.allow_commit_trailers;
+      }
+    }
+  }
   if (core.macos_unified_tcc !== undefined && typeof core.macos_unified_tcc !== 'boolean') {
     errors.push('core.macos_unified_tcc must be a boolean');
   }
@@ -654,12 +981,17 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     }
   }
 
+  const tokensModeIdx = contracts.tokens === undefined
+    ? 0
+    : ALLOWED_TOKENS.includes(contracts.tokens)
+      ? (contracts.tokens === 'none' ? 1 : 0)
+      : 2;
   const shapeCode = validateConfigModel({
     kind: 'shape',
     unknownKeyCount: unknownKeys.length,
     platformCount: platforms.length,
     i18nMode: enumIdx(contracts.i18n, ALLOWED_I18N),
-    tokensMode: enumIdx(contracts.tokens, ALLOWED_TOKENS),
+    tokensMode: tokensModeIdx,
     schemaMode: enumIdx(contracts.schema, ALLOWED_SCHEMAS),
     bridgeMode: enumIdx(core.bridge, ALLOWED_BRIDGES),
     transportMode: enumIdx(core.transport, ALLOWED_TRANSPORTS),
@@ -749,6 +1081,12 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     renderers,
     evidence,
     evidence_targets: evidenceTargets,
+    modality: resolvedModality,
+    ownership: resolvedOwnership,
+    journal: resolvedJournal,
+    ui_spec: resolvedUiSpec,
+    sla: resolvedSla,
+    governance: resolvedGovernance,
     paths: resolvedPaths,
     targets: resolvedTargets,
   };
@@ -758,6 +1096,12 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_explicitTcc', { value: hasMacosTcc === 1 });
   Object.defineProperty(expanded, '_hasAdaptiveSec', { value: hasAdaptiveSec });
   Object.defineProperty(expanded, '_hasEvidenceSec', { value: hasEvidenceSec });
+  Object.defineProperty(expanded, '_hasModalitySec', { value: hasModalitySec });
+  Object.defineProperty(expanded, '_hasOwnershipSec', { value: hasOwnershipSec });
+  Object.defineProperty(expanded, '_hasJournalSec', { value: hasJournalSec });
+  Object.defineProperty(expanded, '_hasUiSpecSec', { value: hasUiSpecSec });
+  Object.defineProperty(expanded, '_hasSlaSec', { value: hasSlaSec });
+  Object.defineProperty(expanded, '_hasGovernanceSec', { value: hasGovernanceSec });
   Object.defineProperty(expanded, '_hasPathsSec', { value: hasPathsSec });
   Object.defineProperty(expanded, '_hasTargetsSec', { value: hasTargetsSec });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });

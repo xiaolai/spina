@@ -88,11 +88,14 @@ function parseValue(raw, lineNo) {
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DOTTED_TABLE_PARENTS = new Set(['renderers', 'evidence_targets']);
+const TRIPLE_TABLE_PARENTS = new Set(['ui_spec.compilers']);
 const SECTION_SEG_RE = /^[a-zA-Z0-9_-]+$/;
 
 export function parseToml(text) {
   const root = Object.create(null);
   const implicitParents = new Set();
+  const explicitTables = new Set();
+  const implicitChildren = new Set();
   let target = root;
   let sectionLabel = '';
   const lines = text.split(/\r?\n/);
@@ -106,39 +109,77 @@ export function parseToml(text) {
       const name = cleaned.slice(1, -1).trim();
       if (name.includes('.')) {
         const parts = name.split('.');
-        if (parts.length !== 2) {
+        if (parts.some((p) => !SECTION_SEG_RE.test(p) || FORBIDDEN_KEYS.has(p))) {
           throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
         }
-        const [parent, child] = parts;
-        if (
-          !SECTION_SEG_RE.test(parent) || !SECTION_SEG_RE.test(child)
-          || FORBIDDEN_KEYS.has(parent) || FORBIDDEN_KEYS.has(child)
-          || !DOTTED_TABLE_PARENTS.has(parent)
-        ) {
-          throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
+        if (parts.length === 2) {
+          const [parent, child] = parts;
+          if (!DOTTED_TABLE_PARENTS.has(parent)) {
+            throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
+          }
+          if (Object.hasOwn(root, parent) && !implicitParents.has(parent)) {
+            throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+          }
+          if (!implicitParents.has(parent)) {
+            root[parent] = Object.create(null);
+            implicitParents.add(parent);
+          }
+          if (Object.hasOwn(root[parent], child)) {
+            throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+          }
+          root[parent][child] = Object.create(null);
+          target = root[parent][child];
+          sectionLabel = `${parent}.${child}`;
+          continue;
         }
-        if (Object.hasOwn(root, parent) && !implicitParents.has(parent)) {
-          throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+        if (parts.length === 3) {
+          const [p1, p2, child] = parts;
+          const pair = `${p1}.${p2}`;
+          if (!TRIPLE_TABLE_PARENTS.has(pair)) {
+            throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
+          }
+          if (Object.hasOwn(root, p1)) {
+            if (!explicitTables.has(p1) && !implicitParents.has(p1)) {
+              throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+            }
+          } else {
+            root[p1] = Object.create(null);
+            implicitParents.add(p1);
+          }
+          if (Object.hasOwn(root[p1], p2)) {
+            if (!implicitChildren.has(pair)) {
+              throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+            }
+          } else {
+            root[p1][p2] = Object.create(null);
+            implicitChildren.add(pair);
+          }
+          if (Object.hasOwn(root[p1][p2], child)) {
+            throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
+          }
+          root[p1][p2][child] = Object.create(null);
+          target = root[p1][p2][child];
+          sectionLabel = `${pair}.${child}`;
+          continue;
         }
-        if (!implicitParents.has(parent)) {
-          root[parent] = Object.create(null);
-          implicitParents.add(parent);
-        }
-        if (Object.hasOwn(root[parent], child)) {
-          throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
-        }
-        root[parent][child] = Object.create(null);
-        target = root[parent][child];
-        sectionLabel = `${parent}.${child}`;
-        continue;
+        throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
       }
       if (!SECTION_SEG_RE.test(name) || FORBIDDEN_KEYS.has(name)) {
         throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
       }
       if (Object.hasOwn(root, name)) {
+        // Allow an explicit [ui_spec] after implicit [ui_spec.compilers.<id>] only once.
+        if (name === 'ui_spec' && implicitParents.has(name) && !explicitTables.has(name)) {
+          implicitParents.delete(name);
+          explicitTables.add(name);
+          target = root[name];
+          sectionLabel = name;
+          continue;
+        }
         throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
       }
       root[name] = Object.create(null);
+      explicitTables.add(name);
       target = root[name];
       sectionLabel = name;
       continue;

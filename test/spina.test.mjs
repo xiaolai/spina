@@ -196,7 +196,7 @@ test('spina init --archetype inproc --audio-rt --all + add-platform generate Har
 
     // macOS/iOS (distinct LC_BUILD_VERSION Mach-O MH_DYLIB) & Web (valid WASM) verified; android/harmony/windows stay honestly UNPROVISIONED (21 cells).
     writeAbiManifest(appDir, ['macos', 'ios', 'web']);
-    const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true } });
+    const chk = runCheck(appDir, { mode: 'dev', toolchains: { macos: true, ios: true, android: true, harmony: true, windows: true, linux: true, web: true, tui: true } });
     assert.equal(chk.cell_matrix.counts.fail, 0, JSON.stringify(chk.errors));
     assert.equal(chk.cell_matrix.counts.unprovisioned, 21);
   } finally {

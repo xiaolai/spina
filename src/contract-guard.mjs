@@ -1007,7 +1007,7 @@ function artifactPlatforms(rel, p) {
     return [];
   }
   if (rel.startsWith(`${p.apple}/`)) return { rootKey: 'apple', platforms: ['macos', 'ios'] };
-  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web']) {
+  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web', 'tui']) {
     if (rel.startsWith(`${p[pl]}/`)) return { rootKey: pl, platforms: [pl] };
   }
   return [];

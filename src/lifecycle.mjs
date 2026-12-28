@@ -37,6 +37,7 @@ export const DEFAULT_VIEWPORTS = Object.freeze({
   windows: Object.freeze(['window_compact', 'window_standard', 'window_wide']),
   linux: Object.freeze(['window_compact', 'window_standard', 'window_wide']),
   web: Object.freeze(['mobile', 'tablet', 'desktop']),
+  tui: Object.freeze(['tty_compact', 'tty_standard', 'tty_wide']),
 });
 
 /** Rattle tag 1: 0=CLEAN, 1=BANNER_ONLY, 2=CONTRACT_DRIFT, 3=SEMANTIC_GEN_DRIFT, 4=LOCAL_EDIT_CONFLICT */

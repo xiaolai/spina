@@ -13,15 +13,21 @@ import {
   camelToKebab,
   camelToPascal,
   camelToSnake,
+  cmpCodeUnit,
+  escapeTargetString,
   isPlainObject,
   renderCssVars,
   safeAppPrefix,
   safeIdent,
   safeKotlinPkg,
   safeTypeName,
+  toPascal,
 } from './utils.mjs';
 
 const SAFE_TOKEN_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const EXTENDED_TOKEN_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
+const EXTENDED_DIM_UNITS = new Set(['px', 'rem', 'em', 'ch', 'ic', 'dvh', 'vw', '']);
+const CUBIC_BEZIER_RE = /^cubic-bezier\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/;
 const MAX_INT32_MS = 2147483647;
 const GROUP_EXPECTED_TYPES = Object.freeze({
   space: new Set(['dimension']),
@@ -301,8 +307,11 @@ function renderWinUIXaml(parsed, typeName, banner) {
   ].join('\n');
 }
 
-export function generateTokens(config, tokensDoc, tokensSha256) {
+export function generateTokens(config, tokensDoc, tokensSha256, options = {}) {
   if (config.contracts.tokens === 'none') return [];
+  if (config.contracts.tokens === 'dtcg-extended') {
+    return generateExtendedTokens(config, tokensDoc, tokensSha256, options);
+  }
   const parsed = validateTokensDoc(tokensDoc);
   const typeName = safeTypeName(config.app_name);
   const pkgSlug = safeKotlinPkg(config.app_name);
@@ -349,6 +358,601 @@ export function generateTokens(config, tokensDoc, tokensSha256) {
   if (platforms.has('web')) {
     const web = [generatedBanner(tokensSha256, 'css', 'tokens'), ...renderCssVars(parsed, appPrefix, { ...cssOpts, colorScheme: 'light dark' })].join('\n');
     outputs.push({ relPath: `${p.web}/generated/spina-tokens.generated.css`, content: web });
+  }
+  if (platforms.has('tui')) {
+    outputs.push({
+      relPath: `${p.tui}/generated/spina_tokens.go`,
+      content: renderGoTui(
+        {
+          lightColors: parsed.lightColors.map(([k, v]) => [k, parseExtendedColor(v, `color.light.${k}`)]),
+          darkColors: parsed.darkColors.map(([k, v]) => [k, parseExtendedColor(v, `color.dark.${k}`)]),
+          highContrastColors: [],
+          themes: [],
+          space: parsed.space.map(([k, v]) => [k, parseExtendedDimension(v, `space.${k}`)]),
+          fontWeight: [],
+          density: [],
+          zIndex: [],
+          breakpoints: [],
+        },
+        generatedBanner(tokensSha256, 'slash', 'tokens'),
+      ),
+    });
+  }
+  return outputs;
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in `tokens = "dtcg-extended"` compiler (RFC §4.3)
+// ---------------------------------------------------------------------------
+
+function checkExtendedKeyCollisions(entries, groupName) {
+  const forms = new Map();
+  for (const [k] of entries) {
+    const stripped = k.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    for (const [label, norm] of [
+      ['lower', k.toLowerCase()],
+      ['stripped', stripped],
+      ['kebab', camelToKebab(k)],
+      ['snake', camelToSnake(k)],
+      ['pascal', toPascal(k)],
+      ['safe', safeIdent(k.replace(/-/g, '_'))],
+    ]) {
+      const slot = `${label}:${norm}`;
+      if (forms.has(slot) && forms.get(slot) !== k) {
+        throw new Error(`Token key collision in "${groupName}": "${forms.get(slot)}" and "${k}" collide (${slot})`);
+      }
+      forms.set(slot, k);
+    }
+  }
+}
+
+function extractExtendedGroup(root, groupObj, groupName, inheritedType = null) {
+  if (!isPlainObject(groupObj)) {
+    throw new Error(`Missing or invalid token group "${groupName}"`);
+  }
+  let groupType = inheritedType;
+  if (Object.hasOwn(groupObj, '$type')) {
+    if (typeof groupObj.$type !== 'string' || groupObj.$type.length === 0) {
+      throw new Error(`Invalid group $type ${JSON.stringify(groupObj.$type)} for "${groupName}"`);
+    }
+    groupType = groupObj.$type;
+  }
+  const entries = [];
+  for (const key of Object.keys(groupObj).sort(cmpCodeUnit)) {
+    if (key.startsWith('$')) continue;
+    if (!EXTENDED_TOKEN_KEY_RE.test(key)) {
+      throw new Error(`Invalid extended token key "${groupName}.${key}": expected /^[a-zA-Z_][a-zA-Z0-9_-]*$/`);
+    }
+    assertNotTier2(groupName, key);
+    const val = groupObj[key];
+    if (!isPlainObject(val) || !Object.hasOwn(val, '$value')) {
+      throw new Error(`Invalid token "${groupName}.${key}": expected DTCG object with $value`);
+    }
+    let leafType = groupType;
+    if (Object.hasOwn(val, '$type')) {
+      if (typeof val.$type !== 'string' || val.$type.length === 0) {
+        throw new Error(`Invalid $type ${JSON.stringify(val.$type)} for token "${groupName}.${key}"`);
+      }
+      leafType = val.$type;
+    }
+    const resolved = resolveTokenRef(root, val.$value, new Set(), leafType);
+    entries.push([key, resolved.value, val.$description ?? '']);
+  }
+  checkExtendedKeyCollisions(entries, groupName);
+  return entries;
+}
+
+export function parseExtendedDimension(val, name, { allowNegative = false, allowedUnits = EXTENDED_DIM_UNITS } = {}) {
+  let num = NaN;
+  let unit = '';
+  if (typeof val === 'number') {
+    num = val;
+    unit = '';
+  } else if (isPlainObject(val) && typeof val.value === 'number' && typeof val.unit === 'string') {
+    num = val.value;
+    unit = val.unit;
+  } else if (typeof val === 'string') {
+    const m = val.trim().match(/^(-?\d+(?:\.\d+)?)(px|rem|em|ch|ic|dvh|vw)?$/);
+    if (m) {
+      num = Number(m[1]);
+      unit = m[2] ?? '';
+    }
+  }
+  if (!Number.isFinite(num) || (!allowNegative && num < 0) || !allowedUnits.has(unit)) {
+    throw new Error(`Invalid extended dimension for ${name}: ${JSON.stringify(val)}`);
+  }
+  const cleanNum = num === 0 ? 0 : num;
+  const nativePx = unit === 'px' || unit === ''
+    ? cleanNum
+    : (unit === 'rem' || unit === 'em')
+      ? Math.round(cleanNum * 16 * 10000) / 10000
+      : null;
+  return { num: cleanNum, unit, css: `${cleanNum}${unit}`, nativePx };
+}
+
+export function parseExtendedColor(val, name) {
+  let hex6 = null;
+  let alpha = 1;
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (/^#[0-9A-Fa-f]{6}$/.test(s)) {
+      hex6 = s.toUpperCase();
+    } else if (/^#[0-9A-Fa-f]{8}$/.test(s)) {
+      hex6 = s.slice(0, 7).toUpperCase();
+      alpha = Math.round((Number.parseInt(s.slice(7, 9), 16) / 255) * 10000) / 10000;
+    }
+  } else if (isPlainObject(val) && typeof val.hex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val.hex)) {
+    hex6 = val.hex.toUpperCase();
+    if (val.alpha !== undefined) {
+      if (typeof val.alpha !== 'number' || !Number.isFinite(val.alpha) || val.alpha < 0 || val.alpha > 1) {
+        throw new Error(`Invalid alpha for ${name}: ${JSON.stringify(val.alpha)} (expected 0..1)`);
+      }
+      alpha = Math.round(val.alpha * 10000) / 10000;
+    }
+  }
+  if (!hex6) {
+    throw new Error(`Invalid extended color for ${name}: ${JSON.stringify(val)}`);
+  }
+  const aByte = Math.round(alpha * 255).toString(16).padStart(2, '0').toUpperCase();
+  const rgb = hex6.slice(1);
+  const r = Number.parseInt(rgb.slice(0, 2), 16);
+  const g = Number.parseInt(rgb.slice(2, 4), 16);
+  const b = Number.parseInt(rgb.slice(4, 6), 16);
+  return {
+    hex6,
+    alpha,
+    argbHex: `${aByte}${rgb}`,
+    harmonyHex: alpha === 1 ? hex6 : `#${aByte}${rgb}`,
+    css: alpha === 1 ? hex6 : `rgba(${r}, ${g}, ${b}, ${alpha})`,
+  };
+}
+
+function parseFontFamilyStack(val, name) {
+  let parts = [];
+  if (Array.isArray(val)) {
+    if (val.length === 0 || val.some((f) => typeof f !== 'string' || f.trim() === '')) {
+      throw new Error(`Invalid fontFamily stack for ${name}: ${JSON.stringify(val)}`);
+    }
+    parts = val.map((f) => f.trim());
+  } else if (typeof val === 'string' && val.trim() !== '') {
+    let cur = '';
+    let quote = null;
+    for (let i = 0; i < val.length; i++) {
+      const ch = val[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+        else cur += ch;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ',') {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (quote) throw new Error(`Unterminated quote in fontFamily stack for ${name}: ${JSON.stringify(val)}`);
+    if (cur.trim()) parts.push(cur.trim());
+  }
+  if (parts.length === 0) throw new Error(`Invalid empty fontFamily stack for ${name}`);
+  const css = parts.map((p) => (/^[a-zA-Z0-9-]+$/.test(p) ? p : `"${p.replace(/["\\]/g, '\\$&')}"`)).join(', ');
+  return { stack: parts, css };
+}
+
+function parseFontWeight(val, name) {
+  const num = typeof val === 'string' && /^\d+$/.test(val.trim()) ? Number.parseInt(val.trim(), 10) : val;
+  if (!Number.isInteger(num) || num < 100 || num > 900) {
+    throw new Error(`Invalid fontWeight for ${name}: ${JSON.stringify(val)} (expected integer 100..900)`);
+  }
+  return num;
+}
+
+function parseEasing(val, name) {
+  if (typeof val !== 'string') throw new Error(`Invalid easing for ${name}: ${JSON.stringify(val)}`);
+  const s = val.trim();
+  const m = CUBIC_BEZIER_RE.exec(s);
+  if (!m) throw new Error(`Invalid easing curve for ${name}: ${JSON.stringify(val)} (expected cubic-bezier(x1, y1, x2, y2))`);
+  const [x1, y1, x2, y2] = m.slice(1).map(Number);
+  if (![x1, y1, x2, y2].every(Number.isFinite) || x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) {
+    throw new Error(`Invalid cubic-bezier control points for ${name}: ${JSON.stringify(val)} (x1 and x2 must be in [0, 1])`);
+  }
+  return { x1, y1, x2, y2, css: `cubic-bezier(${x1}, ${y1}, ${x2}, ${y2})` };
+}
+
+function parseShadowLayers(val, name) {
+  if (!Array.isArray(val) || val.length === 0) {
+    throw new Error(`Invalid shadow layer array for ${name}: expected non-empty array`);
+  }
+  const layers = val.map((layer, idx) => {
+    if (!isPlainObject(layer)) throw new Error(`Invalid shadow layer ${name}[${idx}]: expected object`);
+    const x = parseExtendedDimension(layer.x ?? 0, `${name}[${idx}].x`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) });
+    const y = parseExtendedDimension(layer.y ?? 0, `${name}[${idx}].y`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) });
+    const blur = parseExtendedDimension(layer.blur ?? 0, `${name}[${idx}].blur`, { allowNegative: false, allowedUnits: new Set(['px', 'rem', 'em', '']) });
+    const spread = parseExtendedDimension(layer.spread ?? 0, `${name}[${idx}].spread`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) });
+    const color = parseExtendedColor(layer.color, `${name}[${idx}].color`);
+    return { x, y, blur, spread, color, css: `${x.css} ${y.css} ${blur.css} ${spread.css} ${color.css}` };
+  });
+  return { layers, css: layers.map((l) => l.css).join(', ') };
+}
+
+function assertKeyParity(baseEntries, otherEntries, label) {
+  const baseSet = new Set(baseEntries.map(([k]) => k));
+  const otherSet = new Set(otherEntries.map(([k]) => k));
+  for (const k of baseSet) {
+    if (!otherSet.has(k)) throw new Error(`${label} parity mismatch: missing "${k}"`);
+  }
+  for (const k of otherSet) {
+    if (!baseSet.has(k)) throw new Error(`${label} parity mismatch: extra "${k}"`);
+  }
+}
+
+function validateExtendedTokensDoc(tokens, themesMap = {}) {
+  if (!isPlainObject(tokens)) throw new Error('contracts/tokens.json must be a JSON object');
+  for (const topKey of Object.keys(tokens)) {
+    if (!topKey.startsWith('$')) assertNotTier2('', topKey);
+  }
+  const space = extractExtendedGroup(tokens, tokens.space, 'space').map(([k, v]) => [k, parseExtendedDimension(v, `space.${k}`)]);
+  const radius = extractExtendedGroup(tokens, tokens.radius, 'radius').map(([k, v]) => [k, parseExtendedDimension(v, `radius.${k}`)]);
+  const shadow = tokens.shadow ? extractExtendedGroup(tokens, tokens.shadow, 'shadow').map(([k, v]) => [k, parseExtendedDimension(v, `shadow.${k}`)]) : [];
+  const fontSize = tokens.fontSize ? extractExtendedGroup(tokens, tokens.fontSize, 'fontSize').map(([k, v]) => [k, parseExtendedDimension(v, `fontSize.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]) : [];
+  if (!isPlainObject(tokens.color)) throw new Error('Missing color group in contracts/tokens.json');
+  const lightColors = extractExtendedGroup(tokens, tokens.color.light, 'color.light').map(([k, v]) => [k, parseExtendedColor(v, `color.light.${k}`)]);
+  const darkColors = extractExtendedGroup(tokens, tokens.color.dark, 'color.dark').map(([k, v]) => [k, parseExtendedColor(v, `color.dark.${k}`)]);
+  assertKeyParity(lightColors, darkColors, 'color.dark');
+  const highContrastColors = tokens.color.highContrast
+    ? extractExtendedGroup(tokens, tokens.color.highContrast, 'color.highContrast').map(([k, v]) => [k, parseExtendedColor(v, `color.highContrast.${k}`)])
+    : [];
+  if (highContrastColors.length > 0) assertKeyParity(lightColors, highContrastColors, 'color.highContrast');
+
+  const themes = [];
+  for (const themeName of Object.keys(themesMap).sort(cmpCodeUnit)) {
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(themeName)) {
+      throw new Error(`Invalid theme name "${themeName}": expected /^[a-zA-Z][a-zA-Z0-9_-]*$/`);
+    }
+    assertNotTier2('themes', themeName);
+    const tDoc = themesMap[themeName];
+    if (!isPlainObject(tDoc) || !isPlainObject(tDoc.color)) {
+      throw new Error(`Theme "${themeName}" must contain a "color" object`);
+    }
+    const entries = extractExtendedGroup(tDoc, tDoc.color, `themes.${themeName}.color`).map(([k, v]) => [k, parseExtendedColor(v, `themes.${themeName}.color.${k}`)]);
+    assertKeyParity(lightColors, entries, `themes.${themeName}.color`);
+    themes.push([themeName, entries]);
+  }
+
+  let motion = [];
+  let easing = [];
+  if (tokens.motion) {
+    if (!isPlainObject(tokens.motion)) throw new Error('Invalid motion group');
+    const durObj = {};
+    let easingObj = null;
+    for (const [k, v] of Object.entries(tokens.motion)) {
+      if (k === 'easing') easingObj = v;
+      else durObj[k] = v;
+    }
+    motion = extractExtendedGroup(tokens, durObj, 'motion').map(([k, v]) => [k, parseDurationMs(v, `motion.${k}`)]);
+    if (easingObj !== null) {
+      easing = extractExtendedGroup(tokens, easingObj, 'motion.easing').map(([k, v]) => [k, parseEasing(v, `motion.easing.${k}`)]);
+    }
+  }
+
+  const typography = { fontFamily: [], fontSize: [], fontWeight: [], lineHeight: [], letterSpacing: [], measure: [] };
+  if (tokens.typography) {
+    if (!isPlainObject(tokens.typography)) throw new Error('Invalid typography group');
+    const ty = tokens.typography;
+    if (ty.fontFamily) typography.fontFamily = extractExtendedGroup(tokens, ty.fontFamily, 'typography.fontFamily').map(([k, v]) => [k, parseFontFamilyStack(v, `typography.fontFamily.${k}`)]);
+    if (ty.fontSize) typography.fontSize = extractExtendedGroup(tokens, ty.fontSize, 'typography.fontSize').map(([k, v]) => [k, parseExtendedDimension(v, `typography.fontSize.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]);
+    if (ty.fontWeight) typography.fontWeight = extractExtendedGroup(tokens, ty.fontWeight, 'typography.fontWeight').map(([k, v]) => [k, parseFontWeight(v, `typography.fontWeight.${k}`)]);
+    if (ty.lineHeight) typography.lineHeight = extractExtendedGroup(tokens, ty.lineHeight, 'typography.lineHeight').map(([k, v]) => [k, parseExtendedDimension(v, `typography.lineHeight.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]);
+    if (ty.letterSpacing) typography.letterSpacing = extractExtendedGroup(tokens, ty.letterSpacing, 'typography.letterSpacing').map(([k, v]) => [k, parseExtendedDimension(v, `typography.letterSpacing.${k}`, { allowNegative: true, allowedUnits: new Set(['px', 'rem', 'em', '']) })]);
+    if (ty.measure) typography.measure = extractExtendedGroup(tokens, ty.measure, 'typography.measure').map(([k, v]) => [k, parseExtendedDimension(v, `typography.measure.${k}`, { allowedUnits: new Set(['ch', 'ic', 'em', 'rem', 'px']) })]);
+  }
+
+  const border = tokens.border ? extractExtendedGroup(tokens, tokens.border, 'border').map(([k, v]) => [k, parseExtendedDimension(v, `border.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]) : [];
+  let shadowsLight = [];
+  let shadowsDark = [];
+  if (tokens.shadows) {
+    if (!isPlainObject(tokens.shadows)) throw new Error('Invalid shadows group');
+    shadowsLight = extractExtendedGroup(tokens, tokens.shadows.light, 'shadows.light').map(([k, v]) => [k, parseShadowLayers(v, `shadows.light.${k}`)]);
+    shadowsDark = extractExtendedGroup(tokens, tokens.shadows.dark, 'shadows.dark').map(([k, v]) => [k, parseShadowLayers(v, `shadows.dark.${k}`)]);
+    assertKeyParity(shadowsLight, shadowsDark, 'shadows.dark');
+  }
+  const density = tokens.density ? extractExtendedGroup(tokens, tokens.density, 'density').map(([k, v]) => {
+    const num = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(num) || num <= 0) throw new Error(`Invalid density multiplier for density.${k}: ${JSON.stringify(v)}`);
+    return [k, num];
+  }) : [];
+  const zIndex = tokens.zIndex ? extractExtendedGroup(tokens, tokens.zIndex, 'zIndex').map(([k, v]) => {
+    if (!Number.isInteger(v)) throw new Error(`Invalid integer zIndex for zIndex.${k}: ${JSON.stringify(v)}`);
+    return [k, v];
+  }) : [];
+  const breakpoints = tokens.breakpoints ? extractExtendedGroup(tokens, tokens.breakpoints, 'breakpoints').map(([k, v]) => [k, parseExtendedDimension(v, `breakpoints.${k}`, { allowedUnits: new Set(['px', 'rem', 'em', '']) })]) : [];
+
+  return {
+    space,
+    radius,
+    shadow,
+    fontSize,
+    motion,
+    easing,
+    typography,
+    border,
+    shadowsLight,
+    shadowsDark,
+    density,
+    zIndex,
+    breakpoints,
+    lightColors,
+    darkColors,
+    highContrastColors,
+    themes,
+  };
+}
+
+const extIdent = (k) => safeIdent(k.replace(/-/g, '_'));
+const extPascal = (k) => toPascal(k);
+
+function renderExtendedCssVars(parsed, prefix, { darkWindowSelector = null, colorScheme = null }) {
+  const vars = [
+    ...parsed.space.map(([k, d]) => `  --${prefix}-space-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.radius.map(([k, d]) => `  --${prefix}-radius-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.shadow.map(([k, d]) => `  --${prefix}-shadow-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.fontSize.map(([k, d]) => `  --${prefix}-font-size-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.border.map(([k, d]) => `  --${prefix}-border-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.motion.map(([k, ms]) => `  --${prefix}-motion-${camelToKebab(k)}: ${ms}ms;`),
+    ...parsed.easing.map(([k, e]) => `  --${prefix}-easing-${camelToKebab(k)}: ${e.css};`),
+    ...parsed.typography.fontFamily.map(([k, f]) => `  --${prefix}-font-${camelToKebab(k)}: ${f.css};`),
+    ...parsed.typography.fontSize.map(([k, d]) => `  --${prefix}-text-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.typography.fontWeight.map(([k, w]) => `  --${prefix}-weight-${camelToKebab(k)}: ${w};`),
+    ...parsed.typography.lineHeight.map(([k, d]) => `  --${prefix}-leading-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.typography.letterSpacing.map(([k, d]) => `  --${prefix}-tracking-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.typography.measure.map(([k, d]) => `  --${prefix}-measure-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.shadowsLight.map(([k, s]) => `  --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`),
+    ...parsed.density.map(([k, n]) => `  --${prefix}-density-${camelToKebab(k)}: ${n};`),
+    ...parsed.zIndex.map(([k, z]) => `  --${prefix}-z-${camelToKebab(k)}: ${z};`),
+    ...parsed.breakpoints.map(([k, d]) => `  --${prefix}-bp-${camelToKebab(k)}: ${d.css};`),
+    ...parsed.lightColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`),
+  ];
+  const lines = [':root {', ...(colorScheme ? [`  color-scheme: ${colorScheme};`] : []), ...vars, '}', ''];
+  if (darkWindowSelector) {
+    lines.push(`${darkWindowSelector} {`, ...parsed.darkColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), ...parsed.shadowsDark.map(([k, s]) => `  --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`), '}', '');
+  } else {
+    if (colorScheme) lines.push(':root[data-theme="light"] {', '  color-scheme: light;', '}', '');
+    lines.push(':root[data-theme="dark"] {', ...(colorScheme ? ['  color-scheme: dark;'] : []), ...parsed.darkColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), ...parsed.shadowsDark.map(([k, s]) => `  --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`), '}', '');
+    lines.push('@media (prefers-color-scheme: dark) {', '  :root:not([data-theme="light"]) {', ...(colorScheme ? ['    color-scheme: dark;'] : []), ...parsed.darkColors.map(([k, c]) => `    --${prefix}-color-${camelToKebab(k)}: ${c.css};`), ...parsed.shadowsDark.map(([k, s]) => `    --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`), '  }', '}', '');
+  }
+  if (parsed.highContrastColors.length > 0) {
+    lines.push(':root[data-contrast="high"] {', ...parsed.highContrastColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), '}', '');
+  }
+  for (const [themeName, entries] of parsed.themes) {
+    lines.push(`:root[data-theme="${camelToKebab(themeName)}"] {`, ...entries.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`), '}', '');
+  }
+  return lines;
+}
+
+function renderExtendedSwift(parsed, typeName, banner) {
+  const numLine = (k, d) => d.nativePx !== null
+    ? `        public static let ${extIdent(k)}: CGFloat = ${d.nativePx}`
+    : `        public static let ${extIdent(k)}Spec: String = ${escapeTargetString(d.css, 'swift')}`;
+  return [
+    banner, 'import CoreGraphics', '', `public enum ${typeName}Tokens {`,
+    '    public enum Space {', ...parsed.space.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum Radius {', ...parsed.radius.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum Border {', ...parsed.border.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum Shadow {', ...parsed.shadow.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum FontSize {', ...parsed.fontSize.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum FontFamily {', ...parsed.typography.fontFamily.map(([k, f]) => `        public static let ${extIdent(k)}: [String] = [${f.stack.map((s) => escapeTargetString(s, 'swift')).join(', ')}]`), '    }',
+    '    public enum FontWeight {', ...parsed.typography.fontWeight.map(([k, w]) => `        public static let ${extIdent(k)}: Int = ${w}`), '    }',
+    '    public enum LineHeight {', ...parsed.typography.lineHeight.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum LetterSpacing {', ...parsed.typography.letterSpacing.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum Measure {', ...parsed.typography.measure.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum MotionMs {', ...parsed.motion.map(([k, ms]) => `        public static let ${extIdent(k)}: Int = ${ms}`), '    }',
+    '    public enum Easing {', ...parsed.easing.map(([k, e]) => `        public static let ${extIdent(k)}: (CGFloat, CGFloat, CGFloat, CGFloat) = (${e.x1}, ${e.y1}, ${e.x2}, ${e.y2})`), '    }',
+    '    public enum Density {', ...parsed.density.map(([k, n]) => `        public static let ${extIdent(k)}: CGFloat = ${n}`), '    }',
+    '    public enum ZIndex {', ...parsed.zIndex.map(([k, z]) => `        public static let ${extIdent(k)}: Int = ${z}`), '    }',
+    '    public enum Breakpoints {', ...parsed.breakpoints.map(([k, d]) => numLine(k, d)), '    }',
+    '    public enum LightColorARGB {', ...parsed.lightColors.map(([k, c]) => `        public static let ${extIdent(k)}: UInt32 = 0x${c.argbHex}`), '    }',
+    '    public enum DarkColorARGB {', ...parsed.darkColors.map(([k, c]) => `        public static let ${extIdent(k)}: UInt32 = 0x${c.argbHex}`), '    }',
+    ...(parsed.highContrastColors.length > 0 ? ['    public enum HighContrastColorARGB {', ...parsed.highContrastColors.map(([k, c]) => `        public static let ${extIdent(k)}: UInt32 = 0x${c.argbHex}`), '    }'] : []),
+    ...parsed.themes.flatMap(([tn, entries]) => [`    public enum Theme${extPascal(tn)}ColorARGB {`, ...entries.map(([k, c]) => `        public static let ${extIdent(k)}: UInt32 = 0x${c.argbHex}`), '    }']),
+    '}', '',
+  ].join('\n');
+}
+
+function renderExtendedKotlin(parsed, typeName, pkgSlug, banner) {
+  const numLine = (k, d) => d.nativePx !== null
+    ? `        const val ${extIdent(k)}: Float = ${d.nativePx}f`
+    : `        const val ${extIdent(k)}Spec: String = ${escapeTargetString(d.css, 'kotlin')}`;
+  return [
+    banner, `package com.spina.${pkgSlug}.generated`, '', `object ${typeName}Tokens {`,
+    '    object Space {', ...parsed.space.map(([k, d]) => numLine(k, d)), '    }',
+    '    object Radius {', ...parsed.radius.map(([k, d]) => numLine(k, d)), '    }',
+    '    object Border {', ...parsed.border.map(([k, d]) => numLine(k, d)), '    }',
+    '    object Shadow {', ...parsed.shadow.map(([k, d]) => numLine(k, d)), '    }',
+    '    object FontSize {', ...parsed.fontSize.map(([k, d]) => numLine(k, d)), '    }',
+    '    object FontFamily {', ...parsed.typography.fontFamily.map(([k, f]) => `        val ${extIdent(k)}: List<String> = listOf(${f.stack.map((s) => escapeTargetString(s, 'kotlin')).join(', ')})`), '    }',
+    '    object FontWeight {', ...parsed.typography.fontWeight.map(([k, w]) => `        const val ${extIdent(k)}: Int = ${w}`), '    }',
+    '    object LineHeight {', ...parsed.typography.lineHeight.map(([k, d]) => numLine(k, d)), '    }',
+    '    object LetterSpacing {', ...parsed.typography.letterSpacing.map(([k, d]) => numLine(k, d)), '    }',
+    '    object Measure {', ...parsed.typography.measure.map(([k, d]) => numLine(k, d)), '    }',
+    '    object MotionMs {', ...parsed.motion.map(([k, ms]) => `        const val ${extIdent(k)}: Long = ${ms}L`), '    }',
+    '    object Easing {', ...parsed.easing.map(([k, e]) => `        const val ${extIdent(k)}: String = ${escapeTargetString(e.css, 'kotlin')}`), '    }',
+    '    object Density {', ...parsed.density.map(([k, n]) => `        const val ${extIdent(k)}: Float = ${n}f`), '    }',
+    '    object ZIndex {', ...parsed.zIndex.map(([k, z]) => `        const val ${extIdent(k)}: Int = ${z}`), '    }',
+    '    object Breakpoints {', ...parsed.breakpoints.map(([k, d]) => numLine(k, d)), '    }',
+    '    object LightColors {', ...parsed.lightColors.map(([k, c]) => `        const val ${extIdent(k)}: Long = 0x${c.argbHex}L`), '    }',
+    '    object DarkColors {', ...parsed.darkColors.map(([k, c]) => `        const val ${extIdent(k)}: Long = 0x${c.argbHex}L`), '    }',
+    ...(parsed.highContrastColors.length > 0 ? ['    object HighContrastColors {', ...parsed.highContrastColors.map(([k, c]) => `        const val ${extIdent(k)}: Long = 0x${c.argbHex}L`), '    }'] : []),
+    ...parsed.themes.flatMap(([tn, entries]) => [`    object Theme${extPascal(tn)}Colors {`, ...entries.map(([k, c]) => `        const val ${extIdent(k)}: Long = 0x${c.argbHex}L`), '    }']),
+    '}', '',
+  ].join('\n');
+}
+
+function renderExtendedHarmony(parsed, typeName, banner) {
+  const cname = (k) => `spina_${camelToSnake(k.replace(/-/g, '_'))}`;
+  const numLine = (k, d) => d.nativePx !== null
+    ? `  static readonly ${extIdent(k)}: number = ${d.nativePx};`
+    : `  static readonly ${extIdent(k)}Spec: string = ${escapeTargetString(d.css, 'ts')};`;
+  const ets = [
+    banner, `// HarmonyOS NEXT Tier-1 dtcg-extended semantic tokens using $r('app.color.*').`,
+    `export class ${typeName}ColorTokens {`, ...parsed.lightColors.map(([k]) => `  static readonly ${extIdent(k)}: Resource = $r('app.color.${cname(k)}');`), '}',
+    `export class ${typeName}SpaceTokens {`, ...parsed.space.map(([k, d]) => numLine(k, d)), '}',
+    `export class ${typeName}RadiusTokens {`, ...parsed.radius.map(([k, d]) => numLine(k, d)), '}',
+    `export class ${typeName}BorderTokens {`, ...parsed.border.map(([k, d]) => numLine(k, d)), '}',
+    `export class ${typeName}ShadowTokens {`, ...parsed.shadow.map(([k, d]) => numLine(k, d)), '}',
+    `export class ${typeName}FontTokens {`,
+    ...parsed.fontSize.map(([k, d]) => numLine(k, d)),
+    ...parsed.typography.fontFamily.map(([k, f]) => `  static readonly family_${extIdent(k)}: string[] = [${f.stack.map((s) => escapeTargetString(s, 'ts')).join(', ')}];`),
+    ...parsed.typography.fontWeight.map(([k, w]) => `  static readonly weight_${extIdent(k)}: number = ${w};`),
+    ...parsed.typography.lineHeight.map(([k, d]) => numLine(`leading_${k}`, d)),
+    ...parsed.typography.letterSpacing.map(([k, d]) => numLine(`tracking_${k}`, d)),
+    ...parsed.typography.measure.map(([k, d]) => numLine(`measure_${k}`, d)),
+    '}',
+    `export class ${typeName}MotionTokens {`,
+    ...parsed.motion.map(([k, ms]) => `  static readonly ${extIdent(k)}: number = ${ms};`),
+    ...parsed.easing.map(([k, e]) => `  static readonly easing_${extIdent(k)}: string = ${escapeTargetString(e.css, 'ts')};`),
+    '}',
+    `export class ${typeName}LayoutTokens {`,
+    ...parsed.density.map(([k, n]) => `  static readonly density_${extIdent(k)}: number = ${n};`),
+    ...parsed.zIndex.map(([k, z]) => `  static readonly z_${extIdent(k)}: number = ${z};`),
+    ...parsed.breakpoints.map(([k, d]) => numLine(`bp_${k}`, d)),
+    '}', '',
+  ].join('\n');
+  if (HARMONY_HEX_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain raw hex color');
+  if (HARMONY_OHOS_RE.test(ets)) throw new Error('HarmonyOS invariant violated: generated ArkTS tokens contain legacy ohos_id_*');
+  return {
+    ets,
+    baseColorJson: JSON.stringify({ color: parsed.lightColors.map(([k, c]) => ({ name: cname(k), value: c.harmonyHex })) }, null, 2) + '\n',
+    darkColorJson: JSON.stringify({ color: parsed.darkColors.map(([k, c]) => ({ name: cname(k), value: c.harmonyHex })) }, null, 2) + '\n',
+  };
+}
+
+function renderExtendedWinUIXaml(parsed, typeName, banner) {
+  const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const dict = (key, colors) => [
+    `        <ResourceDictionary x:Key="${xmlEsc(key)}">`,
+    ...colors.map(([k, c]) => `            <Color x:Key="${typeName}Color${extPascal(k)}">#${c.argbHex}</Color>`),
+    ...colors.map(([k]) => `            <SolidColorBrush x:Key="${typeName}Brush${extPascal(k)}" Color="{StaticResource ${typeName}Color${extPascal(k)}}" />`),
+    '        </ResourceDictionary>',
+  ];
+  const dimLine = (grp, k, d) => d.nativePx !== null
+    ? `    <x:Double x:Key="${typeName}${grp}${extPascal(k)}">${d.nativePx}</x:Double>`
+    : `    <x:String x:Key="${typeName}${grp}${extPascal(k)}Spec">${xmlEsc(d.css)}</x:String>`;
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>', banner,
+    '<ResourceDictionary', '    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"',
+    '    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">',
+    '    <ResourceDictionary.ThemeDictionaries>',
+    ...dict('Light', parsed.lightColors),
+    ...dict('Dark', parsed.darkColors),
+    '        <ResourceDictionary x:Key="HighContrast">',
+    ...(parsed.highContrastColors.length > 0
+      ? [
+          ...parsed.highContrastColors.map(([k, c]) => `            <Color x:Key="${typeName}Color${extPascal(k)}">#${c.argbHex}</Color>`),
+          ...parsed.highContrastColors.map(([k]) => `            <SolidColorBrush x:Key="${typeName}Brush${extPascal(k)}" Color="{StaticResource ${typeName}Color${extPascal(k)}}" />`),
+        ]
+      : [
+          ...parsed.lightColors.map(([k]) => `            <Color x:Key="${typeName}Color${extPascal(k)}">{ThemeResource ${highContrastSystemColorFor(k)}}</Color>`),
+          ...parsed.lightColors.map(([k]) => `            <SolidColorBrush x:Key="${typeName}Brush${extPascal(k)}" Color="{ThemeResource ${highContrastSystemColorFor(k)}}" />`),
+        ]),
+    '        </ResourceDictionary>',
+    '    </ResourceDictionary.ThemeDictionaries>',
+    ...parsed.space.map(([k, d]) => dimLine('Space', k, d)),
+    ...parsed.radius.map(([k, d]) => dimLine('Radius', k, d)),
+    ...parsed.border.map(([k, d]) => dimLine('Border', k, d)),
+    ...parsed.shadow.map(([k, d]) => dimLine('Shadow', k, d)),
+    ...parsed.fontSize.map(([k, d]) => dimLine('FontSize', k, d)),
+    ...parsed.typography.fontFamily.map(([k, f]) => `    <x:String x:Key="${typeName}FontFamily${extPascal(k)}">${xmlEsc(f.css)}</x:String>`),
+    ...parsed.typography.fontWeight.map(([k, w]) => `    <x:Int32 x:Key="${typeName}FontWeight${extPascal(k)}">${w}</x:Int32>`),
+    ...parsed.typography.lineHeight.map(([k, d]) => dimLine('LineHeight', k, d)),
+    ...parsed.typography.letterSpacing.map(([k, d]) => dimLine('LetterSpacing', k, d)),
+    ...parsed.typography.measure.map(([k, d]) => dimLine('Measure', k, d)),
+    ...parsed.motion.map(([k, ms]) => `    <x:Int32 x:Key="${typeName}MotionMs${extPascal(k)}">${ms}</x:Int32>`),
+    ...parsed.easing.map(([k, e]) => `    <x:String x:Key="${typeName}Easing${extPascal(k)}">${xmlEsc(e.css)}</x:String>`),
+    ...parsed.density.map(([k, n]) => `    <x:Double x:Key="${typeName}Density${extPascal(k)}">${n}</x:Double>`),
+    ...parsed.zIndex.map(([k, z]) => `    <x:Int32 x:Key="${typeName}ZIndex${extPascal(k)}">${z}</x:Int32>`),
+    ...parsed.breakpoints.map(([k, d]) => dimLine('Breakpoint', k, d)),
+    '</ResourceDictionary>', '',
+  ].join('\n');
+}
+
+function renderGoTui(parsed, banner) {
+  const lines = [
+    banner,
+    '// modality=tui excludes pixel-only groups (radius, shadow, shadows, blur, motion.easing).',
+    'package generated',
+    '',
+    'var LightColors = map[string]string{',
+    ...parsed.lightColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`),
+    '}',
+    '',
+    'var DarkColors = map[string]string{',
+    ...parsed.darkColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`),
+    '}',
+    ...(parsed.highContrastColors.length > 0 ? ['', 'var HighContrastColors = map[string]string{', ...parsed.highContrastColors.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`), '}'] : []),
+    ...parsed.themes.flatMap(([tn, entries]) => ['', `var Theme${extPascal(tn)}Colors = map[string]string{`, ...entries.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(c.hex6, 'go')},`), '}']),
+    '',
+    'var SpacePx = map[string]float64{',
+    ...parsed.space.filter(([, d]) => d.nativePx !== null).map(([k, d]) => `\t${escapeTargetString(k, 'go')}: ${d.nativePx},`),
+    '}',
+    ...(parsed.typography?.fontWeight?.length ? ['', 'var FontWeight = map[string]int{', ...parsed.typography.fontWeight.map(([k, w]) => `\t${escapeTargetString(k, 'go')}: ${w},`), '}'] : []),
+    ...(parsed.density.length > 0 ? ['', 'var Density = map[string]float64{', ...parsed.density.map(([k, n]) => `\t${escapeTargetString(k, 'go')}: ${n},`), '}'] : []),
+    ...(parsed.zIndex.length > 0 ? ['', 'var ZIndex = map[string]int{', ...parsed.zIndex.map(([k, z]) => `\t${escapeTargetString(k, 'go')}: ${z},`), '}'] : []),
+    ...(parsed.breakpoints.length > 0 ? ['', 'var BreakpointsPx = map[string]float64{', ...parsed.breakpoints.filter(([, d]) => d.nativePx !== null).map(([k, d]) => `\t${escapeTargetString(k, 'go')}: ${d.nativePx},`), '}'] : []),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function generateExtendedTokens(config, tokensDoc, tokensSha256, options = {}) {
+  const parsed = validateExtendedTokensDoc(tokensDoc, options.themes ?? {});
+  const typeName = safeTypeName(config.app_name);
+  const pkgSlug = safeKotlinPkg(config.app_name);
+  const appPrefix = safeAppPrefix(config.app_name);
+  const platforms = new Set(config.platforms);
+  const p = resolvePaths(config);
+  const outputs = [];
+
+  if (platforms.has('macos') || platforms.has('ios')) {
+    outputs.push({ relPath: `${p.apple}/Generated/SpinaTokens.generated.swift`, content: renderExtendedSwift(parsed, typeName, generatedBanner(tokensSha256, 'slash', 'tokens')) });
+  }
+  if (platforms.has('android')) {
+    outputs.push({ relPath: `${p.android}/generated/SpinaTokens.generated.kt`, content: renderExtendedKotlin(parsed, typeName, pkgSlug, generatedBanner(tokensSha256, 'slash', 'tokens')) });
+  }
+  if (platforms.has('harmony')) {
+    const h = renderExtendedHarmony(parsed, typeName, generatedBanner(tokensSha256, 'slash', 'tokens'));
+    outputs.push(
+      { relPath: `${p.harmony}/generated/SpinaTokens.generated.ets`, content: h.ets },
+      { relPath: `${p.harmony}/entry/src/main/resources/base/element/color.json`, content: h.baseColorJson },
+      { relPath: `${p.harmony}/entry/src/main/resources/dark/element/color.json`, content: h.darkColorJson },
+    );
+  }
+  if (platforms.has('windows')) {
+    outputs.push({ relPath: `${p.windows}/Generated/SpinaTokens.generated.xaml`, content: renderExtendedWinUIXaml(parsed, typeName, generatedBanner(tokensSha256, 'xml', 'tokens')) });
+  }
+  if (platforms.has('linux')) {
+    const gtkPrefix = appPrefix.replace(/-/g, '_');
+    const seenGtk = new Set();
+    const lightLines = parsed.lightColors.map(([k, c]) => {
+      const name = `${gtkPrefix}_${camelToSnake(k.replace(/-/g, '_'))}`;
+      if (seenGtk.has(name)) throw new Error(`GTK color collision: ${name}`);
+      seenGtk.add(name);
+      return `@define-color ${name} ${c.css};`;
+    });
+    const darkLines = parsed.darkColors.map(([k, c]) => {
+      const name = `${gtkPrefix}_dark_${camelToSnake(k.replace(/-/g, '_'))}`;
+      if (seenGtk.has(name)) throw new Error(`GTK light/dark color collision: ${name}`);
+      seenGtk.add(name);
+      return `@define-color ${name} ${c.css};`;
+    });
+    const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ...renderExtendedCssVars(parsed, appPrefix, { darkWindowSelector: `window.${appPrefix}-dark` })].join('\n');
+    outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
+  }
+  if (platforms.has('web')) {
+    const web = [generatedBanner(tokensSha256, 'css', 'tokens'), ...renderExtendedCssVars(parsed, appPrefix, { colorScheme: 'light dark' })].join('\n');
+    outputs.push({ relPath: `${p.web}/generated/spina-tokens.generated.css`, content: web });
+  }
+  if (platforms.has('tui')) {
+    outputs.push({ relPath: `${p.tui}/generated/spina_tokens.go`, content: renderGoTui(parsed, generatedBanner(tokensSha256, 'slash', 'tokens')) });
   }
   return outputs;
 }
