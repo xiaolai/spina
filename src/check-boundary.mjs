@@ -7,6 +7,7 @@
  *   5. External `$LEGION13_ROOT/scripts/secret_patterns.json` (exact basename, honors entry `flags`).
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_LEAK_PATTERNS_REF, resolvePaths } from './constants.mjs';
@@ -432,27 +433,42 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): zero compiled patterns in secret_patterns.json');
     return;
   }
+  // Content-addressed scan cache: identical vendored copies (e.g. repeated mermaid.min.js)
+  // are still verified byte-for-byte via SHA-256 without blind-skipping *.min.js.
+  const scanCache = new Map();
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     let buf;
     try { buf = fs.readFileSync(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
-    if (isBinaryContent(buf)) continue;
-    const text = buf.toString('utf8');
-    for (const entry of compiled) {
-      entry.rx.lastIndex = 0;
-      let matchedRealSecret = false;
-      let m;
-      while ((m = entry.rx.exec(text)) !== null) {
-        if (isSourceSecretMatch(entry, m, text)) {
-          matchedRealSecret = true;
-          break;
+    const digest = crypto.createHash('sha256').update(buf).digest('hex');
+    let matchedRule;
+    if (scanCache.has(digest)) {
+      matchedRule = scanCache.get(digest);
+    } else {
+      matchedRule = null;
+      if (!isBinaryContent(buf)) {
+        const text = buf.toString('utf8');
+        for (const entry of compiled) {
+          entry.rx.lastIndex = 0;
+          let matchedRealSecret = false;
+          let m;
+          while ((m = entry.rx.exec(text)) !== null) {
+            if (isSourceSecretMatch(entry, m, text)) {
+              matchedRealSecret = true;
+              break;
+            }
+            if (m[0].length === 0) entry.rx.lastIndex++;
+          }
+          if (matchedRealSecret) {
+            matchedRule = entry.name;
+            break;
+          }
         }
-        if (m[0].length === 0) entry.rx.lastIndex++;
       }
-      if (matchedRealSecret) {
-        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "${entry.name}" matched in ${rel}`);
-        break;
-      }
+      scanCache.set(digest, matchedRule);
+    }
+    if (matchedRule !== null) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "${matchedRule}" matched in ${rel}`);
     }
   }
 }

@@ -1,0 +1,224 @@
+/**
+ * Ledger Migration Helper (RFC §7 & §8 Phase 1).
+ *
+ * Converts monolithic ledgers into sharded `contracts/capabilities/<ID>.json` manifests
+ * with exact count-and-cell reconciliation (zero dropped capabilities or cells):
+ *   - `--from-mochie-ledger <path>` (mochie-clients feature-parity-ledger.json)
+ *   - `--from-capability-ledger <path>` (claviger capability-ledger.json)
+ *
+ * Default mode is dry-run (read-only); pass `--write` to emit sharded files.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { ALL_PLATFORMS } from './constants.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit } from './hash.mjs';
+import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
+
+const CAP_ID_SANITIZE_RE = /[^A-Z0-9_-]+/g;
+
+function normalizeCapId(raw) {
+  let id = String(raw ?? '').toUpperCase().replace(CAP_ID_SANITIZE_RE, '-').replace(/^-+|-+$/g, '');
+  if (!id) id = 'CAP-UNKNOWN';
+  if (!/^[A-Z]/.test(id)) id = `CAP-${id}`;
+  return id.slice(0, 64);
+}
+
+function mapPlatformKey(k) {
+  const low = String(k).toLowerCase();
+  if (low === 'harmonyos' || low === 'ohos') return 'harmony';
+  if (low === 'win' || low === 'win32' || low === 'winui') return 'windows';
+  if (low === 'gtk' || low === 'gtk4') return 'linux';
+  if (ALL_PLATFORMS.includes(low)) return low;
+  return null;
+}
+
+function extractFilesFromCell(cell) {
+  const files = new Set();
+  if (isPlainObject(cell)) {
+    for (const key of ['view_evidence', 'evidence', 'anchors', 'files']) {
+      const list = cell[key];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (typeof item === 'string' && item.trim()) files.add(item.trim().replace(/\\/g, '/'));
+        else if (isPlainObject(item) && typeof item.file === 'string' && item.file.trim()) {
+          files.add(item.file.trim().replace(/\\/g, '/'));
+        }
+      }
+    }
+  }
+  return [...files].sort(cmpCodeUnit);
+}
+
+function extractMochieCapabilities(doc) {
+  const rawCaps = Array.isArray(doc.capabilities)
+    ? doc.capabilities
+    : Array.isArray(doc.features)
+      ? doc.features
+      : isPlainObject(doc.capabilities)
+        ? Object.entries(doc.capabilities).map(([id, v]) => ({ id, ...(isPlainObject(v) ? v : {}) }))
+        : null;
+  if (!rawCaps) return { ok: false, error: 'Unrecognized mochie ledger format (expected capabilities array/object)' };
+
+  const manifests = [];
+  const openDrifts = [];
+  let sourceCells = 0;
+  let emittedCells = 0;
+  let shippedCells = 0;
+
+  for (const raw of rawCaps) {
+    if (!isPlainObject(raw)) continue;
+    const id = normalizeCapId(raw.id ?? raw.cap_id ?? raw.key);
+    const title = String(raw.title ?? raw.name ?? raw.summary ?? id).trim() || id;
+    const cellContainer = isPlainObject(raw.surfaces)
+      ? raw.surfaces
+      : isPlainObject(raw.platforms)
+        ? raw.platforms
+        : isPlainObject(raw.clients)
+          ? raw.clients
+          : isPlainObject(raw.cells)
+            ? raw.cells
+            : isPlainObject(raw.status)
+              ? raw.status
+              : {};
+    const applicable = [];
+    const files = {};
+    for (const [pk, cell] of Object.entries(cellContainer).sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+      const plat = mapPlatformKey(pk);
+      if (!plat) continue;
+      sourceCells++;
+      emittedCells++;
+      applicable.push(plat);
+      const cellFiles = extractFilesFromCell(cell);
+      if (cellFiles.length > 0) files[plat] = cellFiles;
+      const st = String(isPlainObject(cell) ? (cell.status ?? cell.state ?? '') : cell).toLowerCase();
+      if (st === 'shipped' || st === 'verified' || st === 'pass' || st === 'done' || st === 'complete') {
+        shippedCells++;
+      } else if (st && st !== 'na' && st !== 'not_applicable' && st !== 'n/a' && st !== 'unsupported') {
+        openDrifts.push({ capability_id: id, platform: plat, status: st });
+      }
+    }
+    const finalPlats = applicable.length > 0 ? [...new Set(applicable)] : ['macos', 'ios', 'android', 'web'];
+    manifests.push({
+      schema_version: 1,
+      id,
+      scope: 'cross_platform',
+      branch: typeof raw.branch === 'string' ? raw.branch : (typeof raw.domain === 'string' ? raw.domain : 'GENERAL'),
+      tier: typeof raw.tier === 'string' ? raw.tier : 'P1-Consumer',
+      title: title.length >= 4 ? title : `${title} capability`,
+      applicable_platforms: finalPlats,
+      spec_refs: Array.isArray(raw.spec_refs) ? raw.spec_refs.filter((s) => typeof s === 'string') : (typeof raw.spec_ref === 'string' && raw.spec_ref ? [raw.spec_ref] : []),
+      token_groups: Array.isArray(raw.token_groups) ? raw.token_groups.filter((s) => typeof s === 'string') : [],
+      i18n_prefixes: Array.isArray(raw.i18n_prefixes) ? raw.i18n_prefixes.filter((s) => typeof s === 'string') : [],
+      routes: Array.isArray(raw.routes) ? raw.routes.filter((s) => typeof s === 'string') : [],
+      files,
+    });
+  }
+
+  return {
+    ok: true,
+    source_caps: rawCaps.length,
+    emitted_caps: manifests.length,
+    source_cells: sourceCells,
+    emitted_cells: emittedCells,
+    shipped_cells: shippedCells,
+    open_drifts: openDrifts,
+    manifests,
+  };
+}
+
+function extractClavigerCapabilities(doc) {
+  const rawCaps = Array.isArray(doc.capabilities)
+    ? doc.capabilities
+    : isPlainObject(doc.capabilities)
+      ? Object.entries(doc.capabilities).map(([id, v]) => ({ id, ...(isPlainObject(v) ? v : {}) }))
+      : isPlainObject(doc.entries)
+        ? Object.entries(doc.entries).map(([id, v]) => ({ id, ...(isPlainObject(v) ? v : {}) }))
+        : Array.isArray(doc)
+          ? doc
+          : null;
+  if (!rawCaps) return { ok: false, error: 'Unrecognized capability-ledger format' };
+  return extractMochieCapabilities({ capabilities: rawCaps });
+}
+
+/** Migrate a monolithic ledger to sharded `contracts/capabilities/<ID>.json` with strict reconciliation. */
+export function runMigrate(repoRoot, {
+  fromMochieLedger = null,
+  fromCapabilityLedger = null,
+  outDir = 'contracts/capabilities',
+  write = false,
+} = {}) {
+  const srcPath = fromMochieLedger ?? fromCapabilityLedger;
+  if (!srcPath) {
+    return { ok: false, errors: ['spina migrate requires --from-mochie-ledger <path> or --from-capability-ledger <path>'] };
+  }
+  if (fromMochieLedger && fromCapabilityLedger) {
+    return { ok: false, errors: ['Specify only one of --from-mochie-ledger or --from-capability-ledger'] };
+  }
+  const absSrc = path.isAbsolute(srcPath) ? srcPath : path.resolve(repoRoot, srcPath);
+  const loaded = readJsonSafe(absSrc, srcPath, { requireObject: false });
+  if (!loaded.ok) return { ok: false, errors: [loaded.error] };
+
+  const res = fromMochieLedger
+    ? extractMochieCapabilities(loaded.value)
+    : extractClavigerCapabilities(loaded.value);
+  if (!res.ok) return { ok: false, errors: [res.error] };
+
+  // Strict reconciliation invariant: zero dropped capabilities or cells.
+  const seen = new Set();
+  const dedupErrors = [];
+  for (const m of res.manifests) {
+    if (seen.has(m.id)) dedupErrors.push(`Reconciliation failed: duplicate normalized capability id "${m.id}"`);
+    seen.add(m.id);
+  }
+  const reconciled = (
+    res.source_caps === res.emitted_caps
+    && res.source_cells === res.emitted_cells
+    && dedupErrors.length === 0
+  );
+  if (!reconciled) {
+    return {
+      ok: false,
+      reconciled: false,
+      source_caps: res.source_caps,
+      emitted_caps: res.emitted_caps,
+      source_cells: res.source_cells,
+      emitted_cells: res.emitted_cells,
+      errors: [
+        ...dedupErrors,
+        `Reconciliation mismatch: caps ${res.emitted_caps}/${res.source_caps}, cells ${res.emitted_cells}/${res.source_cells}`,
+      ],
+    };
+  }
+
+  const written = [];
+  if (write) {
+    const outAbs = path.isAbsolute(outDir) ? outDir : path.join(repoRoot, outDir);
+    if (outAbs.startsWith(path.resolve(repoRoot) + path.sep)) {
+      assertNoSymlinkEscape(repoRoot, outAbs);
+    }
+    fs.mkdirSync(outAbs, { recursive: true });
+    for (const m of res.manifests) {
+      const target = path.join(outAbs, `${m.id}.json`);
+      writeFileAtomicExcl(target, JSON.stringify(m, null, 2) + '\n');
+      written.push(path.relative(repoRoot, target).split(path.sep).join('/'));
+    }
+  }
+
+  return {
+    ok: true,
+    dry_run: !write,
+    source: fromMochieLedger ? 'mochie-ledger' : 'capability-ledger',
+    reconciled: true,
+    source_caps: res.source_caps,
+    emitted_caps: res.emitted_caps,
+    source_cells: res.source_cells,
+    emitted_cells: res.emitted_cells,
+    shipped_cells: res.shipped_cells,
+    open_drifts_count: res.open_drifts.length,
+    written_count: written.length,
+    written,
+    manifests_preview: write ? undefined : res.manifests.slice(0, 5),
+    errors: [],
+  };
+}

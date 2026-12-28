@@ -23,6 +23,10 @@ import { buildAbi, verifyAbi } from '../src/abi.mjs';
 import { runImpact } from '../src/impact.mjs';
 import { getEvidenceStatus } from '../src/evidence.mjs';
 import { CHECK_EXPLAIN, runReviewSnapshot } from '../src/review-snapshot.mjs';
+import { buildOwnershipGraph, serializeOwnershipSummary } from '../src/ownership.mjs';
+import { runClassify } from '../src/classify.mjs';
+import { projectJournal, recordJournalEvent, runDrift } from '../src/journal.mjs';
+import { runMigrate } from '../src/migrate.mjs';
 
 const COMMANDS = {
   init: {
@@ -33,7 +37,17 @@ const COMMANDS = {
   adopt: { flags: { '--dry-run': 'dryRun', '--write': 'write', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
   gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
+  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  ownership: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode' }, positional: 'none' },
+  classify: { flags: { '--json': 'json', '--working-tree': 'workingTree' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head' }, positional: 'none' },
+  record: {
+    flags: { '--json': 'json', '--dry-run': 'dryRun', '--permanent': 'permanent', '--no-working-tree': 'noWorkingTree' },
+    values: { '--dir': 'dir', '--base': 'base', '--head': 'head', '--kind': 'kind', '--summary': 'summary', '--caps': 'caps', '--platforms': 'platforms', '--closes': 'closes', '--os-boundary': 'osBoundary', '--review-by': 'reviewBy', '--approver': 'approver', '--tracking-ref': 'trackingRef', '--evidence-hash': 'evidenceHash' },
+    positional: 'none',
+  },
+  project: { flags: { '--json': 'json', '--write-cache': 'writeCache' }, values: { '--dir': 'dir', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  drift: { flags: { '--json': 'json', '--emit-worklist': 'emitWorklist' }, values: { '--dir': 'dir', '--out': 'out', '--mode': 'mode', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  migrate: { flags: { '--json': 'json', '--dry-run': 'dryRun', '--write': 'write' }, values: { '--dir': 'dir', '--from-mochie-ledger': 'fromMochieLedger', '--from-capability-ledger': 'fromCapabilityLedger', '--out-dir': 'outDir' }, positional: 'none' },
   impact: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head' }, positional: 'none' },
   diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   upgrade: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--pin': 'pin', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
@@ -97,7 +111,13 @@ Usage:
                     [--with-hooks] [--dry-run] [--json]
   spina adopt [--dir <p>] [--dry-run | --write] [--json]
   spina gen [--check] [--dry-run] [--dir <p>] [--json]
-  spina check [--mode dev|release] [--changed-only --base <ref>] [--only <csv>] [--explain] [--evidence-receipts <file>] [--receipt <file>] [--dir <p>] [--json]
+  spina check [--mode dev|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--json]
+  spina ownership [--mode dev|release] [--dir <p>] [--json]
+  spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--json]
+  spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--json]
+  spina project [--receipts <path>] [--faber-evidence <path>] [--write-cache] [--dir <p>] [--json]
+  spina drift [--emit-worklist] [--out <file>] [--mode dev|release] [--receipts <path>] [--faber-evidence <path>] [--dir <p>] [--json]
+  spina migrate (--from-mochie-ledger <path> | --from-capability-ledger <path>) [--out-dir <dir>] [--dry-run | --write] [--dir <p>] [--json]
   spina impact --base <ref> [--head <ref>] [--dir <p>] [--json]
   spina platform list|add <p...>|remove <p...> [--dir <p>] [--json]   (alias: add-platform)
   spina adaptive init [--compact-height-max <240..720>] | status [--dir <p>] [--json]
@@ -250,7 +270,15 @@ function main() {
     if (mode === 'release' && opts.changedOnly) { failUsage('--changed-only is forbidden in --mode release (release checks stay full-repo fail-closed)', opts.json); return; }
     if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
     if (opts.changedOnly && opts.receipt) { failUsage('--receipt cannot be combined with --changed-only (scoped checks cannot emit full-repo receipts)', opts.json); return; }
-    const res = runCheck(dir, { mode, changedOnly: Boolean(opts.changedOnly), base: opts.base ?? null, evidenceReceiptsPath: opts.evidenceReceipts ?? null });
+    const res = runCheck(dir, {
+      mode,
+      changedOnly: Boolean(opts.changedOnly),
+      base: opts.base ?? null,
+      head: opts.head ?? 'HEAD',
+      evidenceReceiptsPath: opts.evidenceReceipts ?? null,
+      receiptsPath: opts.receipts ?? null,
+      faberEvidencePath: opts.faberEvidence ?? null,
+    });
     const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     if (onlySet) {
       for (const [k, v] of Object.entries(res.invariants)) {
@@ -335,6 +363,84 @@ function main() {
   if (fullCmd === 'ratchet status') { const res = ratchetStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK ratchet ${res.ratchet_file ?? '(none)'} ok=${res.summary.ok} tightenable=${res.summary.tightenable} over=${res.summary.over_cap} gone=${res.summary.gone} reclaimable=${res.summary.reclaimable_loc}`)); return; }
   if (fullCmd === 'ratchet tighten') { const res = ratchetTighten(dir, { dryRun: Boolean(opts.dryRun) }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet tighten lowered=${res.lowered.length} removed=${res.removed.length} unchanged=${res.unchanged_count}`)); return; }
   if (fullCmd === 'diff') { const res = runDiff(dir); emit(fullCmd, opts, res, () => console.log(`OK diff (${res.app_name}) lock=${res.lock_spina_version ?? 'none'} ` + Object.entries(res.summary).map(([k, v]) => `${k}=${v}`).join(' '))); return; }
+  if (fullCmd === 'ownership') {
+    const cfgR = loadSpinaConfig(dir);
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const res = serializeOwnershipSummary(buildOwnershipGraph(dir, cfgR.config, { mode: opts.mode ?? 'dev' }));
+    emit(fullCmd, opts, res, () => console.log(`OK ownership caps=${res.counts.capabilities} mapped=${res.counts.capability_mapped} shared=${res.counts.shared_primitive} unmapped=${res.counts.unmapped} orphans=${res.counts.orphan_ui_file}`));
+    return;
+  }
+  if (fullCmd === 'classify') {
+    if (!opts.base) { failUsage('spina classify requires --base <ref>', opts.json); return; }
+    const cfgR = loadSpinaConfig(dir);
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const res = runClassify(dir, cfgR.config, { base: opts.base, head: opts.head ?? 'HEAD', includeWorkingTree: Boolean(opts.workingTree) });
+    emit(fullCmd, opts, res, () => console.log(`OK classify files=${res.files.length} ui_change=${res.has_ui_change} obligations=${res.obligations.length}`));
+    return;
+  }
+  if (fullCmd === 'record') {
+    if (!opts.base || !opts.summary) { failUsage('spina record requires --base <ref> and --summary "..."', opts.json); return; }
+    const cfgR = loadSpinaConfig(dir);
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const csv = (v) => v ? v.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    const evidenceRefs = {};
+    if (opts.evidenceHash) {
+      for (const pair of csv(opts.evidenceHash)) {
+        const eq = pair.indexOf('=');
+        if (eq > 0) evidenceRefs[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+      }
+    }
+    const res = recordJournalEvent(dir, cfgR.config, {
+      base: opts.base,
+      head: opts.head ?? 'HEAD',
+      includeWorkingTree: !opts.noWorkingTree,
+      kind: opts.kind ?? 'ui_change',
+      summary: opts.summary,
+      capabilityIds: opts.caps ? csv(opts.caps) : null,
+      originPlatforms: opts.platforms ? csv(opts.platforms) : null,
+      closesEvents: csv(opts.closes),
+      osBoundary: opts.osBoundary ?? null,
+      permanent: Boolean(opts.permanent),
+      reviewBy: opts.reviewBy ?? null,
+      approver: opts.approver ?? null,
+      evidenceRefs,
+      trackingRef: opts.trackingRef ?? null,
+      dryRun: Boolean(opts.dryRun),
+    });
+    emit(fullCmd, opts, res, () => console.log(`${res.idempotent_skip ? 'IDEMPOTENT' : res.dry_run ? 'DRY-RUN' : 'OK'} record ${res.path}`));
+    return;
+  }
+  if (fullCmd === 'project') {
+    const cfgR = loadSpinaConfig(dir);
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const res = projectJournal(dir, cfgR.config, { receiptsPath: opts.receipts ?? null, faberEvidencePath: opts.faberEvidence ?? null, writeCache: Boolean(opts.writeCache) });
+    emit(fullCmd, opts, res, () => console.log(`OK project events=${res.event_count} open=${res.counts.open_obligations} closed=${res.counts.closed_obligations} overdue=${res.counts.overdue_obligations}`));
+    return;
+  }
+  if (fullCmd === 'drift') {
+    const cfgR = loadSpinaConfig(dir);
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const res = runDrift(dir, cfgR.config, {
+      emitWorklist: Boolean(opts.emitWorklist),
+      outPath: opts.out ?? null,
+      mode: opts.mode ?? 'dev',
+      receiptsPath: opts.receipts ?? null,
+      faberEvidencePath: opts.faberEvidence ?? null,
+    });
+    emit(fullCmd, opts, res, () => console.log(`OK drift open=${res.worklist.counts.open_obligations} overdue=${res.worklist.counts.overdue_obligations}${res.out_path ? ` -> ${res.out_path}` : ''}`));
+    return;
+  }
+  if (fullCmd === 'migrate') {
+    if (opts.dryRun && opts.write) { failUsage('--dry-run and --write are mutually exclusive', opts.json); return; }
+    const res = runMigrate(dir, {
+      fromMochieLedger: opts.fromMochieLedger ?? null,
+      fromCapabilityLedger: opts.fromCapabilityLedger ?? null,
+      outDir: opts.outDir ?? 'contracts/capabilities',
+      write: Boolean(opts.write),
+    });
+    emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} migrate ${res.source} caps=${res.emitted_caps}/${res.source_caps} cells=${res.emitted_cells}/${res.source_cells} open_drifts=${res.open_drifts_count}`));
+    return;
+  }
   if (fullCmd === 'impact') {
     if (!opts.base) { failUsage('spina impact requires --base <ref>', opts.json); return; }
     const res = runImpact(dir, { base: opts.base, head: opts.head ?? 'HEAD' });

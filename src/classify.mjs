@@ -1,0 +1,973 @@
+/**
+ * 4-Stage Deterministic UI/UX Change Classifier (RFC §4.2).
+ *
+ * Stage 1: Ownership Graph Lookup (fail closed on ERR_UNMAPPED_SURFACE_FILE)
+ * Stage 2: Deterministic Non-UI Path Classification (auto-exempt test/gen/docs/journal/lockfile)
+ * Stage 3: Language-Aware State-Machine Normalization (TS 5.9.3 AST, CSS/XML/PO/JSON, lexer.mjs)
+ *          — ZERO regex semantic AST parsing!
+ * Stage 4: Taxonomy & Fail-Closed Obligation Emission (behavior_unproven => tracked UI change)
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import {
+  ALL_PLATFORMS,
+  DEFAULT_PATHS,
+  TUI_EXEMPT_TOKEN_GROUPS,
+  resolvePaths,
+} from './constants.mjs';
+import { cmpCodeUnit } from './hash.mjs';
+import { langForPath, stripComments } from './lexer.mjs';
+import { cleanGitEnv } from './lifecycle.mjs';
+import {
+  buildOwnershipGraph,
+  getPlatformModality,
+  isExternalLockfile,
+  isGeneratedManagedPath,
+  isTestOnlyPath,
+} from './ownership.mjs';
+import { isPixelOnlyTuiExempt } from './ui-bookkeeping.mjs';
+import { isPlainObject } from './utils.mjs';
+
+const require = createRequire(import.meta.url);
+let cachedTs = null;
+function loadTs() {
+  if (!cachedTs) cachedTs = require('./vendor/typescript.cjs');
+  return cachedTs;
+}
+
+const JS_TS_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const ETS_EXT_RE = /\.ets$/i;
+const CSS_EXT_RE = /\.css$/i;
+const XML_EXT_RE = /\.(?:xml|xaml|resw|axaml)$/i;
+const PO_EXT_RE = /\.po$/i;
+const JSON_EXT_RE = /\.(?:json|xcstrings)$/i;
+const CODE_NORM_EXT_RE = /\.(?:swift|kt|kts|ets|cs|rs|go|c|cc|cpp|h|hpp|m|mm|java)$/i;
+const TUI_EXEMPT_SET = new Set(TUI_EXEMPT_TOKEN_GROUPS);
+
+function normPosix(rel) {
+  return path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
+}
+
+function resolveCommit(repoRoot, ref, label, env) {
+  if (typeof ref !== 'string' || ref.trim() === '' || ref.startsWith('-')) {
+    return { ok: false, error: `Invalid ${label} ref: ${JSON.stringify(ref)}` };
+  }
+  try {
+    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', `${ref}^{commit}`], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    return { ok: Boolean(sha), sha, error: sha ? null : `Could not resolve ${label} ref: ${ref}` };
+  } catch (err) {
+    return { ok: false, error: `Invalid ${label} ref "${ref}": ${(err.stderr || err.message).toString().trim()}` };
+  }
+}
+
+function readGitBlob(repoRoot, ref, rel, env) {
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', ref, '--', rel], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const rec = out.split('\0').find(Boolean);
+    if (!rec) return { exists: false, text: null };
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx === -1) return { exists: false, text: null };
+    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+      return { exists: true, text: null, nonRegular: true };
+    }
+    const text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], {
+      env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { exists: true, text };
+  } catch {
+    return { exists: false, text: null };
+  }
+}
+
+function readWorkingTreeFile(repoRoot, rel) {
+  const abs = path.join(repoRoot, rel);
+  try {
+    const st = fs.lstatSync(abs);
+    if (!st.isFile()) return { exists: false, text: null };
+    return { exists: true, text: fs.readFileSync(abs, 'utf8') };
+  } catch {
+    return { exists: false, text: null };
+  }
+}
+
+/** Collect diff entries `{ status, path }` via `git diff --no-renames --name-status -z`. */
+function collectGitDiffEntries(repoRoot, baseSha, headSha, includeWorkingTree, env) {
+  const raw = execFileSync(
+    'git',
+    ['-C', repoRoot, '-c', 'diff.relative=false', 'diff', '--no-relative', '--no-renames', '--name-status', '-z', baseSha, headSha, '--', '.'],
+    { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let gitPrefix = '';
+  try {
+    gitPrefix = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-prefix'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).replace(/\r?\n$/, '');
+  } catch {}
+  const strip = (p) => {
+    if (!gitPrefix) return p;
+    return p.startsWith(gitPrefix) ? p.slice(gitPrefix.length) : null;
+  };
+  const map = new Map();
+  const parts = raw.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const st = parts[i];
+    const rel = strip(parts[i + 1]);
+    if (!st || !rel) continue;
+    map.set(normPosix(rel), st[0]);
+  }
+  if (includeWorkingTree) {
+    const stRaw = execFileSync(
+      'git',
+      ['-C', repoRoot, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'],
+      { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    const sp = stRaw.split('\0');
+    for (let i = 0; i < sp.length; i++) {
+      const ent = sp[i];
+      if (!ent || ent.length < 4) continue;
+      const code = ent.slice(0, 2);
+      const rawP = ent.slice(3);
+      if ((code.includes('R') || code.includes('C')) && i + 1 < sp.length) i++;
+      const rel = strip(rawP);
+      if (!rel) continue;
+      const nr = normPosix(rel);
+      const existsNow = fs.existsSync(path.join(repoRoot, nr));
+      if (code === '??') {
+        if (!map.has(nr)) map.set(nr, 'A');
+      } else if (!existsNow) {
+        if (map.get(nr) === 'A') map.delete(nr);
+        else map.set(nr, 'D');
+      } else if (!map.has(nr)) {
+        map.set(nr, 'M');
+      }
+    }
+  }
+  return [...map.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0])).map(([p, status]) => ({ path: p, status }));
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3 Language-Aware State-Machine Normalizers (zero regex AST parsing)
+// ---------------------------------------------------------------------------
+
+/** Canonical sorted-key JSON serializer. */
+export function canonicalJsonString(val) {
+  if (Array.isArray(val)) return `[${val.map(canonicalJsonString).join(',')}]`;
+  if (isPlainObject(val)) {
+    const keys = Object.keys(val).sort(cmpCodeUnit);
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonString(val[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(val);
+}
+
+/** String-preserving whitespace normalizer over comment-stripped source text. */
+export function collapseWhitespacePreservingStrings(src, { lang = 'c' } = {}) {
+  const tokens = [];
+  const n = src.length;
+  let i = 0;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v') {
+      i++;
+      continue;
+    }
+    // Rust raw strings `r#"..."#` / `br#"..."#`
+    if (lang === 'rust' && (ch === 'r' || (ch === 'b' && src[i + 1] === 'r'))) {
+      let j = ch === 'b' ? i + 2 : i + 1;
+      let hashes = 0;
+      while (j < n && src[j] === '#') { hashes++; j++; }
+      if (src[j] === '"') {
+        const close = '"' + '#'.repeat(hashes);
+        const end = src.indexOf(close, j + 1);
+        const sliceEnd = end === -1 ? n : end + close.length;
+        tokens.push(src.slice(i, sliceEnd));
+        i = sliceEnd;
+        continue;
+      }
+    }
+    // Swift raw strings `#"..."#`
+    if (lang === 'swift' && ch === '#') {
+      let j = i;
+      while (j < n && src[j] === '#') j++;
+      if (src[j] === '"') {
+        const isMulti = src.startsWith('"""', j) && (src[j + 3] === '\n' || src[j + 3] === '\r');
+        const openLen = isMulti ? 3 : 1;
+        const close = '"'.repeat(openLen) + '#'.repeat(j - i);
+        const end = src.indexOf(close, j + openLen);
+        const sliceEnd = end === -1 ? n : end + close.length;
+        tokens.push(src.slice(i, sliceEnd));
+        i = sliceEnd;
+        continue;
+      }
+    }
+    // Swift/Kotlin triple-quoted strings
+    if ((lang === 'swift' || lang === 'kotlin') && src.startsWith('"""', i)) {
+      const end = src.indexOf('"""', i + 3);
+      const sliceEnd = end === -1 ? n : end + 3;
+      tokens.push(src.slice(i, sliceEnd));
+      i = sliceEnd;
+      continue;
+    }
+    // C# verbatim strings `@"..."`
+    if (ch === '@' && src[i + 1] === '"') {
+      const start = i;
+      i += 2;
+      while (i < n) {
+        if (src[i] === '"' && src[i + 1] === '"') { i += 2; continue; }
+        if (src[i++] === '"') break;
+      }
+      tokens.push(src.slice(start, i));
+      continue;
+    }
+    // Quoted or backtick strings
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const q = ch;
+      const start = i++;
+      while (i < n) {
+        if (q !== '`' && src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        if (q === '`' && lang === 'js' && src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        if (src[i++] === q) break;
+      }
+      tokens.push(src.slice(start, i));
+      continue;
+    }
+    // Identifier / number word
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_$]/.test(src[i])) i++;
+      tokens.push(src.slice(start, i));
+      continue;
+    }
+    tokens.push(ch);
+    i++;
+  }
+  return tokens.join('\x1f');
+}
+
+/** State-machine CSS normalizer: strips comments & insignificant whitespace; preserves strings/selectors/values. */
+export function normalizeCss(src) {
+  const tokens = [];
+  const n = src.length;
+  let i = 0;
+  let pendingSpace = false;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i += 2;
+      pendingSpace = true;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f') {
+      i++;
+      pendingSpace = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      const start = i++;
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        if (src[i++] === q) break;
+      }
+      if (pendingSpace && tokens.length > 0 && !/[:;,{}()>+~]$/.test(tokens[tokens.length - 1])) tokens.push(' ');
+      tokens.push(src.slice(start, i));
+      pendingSpace = false;
+      continue;
+    }
+    if (ch === '{' || ch === '}' || ch === ':' || ch === ';' || ch === ',' || ch === '(' || ch === ')') {
+      if (ch === ';' && tokens[tokens.length - 1] === ';') { i++; pendingSpace = false; continue; }
+      tokens.push(ch);
+      pendingSpace = false;
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < n && !/[\s{}:;,()"']/.test(src[i]) && !(src[i] === '/' && src[i + 1] === '*')) i++;
+    const word = src.slice(start, i);
+    if (pendingSpace && tokens.length > 0 && !/[:;,{}()]$/.test(tokens[tokens.length - 1])) {
+      tokens.push(' ');
+    }
+    tokens.push(word);
+    pendingSpace = false;
+  }
+  return tokens.join('').trim();
+}
+
+/** State-machine XML/XAML/resw normalizer: strips comments & inter-tag whitespace, sorts attributes. */
+export function normalizeXml(src) {
+  const parts = [];
+  const n = src.length;
+  let i = 0;
+  const parseAttrs = (raw) => {
+    const attrs = [];
+    let k = 0;
+    while (k < raw.length) {
+      while (k < raw.length && /\s/.test(raw[k])) k++;
+      if (k >= raw.length) break;
+      const nameStart = k;
+      while (k < raw.length && !/[\s=/>]/.test(raw[k])) k++;
+      const name = raw.slice(nameStart, k);
+      while (k < raw.length && /\s/.test(raw[k])) k++;
+      if (raw[k] !== '=') { if (name) attrs.push(name); continue; }
+      k++;
+      while (k < raw.length && /\s/.test(raw[k])) k++;
+      let val = '';
+      if (raw[k] === '"' || raw[k] === "'") {
+        const q = raw[k++];
+        const vStart = k;
+        while (k < raw.length && raw[k] !== q) k++;
+        val = raw.slice(vStart, k);
+        if (k < raw.length) k++;
+      } else {
+        const vStart = k;
+        while (k < raw.length && !/[\s>]/.test(raw[k])) k++;
+        val = raw.slice(vStart, k);
+      }
+      attrs.push(`${name}=${JSON.stringify(val)}`);
+    }
+    return attrs.sort(cmpCodeUnit).join(' ');
+  };
+  while (i < n) {
+    if (src.startsWith('<!--', i)) {
+      const end = src.indexOf('-->', i + 4);
+      i = end === -1 ? n : end + 3;
+      continue;
+    }
+    if (src.startsWith('<![CDATA[', i)) {
+      const end = src.indexOf(']]>', i + 9);
+      const body = src.slice(i + 9, end === -1 ? n : end);
+      parts.push(`CDATA:${JSON.stringify(body)}`);
+      i = end === -1 ? n : end + 3;
+      continue;
+    }
+    if (src.startsWith('<?', i)) {
+      const end = src.indexOf('?>', i + 2);
+      const body = src.slice(i + 2, end === -1 ? n : end).trim().replace(/\s+/g, ' ');
+      parts.push(`PI:${body}`);
+      i = end === -1 ? n : end + 2;
+      continue;
+    }
+    if (src[i] === '<') {
+      let j = i + 1;
+      let quote = null;
+      while (j < n) {
+        const c = src[j];
+        if (quote) { if (c === quote) quote = null; }
+        else if (c === '"' || c === "'") quote = c;
+        else if (c === '>') break;
+        j++;
+      }
+      const inside = src.slice(i + 1, j).trim();
+      i = j < n ? j + 1 : n;
+      if (inside.startsWith('/')) {
+        parts.push(`</${inside.slice(1).trim()}>`);
+      } else {
+        const selfClose = inside.endsWith('/');
+        const body = selfClose ? inside.slice(0, -1).trim() : inside;
+        const spIdx = body.search(/\s/);
+        const tag = spIdx === -1 ? body : body.slice(0, spIdx);
+        const attrStr = spIdx === -1 ? '' : parseAttrs(body.slice(spIdx + 1));
+        parts.push(`<${tag}${attrStr ? ' ' + attrStr : ''}${selfClose ? '/' : ''}>`);
+      }
+      continue;
+    }
+    const nextLt = src.indexOf('<', i);
+    const text = src.slice(i, nextLt === -1 ? n : nextLt);
+    i = nextLt === -1 ? n : nextLt;
+    if (text.trim() !== '') {
+      parts.push(`T:${JSON.stringify(text)}`);
+    }
+  }
+  return parts.join('\n');
+}
+
+/** State-machine gettext PO normalizer (ignores `#` comments and line-number refs). */
+export function normalizePo(src) {
+  const entries = [];
+  let cur = {};
+  let activeKey = null;
+  const flush = () => {
+    if (cur.msgid !== undefined || cur.msgstr !== undefined || cur['msgstr[0]'] !== undefined) {
+      entries.push(canonicalJsonString(cur));
+    }
+    cur = {};
+    activeKey = null;
+  };
+  const decodePoStr = (quoted) => {
+    try { return JSON.parse(quoted); } catch { return quoted; }
+  };
+  for (const rawLine of src.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) { flush(); continue; }
+    if (line.startsWith('#')) continue;
+    if (line.startsWith('"')) {
+      if (activeKey) cur[activeKey] = (cur[activeKey] ?? '') + decodePoStr(line);
+      continue;
+    }
+    const sp = line.search(/\s/);
+    if (sp === -1) continue;
+    const kw = line.slice(0, sp);
+    const rest = line.slice(sp).trim();
+    if (kw === 'msgctxt' || kw === 'msgid' || kw === 'msgid_plural' || kw === 'msgstr' || kw.startsWith('msgstr[')) {
+      activeKey = kw;
+      cur[kw] = decodePoStr(rest);
+    }
+  }
+  flush();
+  return entries.sort(cmpCodeUnit).join('\n');
+}
+
+/**
+ * Pure-JS TS 5.9.3 AST normalizer for JS/TS/TSX/JSX/MJS/CJS.
+ * Drops comments, whitespace, formatting, type-only imports/exports/declarations/annotations,
+ * and canonically sorts runtime import declarations while preserving statement execution order.
+ * Returns `{ normalized, runtimeExports, fallbackUsed }`.
+ */
+export function normalizeJsTs(rel, src) {
+  const ts = loadTs();
+  const lower = rel.toLowerCase();
+  const kind = lower.endsWith('.tsx')
+    ? ts.ScriptKind.TSX
+    : lower.endsWith('.jsx')
+      ? ts.ScriptKind.JSX
+      : /\.(?:[cm]?js)$/.test(lower)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, kind);
+  if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
+    // Fail closed via comment-stripped string-preserving normalizer when syntax cannot cleanly parse.
+    return {
+      normalized: collapseWhitespacePreservingStrings(stripComments(src, { lang: 'js' }), { lang: 'js' }),
+      runtimeExports: new Set(),
+      fallbackUsed: true,
+    };
+  }
+
+  const runtimeExports = new Set();
+  const hasModifier = (node, syntaxKind) => (
+    ts.canHaveModifiers(node) && Boolean(ts.getModifiers(node)?.some((m) => m.kind === syntaxKind))
+  );
+
+  const normalizeImportDecl = (node) => {
+    if (!ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const spec = node.moduleSpecifier.text;
+    const clause = node.importClause;
+    if (clause?.isTypeOnly) return null;
+    if (!clause) return `import ${JSON.stringify(spec)}`;
+    const parts = [];
+    if (clause.name) parts.push(`default:${clause.name.text}`);
+    if (clause.namedBindings) {
+      if (ts.isNamespaceImport(clause.namedBindings)) {
+        parts.push(`*:${clause.namedBindings.name.text}`);
+      } else if (ts.isNamedImports(clause.namedBindings)) {
+        const elems = [];
+        for (const el of clause.namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          elems.push(el.propertyName ? `${el.propertyName.text}->${el.name.text}` : el.name.text);
+        }
+        if (elems.length === 0 && !clause.name) return null;
+        if (elems.length > 0) parts.push(`{${elems.sort(cmpCodeUnit).join(',')}}`);
+      }
+    }
+    if (parts.length === 0) return null;
+    return `import ${parts.join(',')} from ${JSON.stringify(spec)}`;
+  };
+
+  const serializeNode = (node) => {
+    if (!node) return '';
+    if (
+      ts.isTypeAliasDeclaration(node)
+      || ts.isInterfaceDeclaration(node)
+      || ts.isTypeParameterDeclaration(node)
+      || ts.isTypeNode(node)
+      || hasModifier(node, ts.SyntaxKind.DeclareKeyword)
+      || (ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword)
+    ) {
+      return '';
+    }
+    if (ts.isImportDeclaration(node)) return normalizeImportDecl(node) ?? '';
+    if (ts.isExportDeclaration(node)) {
+      if (node.isTypeOnly) return '';
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        const elems = [];
+        for (const el of node.exportClause.elements) {
+          if (el.isTypeOnly) continue;
+          runtimeExports.add(el.name.text);
+          elems.push(el.propertyName ? `${el.propertyName.text}->${el.name.text}` : el.name.text);
+        }
+        if (elems.length === 0) return '';
+        const spec = node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+          ? ` from ${JSON.stringify(node.moduleSpecifier.text)}`
+          : '';
+        return `export {${elems.sort(cmpCodeUnit).join(',')}}${spec}`;
+      }
+      if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        return `export * from ${JSON.stringify(node.moduleSpecifier.text)}`;
+      }
+    }
+    if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly) return '';
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node)) {
+      return serializeNode(node.expression);
+    }
+    if (ts.isNonNullExpression(node)) {
+      return serializeNode(node.expression);
+    }
+    if (ts.isExportAssignment(node)) {
+      runtimeExports.add('default');
+    } else if (hasModifier(node, ts.SyntaxKind.ExportKeyword)) {
+      if (hasModifier(node, ts.SyntaxKind.DefaultKeyword)) runtimeExports.add('default');
+      if (ts.isVariableStatement(node)) {
+        for (const d of node.declarationList.declarations) {
+          if (ts.isIdentifier(d.name)) runtimeExports.add(d.name.text);
+        }
+      } else if (node.name && ts.isIdentifier(node.name)) {
+        runtimeExports.add(node.name.text);
+      }
+    }
+    if (ts.isIdentifier(node)) return `I(${node.text})`;
+    if (ts.isPrivateIdentifier(node)) return `PI(${node.text})`;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return `S(${JSON.stringify(node.text)})`;
+    if (ts.isNumericLiteral(node)) return `N(${node.text})`;
+    if (ts.isBigIntLiteral(node)) return `BI(${node.text})`;
+    if (ts.isRegularExpressionLiteral(node)) return `RX(${node.text})`;
+    if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      return `T(${node.kind}:${JSON.stringify(node.text)})`;
+    }
+    if (ts.isJsxText(node)) {
+      if (node.containsOnlyTriviaWhiteSpaces) return '';
+      return `JT(${JSON.stringify(node.text)})`;
+    }
+    const children = [];
+    const skipTypeChildren = (child) => {
+      if (ts.isTypeNode(child) || ts.isTypeParameterDeclaration(child)) return false;
+      if (ts.isHeritageClause(child) && child.token === ts.SyntaxKind.ImplementsKeyword) return false;
+      if (child.kind === ts.SyntaxKind.ExclamationToken && ts.isParameter(node)) return false;
+      if (child.kind === ts.SyntaxKind.QuestionToken && (ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isPropertySignature(node))) {
+        return true;
+      }
+      return true;
+    };
+    const kids = node.getChildren(sf);
+    if (kids.length === 0) {
+      return `K(${node.kind}:${node.getText(sf)})`;
+    }
+    // Emit AST-semantic child list ignoring SyntaxList wrappers, type nodes, and trivia tokens.
+    const emitSub = (ch) => {
+      if (ch.kind === ts.SyntaxKind.TypeReference || ts.isTypeNode(ch) || ts.isTypeParameterDeclaration(ch)) return;
+      if (ch.kind === ts.SyntaxKind.SyntaxList) {
+        for (const sub of ch.getChildren(sf)) emitSub(sub);
+        return;
+      }
+      if (ch.kind === ts.SyntaxKind.ColonToken && (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isFunctionLikeDeclaration(node) || ts.isPropertyDeclaration(node))) return;
+      if (ch.kind === ts.SyntaxKind.LessThanToken && (ts.isCallExpression(node) || ts.isNewExpression(node)) && node.typeArguments?.length) return;
+      if (ch.kind === ts.SyntaxKind.GreaterThanToken && (ts.isCallExpression(node) || ts.isNewExpression(node)) && node.typeArguments?.length) return;
+      if (node.typeArguments && ch.pos >= node.typeArguments.pos && ch.end <= node.typeArguments.end) return;
+      if (ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isFunctionLikeDeclaration(node)) {
+        if (node.type && ch.pos >= node.type.pos && ch.end <= node.type.end) return;
+      }
+      if (!skipTypeChildren(ch)) return;
+      if (ch.kind === ts.SyntaxKind.SemicolonToken) return;
+      const s = serializeNode(ch);
+      if (s) children.push(s);
+    };
+    for (const k of kids) emitSub(k);
+    if (children.length === 0) return '';
+    return `${node.kind}[${children.join(',')}]`;
+  };
+
+  const imports = [];
+  const body = [];
+  for (const st of sf.statements) {
+    if (ts.isImportDeclaration(st)) {
+      const imp = normalizeImportDecl(st);
+      if (imp) imports.push(imp);
+      continue;
+    }
+    const s = serializeNode(st);
+    if (s) body.push(s);
+  }
+  imports.sort(cmpCodeUnit);
+  return {
+    normalized: [...imports, '---', ...body].join('\n'),
+    runtimeExports,
+    fallbackUsed: false,
+  };
+}
+
+/** Normalize a file based on its extension using Stage 3 state-machine/AST normalizers. */
+export function normalizeSourceForDiff(rel, raw) {
+  if (raw === null || raw === undefined) return { tier: 'absent', normalized: null, runtimeExports: new Set(), jsonObj: null };
+  if (JS_TS_EXT_RE.test(rel)) {
+    const res = normalizeJsTs(rel, raw);
+    return { tier: res.fallbackUsed ? 'lexer_fallback' : 'ts_ast', ...res, jsonObj: null };
+  }
+  if (CSS_EXT_RE.test(rel)) {
+    return { tier: 'css_tok', normalized: normalizeCss(raw), runtimeExports: new Set(), jsonObj: null };
+  }
+  if (XML_EXT_RE.test(rel)) {
+    return { tier: 'xml_tok', normalized: normalizeXml(raw), runtimeExports: new Set(), jsonObj: null };
+  }
+  if (PO_EXT_RE.test(rel)) {
+    return { tier: 'po_struct', normalized: normalizePo(raw), runtimeExports: new Set(), jsonObj: null };
+  }
+  if (JSON_EXT_RE.test(rel)) {
+    try {
+      const obj = JSON.parse(raw);
+      return { tier: 'json_struct', normalized: canonicalJsonString(obj), runtimeExports: new Set(), jsonObj: obj };
+    } catch {
+      return { tier: 'raw_fail_closed', normalized: raw, runtimeExports: new Set(), jsonObj: null };
+    }
+  }
+  if (CODE_NORM_EXT_RE.test(rel) || ETS_EXT_RE.test(rel)) {
+    const lang = langForPath(rel);
+    return {
+      tier: 'lexer_norm',
+      normalized: collapseWhitespacePreservingStrings(stripComments(raw, { lang }), { lang }),
+      runtimeExports: new Set(),
+      jsonObj: null,
+    };
+  }
+  return { tier: 'raw_fail_closed', normalized: raw, runtimeExports: new Set(), jsonObj: null };
+}
+
+function diffJsonLeafPaths(a, b, prefix = '', out = { added: [], deleted: [], changed: [] }) {
+  if (a === b) return out;
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of [...keys].sort(cmpCodeUnit)) {
+      const next = prefix ? `${prefix}.${k}` : k;
+      if (!Object.hasOwn(a, k)) out.added.push(next);
+      else if (!Object.hasOwn(b, k)) out.deleted.push(next);
+      else diffJsonLeafPaths(a[k], b[k], next, out);
+    }
+    return out;
+  }
+  if (canonicalJsonString(a) !== canonicalJsonString(b)) {
+    out.changed.push(prefix || '$');
+  }
+  return out;
+}
+
+function extractTokenGroupFromKey(keyPath) {
+  const first = String(keyPath).split('.')[0] ?? '';
+  return first.toLowerCase();
+}
+
+function platformForPath(rel, config) {
+  const p = resolvePaths(config);
+  const hits = new Set();
+  if (rel.startsWith(`${p.apple}/`)) {
+    const segs = rel.slice(p.apple.length + 1).split('/').slice(0, -1).map((s) => s.toLowerCase());
+    if (segs.includes('ios') && !segs.includes('macos')) hits.add('ios');
+    else if (segs.includes('macos') && !segs.includes('ios')) hits.add('macos');
+    else {
+      for (const pl of ['macos', 'ios']) if (config.platforms.includes(pl)) hits.add(pl);
+    }
+    return [...hits];
+  }
+  for (const pl of ['android', 'harmony', 'windows', 'linux', 'web', 'tui']) {
+    if (rel.startsWith(`${p[pl]}/`)) {
+      hits.add(pl);
+      return [...hits];
+    }
+  }
+  if (p.apple === DEFAULT_PATHS.apple) {
+    if (rel.startsWith('macos/')) return ['macos'];
+    if (rel.startsWith('ios/')) return ['ios'];
+  }
+  return [...hits];
+}
+
+function inferTaxonomyForFile(rel, jsonDiff) {
+  const tax = new Set();
+  if (/^contracts\/tokens/.test(rel) || CSS_EXT_RE.test(rel) || /theme|token|color|style/i.test(path.posix.basename(rel))) {
+    tax.add('visual_tokens');
+  }
+  if (/^contracts\/i18n\//.test(rel) || PO_EXT_RE.test(rel) || /(?:strings\.xml|Resources\.resw|Localizable\.xcstrings)$/i.test(rel)) {
+    tax.add('copy_a11y_input');
+  }
+  if (/^contracts\/routes\.json$/.test(rel) || /^contracts\/adaptive/.test(rel) || /^contracts\/ui-spec\//.test(rel)) {
+    tax.add('structure_layout');
+  }
+  if (tax.size === 0) {
+    if (XML_EXT_RE.test(rel)) tax.add('structure_layout');
+    else if (JS_TS_EXT_RE.test(rel) || CODE_NORM_EXT_RE.test(rel)) tax.add('flow_interaction');
+    else tax.add('structure_layout');
+  }
+  if (jsonDiff && /^contracts\/tokens/.test(rel)) tax.add('visual_tokens');
+  return [...tax].sort(cmpCodeUnit);
+}
+
+/**
+ * Execute the full 4-stage `spina classify` pipeline over `base..head` (+ optional working tree).
+ */
+export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWorkingTree = false, ownershipGraph = null, inventory = null } = {}) {
+  const env = cleanGitEnv();
+  const baseRes = resolveCommit(repoRoot, base, '--base', env);
+  if (!baseRes.ok) return { ok: false, errors: [baseRes.error], files: [], obligations: [], diff_facts: null };
+  const headRes = resolveCommit(repoRoot, head, '--head', env);
+  if (!headRes.ok) return { ok: false, errors: [headRes.error], files: [], obligations: [], diff_facts: null };
+
+  const graph = ownershipGraph ?? buildOwnershipGraph(repoRoot, config, { mode: 'dev', inventory });
+  const journalDir = normPosix(config?.journal?.dir ?? '.spina/journal');
+  const journalCacheDir = normPosix(config?.journal?.cache_dir ?? '.spina/cache');
+  const routesRel = normPosix(config?.ownership?.routes_file ?? 'contracts/routes.json');
+  const capDirRel = normPosix(config?.ownership?.capabilities_dir ?? 'contracts/capabilities');
+
+  let entries;
+  try {
+    entries = collectGitDiffEntries(repoRoot, baseRes.sha, headRes.sha, includeWorkingTree, env);
+  } catch (err) {
+    return { ok: false, errors: [`git diff failed: ${err.message}`], files: [], obligations: [], diff_facts: null };
+  }
+
+  const errors = [];
+  const fileResults = [];
+  const changedPlatforms = new Set();
+  const touchedCaps = new Map(); // capId -> { taxonomy: Set, platforms: Set, files: Set, changedTokenGroups: Set, behaviorUnproven: boolean }
+  const diffFacts = {
+    added_files: 0,
+    deleted_files: 0,
+    added_routes: 0,
+    deleted_routes: 0,
+    added_i18n_keys: 0,
+    deleted_i18n_keys: 0,
+    added_exports: 0,
+    deleted_exports: 0,
+    deleted_capabilities: 0,
+    changed_files: [],
+    changed_token_groups: [],
+  };
+  const changedTokenGroupsSet = new Set();
+
+  const recordCapTouch = (capId, taxList, plats, fileRel, behaviorUnproven, tokenGroups = []) => {
+    if (!touchedCaps.has(capId)) {
+      touchedCaps.set(capId, {
+        taxonomy: new Set(),
+        origin_platforms: new Set(),
+        files: new Set(),
+        changed_token_groups: new Set(),
+        behavior_unproven: false,
+      });
+    }
+    const rec = touchedCaps.get(capId);
+    for (const t of taxList) rec.taxonomy.add(t);
+    for (const pl of plats) rec.origin_platforms.add(pl);
+    rec.files.add(fileRel);
+    for (const g of tokenGroups) rec.changed_token_groups.add(g);
+    if (behaviorUnproven) rec.behavior_unproven = true;
+  };
+
+  for (const { path: rel, status } of entries) {
+    // Stage 2 fast-path for journal/cache/docs/lockfiles/managed/test files (never fail unmapped on these!).
+    if (rel === journalDir || rel.startsWith(`${journalDir}/`) || rel === journalCacheDir || rel.startsWith(`${journalCacheDir}/`)) {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'journal_event', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+    if (rel.toLowerCase().endsWith('.md')) {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'docs_md', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+    if (isExternalLockfile(rel)) {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'external_lockfile', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+    if (isGeneratedManagedPath(rel, config)) {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'generated_managed', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+
+    // Stage 1: Ownership Graph lookup.
+    const disp = graph.file_dispositions.get(rel);
+    const inSurface = graph.surface_roots.some((r) => rel === r || rel.startsWith(`${r}/`));
+    if (isTestOnlyPath(rel) && (!disp || disp.disposition === 'test_only')) {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'test_only', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+    if (status !== 'D' && inSurface && (!disp || disp.disposition === 'unmapped')) {
+      errors.push(`ERR_UNMAPPED_SURFACE_FILE: changed surface file "${rel}" has no declared owner`);
+      fileResults.push({ path: rel, status, stage: 'stage1_ownership', reason: 'unmapped_surface_file', classification: 'UNMAPPED', capabilities: [] });
+      continue;
+    }
+    if (disp && disp.disposition === 'explicit_infra') {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: disp.auto_reason ?? 'explicit_infra', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+    if (!inSurface && !rel.startsWith('contracts/')) {
+      fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'outside_surface_roots', classification: 'AUTO_EXEMPT', capabilities: [] });
+      continue;
+    }
+
+    // Stage 3: Language-aware state-machine normalization.
+    const beforeBlob = status === 'A' ? { exists: false, text: null } : readGitBlob(repoRoot, baseRes.sha, rel, env);
+    const afterBlob = status === 'D'
+      ? { exists: false, text: null }
+      : includeWorkingTree
+        ? readWorkingTreeFile(repoRoot, rel)
+        : readGitBlob(repoRoot, headRes.sha, rel, env);
+
+    const beforeNorm = normalizeSourceForDiff(rel, beforeBlob.text);
+    const afterNorm = normalizeSourceForDiff(rel, afterBlob.text);
+
+    if (status !== 'A' && status !== 'D' && beforeNorm.normalized === afterNorm.normalized) {
+      fileResults.push({
+        path: rel,
+        status,
+        stage: 'stage3_normalized',
+        normalizer: afterNorm.tier,
+        classification: 'NOISE_FORMATTING_OR_COMMENTS',
+        capabilities: disp?.capabilities ?? [],
+      });
+      continue;
+    }
+
+    // Track structural diff facts for INV_NO_FAKE_WAIVER.
+    if (status === 'A') diffFacts.added_files++;
+    if (status === 'D') diffFacts.deleted_files++;
+    diffFacts.changed_files.push(rel);
+    if (rel.startsWith(`${capDirRel}/`) && status === 'D') diffFacts.deleted_capabilities++;
+
+    if (JS_TS_EXT_RE.test(rel)) {
+      for (const ex of afterNorm.runtimeExports) {
+        if (!beforeNorm.runtimeExports.has(ex)) diffFacts.added_exports++;
+      }
+      for (const ex of beforeNorm.runtimeExports) {
+        if (!afterNorm.runtimeExports.has(ex)) diffFacts.deleted_exports++;
+      }
+    }
+
+    let jsonDiff = null;
+    const tokenGroups = [];
+    if (JSON_EXT_RE.test(rel) && (beforeNorm.jsonObj !== null || afterNorm.jsonObj !== null)) {
+      jsonDiff = diffJsonLeafPaths(beforeNorm.jsonObj ?? {}, afterNorm.jsonObj ?? {});
+      if (rel === routesRel) {
+        diffFacts.added_routes += jsonDiff.added.length;
+        diffFacts.deleted_routes += jsonDiff.deleted.length;
+      }
+      if (rel.startsWith('contracts/i18n/')) {
+        diffFacts.added_i18n_keys += jsonDiff.added.length;
+        diffFacts.deleted_i18n_keys += jsonDiff.deleted.length;
+      }
+      if (/^contracts\/tokens/.test(rel)) {
+        for (const pth of [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed]) {
+          const g = extractTokenGroupFromKey(pth);
+          if (g && !g.startsWith('$')) {
+            tokenGroups.push(g);
+            changedTokenGroupsSet.add(g);
+          }
+        }
+      }
+    }
+
+    // Stage 4: Taxonomy & fail-closed obligation emission.
+    const plats = disp?.platforms?.length ? disp.platforms : platformForPath(rel, config);
+    for (const pl of plats) changedPlatforms.add(pl);
+    const taxonomy = inferTaxonomyForFile(rel, jsonDiff);
+    const behaviorUnproven = !JSON_EXT_RE.test(rel) && !CSS_EXT_RE.test(rel) && !PO_EXT_RE.test(rel);
+    let capIds = disp?.capabilities?.length ? disp.capabilities : [];
+
+    // Shared contracts (tokens/i18n/routes) map to capabilities claiming them (or DESIGN_SYSTEM).
+    if (capIds.length === 0 && rel.startsWith('contracts/')) {
+      if (rel === routesRel) {
+        capIds = [...graph.capabilities.values()].filter((c) => c.routes.length > 0).map((c) => c.id);
+      } else if (rel.startsWith('contracts/i18n/')) {
+        const changedKeys = jsonDiff ? [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed] : [];
+        capIds = [...graph.capabilities.values()]
+          .filter((c) => changedKeys.some((k) => c.i18n_prefixes.some((pf) => k === pf || k.startsWith(pf))))
+          .map((c) => c.id);
+      } else if (/^contracts\/tokens/.test(rel)) {
+        const changedKeys = jsonDiff ? [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed] : [];
+        capIds = [...graph.capabilities.values()]
+          .filter((c) => changedKeys.some((k) => c.token_groups.some((g) => k === g || k.startsWith(`${g}.`))))
+          .map((c) => c.id);
+        if (capIds.length === 0) capIds = ['DESIGN_SYSTEM'];
+      }
+      if (capIds.length === 0 && graph.capabilities.size > 0) capIds = ['DESIGN_SYSTEM'];
+    }
+    if (capIds.length === 0 && !rel.startsWith('contracts/')) capIds = ['DESIGN_SYSTEM'];
+    capIds = [...new Set(capIds)].sort(cmpCodeUnit);
+
+    for (const cid of capIds) {
+      recordCapTouch(cid, taxonomy, plats, rel, behaviorUnproven, tokenGroups);
+    }
+
+    fileResults.push({
+      path: rel,
+      status,
+      stage: 'stage4_ui_change',
+      normalizer: afterNorm.tier,
+      classification: 'UI_CHANGE',
+      behavior_unproven: behaviorUnproven,
+      taxonomy,
+      platforms: plats,
+      capabilities: capIds,
+      ...(tokenGroups.length ? { changed_token_groups: [...new Set(tokenGroups)].sort(cmpCodeUnit) } : {}),
+    });
+  }
+
+  diffFacts.changed_token_groups = [...changedTokenGroupsSet].sort(cmpCodeUnit);
+
+  // Build per-capability required platform obligations (excluding updated platforms & tui pixel-only auto-exemptions).
+  const obligations = [];
+  for (const [capId, info] of [...touchedCaps.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+    const cap = graph.capabilities.get(capId);
+    const applicable = cap ? cap.applicable_platforms : [...config.platforms];
+    const origin = [...info.origin_platforms].sort(cmpCodeUnit);
+    const taxList = [...info.taxonomy].sort(cmpCodeUnit);
+    const tokGroups = [...info.changed_token_groups].sort(cmpCodeUnit);
+    const required = [];
+    const autoExempt = {};
+    for (const plat of ALL_PLATFORMS) {
+      if (!applicable.includes(plat)) continue;
+      if (info.origin_platforms.has(plat)) continue;
+      const mod = getPlatformModality(plat, config);
+      // TUI auto-exempts ONLY when all changes are visual_tokens AND every changed token group is pixel-only.
+      if (
+        mod === 'tui'
+        && taxList.length === 1
+        && taxList[0] === 'visual_tokens'
+        && tokGroups.length > 0
+        && tokGroups.every((g) => TUI_EXEMPT_SET.has(g))
+      ) {
+        const ex = isPixelOnlyTuiExempt(plat, mod, tokGroups[0]);
+        autoExempt[plat] = `${ex.os_boundary}:${tokGroups.join(',')}`;
+        continue;
+      }
+      required.push(plat);
+    }
+    obligations.push({
+      capability_id: capId,
+      tier: cap?.tier ?? 'P1-Consumer',
+      scope: cap?.scope ?? 'cross_platform',
+      taxonomy: taxList,
+      origin_platforms: origin,
+      required_platforms: required,
+      auto_exempt_platforms: autoExempt,
+      files: [...info.files].sort(cmpCodeUnit),
+      behavior_unproven: info.behavior_unproven,
+      changed_token_groups: tokGroups,
+      spec_refs: cap?.spec_refs ?? [],
+    });
+  }
+
+  return {
+    ok: errors.length === 0,
+    base: baseRes.sha,
+    head: headRes.sha,
+    files: fileResults,
+    changed_platforms: [...changedPlatforms].sort(cmpCodeUnit),
+    obligations,
+    has_ui_change: obligations.length > 0,
+    diff_facts: diffFacts,
+    errors,
+  };
+}

@@ -1,0 +1,844 @@
+/**
+ * 5-Kind Ownership Graph & Sharded Capability Manifests (RFC §4.1).
+ *
+ * Connects:
+ *   1. files (surface_roots + shared_ui_roots)
+ *   2. tokens (canonical contracts/tokens.json or contracts/tokens/)
+ *   3. i18n_keys (contracts/i18n/en.json or first sorted locale)
+ *   4. routes (contracts/routes.json or ownership.routes_file)
+ *   5. capabilities (contracts/capabilities/<ID>.json)
+ *
+ * Uses vendored pure-JS TypeScript 5.9.3 AST (`src/js-ast.mjs`) to build the
+ * transitive reverse import graph from `shared_primitive` files to consuming
+ * capabilities, capping fan-out at `ownership.fanout_cap` (default 5) -> `DESIGN_SYSTEM`.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ALL_PLATFORMS,
+  DEFAULT_PLATFORM_MODALITY,
+  isManagedOutputPath,
+  resolvePaths,
+} from './constants.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo } from './hash.mjs';
+import { extractJsAstFacts, isDeclarationFile, isJsAstPath } from './js-ast.mjs';
+import { isPlainObject, readJsonSafe } from './utils.mjs';
+
+const CAP_ID_RE = /^[A-Z][A-Z0-9_-]{1,63}$/;
+const CAP_SCOPES = new Set(['cross_platform', 'platform_specific', 'shared_design_system']);
+const INFRA_KINDS = new Set([
+  'tooling',
+  'build_tooling',
+  'debug_showcase',
+  'asset_bundle',
+  'bootstrap',
+  'config',
+  'vendor',
+  'native_glue',
+]);
+const VIEW_EXT_RE = /\.(?:swift|kt|ets|xaml|tsx|jsx|vue)$/i;
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|androidTest|uiTests?|snapshotTests?|fixtures?|__mocks__)\//i;
+const TEST_FILE_RE = /(?:\.(?:test|spec|stories)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.(?:go|rs))$/i;
+const EXTERNAL_LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|Package\.resolved|Podfile\.lock|oh-package-lock\.json5|spina\.lock)$/;
+const MINIFIED_SKIP_RE = /\.min\.[cm]?js$/i;
+const JS_RESOLVE_EXTS = ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.ets'];
+const JS_INDEX_FILES = ['index.ts', 'index.tsx', 'index.mts', 'index.js', 'index.jsx', 'index.mjs', 'index.ets'];
+
+function normPosix(rel) {
+  return path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
+}
+
+function isUnderRoot(rel, root) {
+  const r = normPosix(root);
+  if (!r || r === '.') return true;
+  return rel === r || rel.startsWith(`${r}/`);
+}
+
+function isSafeRepoFile(rel) {
+  if (typeof rel !== 'string' || rel.trim() === '' || rel !== rel.trim()) return false;
+  if (rel.includes('\\') || rel.includes('\0') || rel.startsWith('/') || rel.startsWith('-')) return false;
+  if (path.isAbsolute(rel) || path.win32.isAbsolute(rel) || /^[a-zA-Z]:/.test(rel)) return false;
+  return !rel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git');
+}
+
+function hasGlobChars(s) {
+  return /[*?[\]{}]/.test(s);
+}
+
+export function isTestOnlyPath(rel) {
+  const norm = normPosix(rel);
+  return TEST_DIR_RE.test(norm) || TEST_FILE_RE.test(norm);
+}
+
+export function isExternalLockfile(rel) {
+  return EXTERNAL_LOCKFILE_RE.test(normPosix(rel));
+}
+
+/** Collect all declared `[ui_spec.compilers.<id>].outputs` normalized prefixes/files. */
+function collectCompilerOutputPaths(config) {
+  const out = [];
+  const comps = config?.ui_spec?.compilers;
+  if (!isPlainObject(comps)) return out;
+  for (const c of Object.values(comps)) {
+    if (!isPlainObject(c) || !Array.isArray(c.outputs)) continue;
+    for (const o of c.outputs) {
+      if (typeof o === 'string' && o.trim()) out.push(normPosix(o));
+    }
+  }
+  return [...new Set(out)];
+}
+
+export function isGeneratedManagedPath(rel, config = null, compilerOutputs = null) {
+  const norm = normPosix(rel);
+  if (isManagedOutputPath(norm, config)) return true;
+  const outs = compilerOutputs ?? collectCompilerOutputPaths(config);
+  return outs.some((p) => norm === p || norm.startsWith(`${p}/`));
+}
+
+/** Compute effective surface roots (defaults to active platform roots + shared_ui_roots). */
+export function resolveSurfaceRoots(config) {
+  const own = config?.ownership ?? {};
+  const shared = Array.isArray(own.shared_ui_roots) ? own.shared_ui_roots.map(normPosix) : [];
+  if (Array.isArray(own.surface_roots) && own.surface_roots.length > 0) {
+    return [...new Set([...own.surface_roots.map(normPosix), ...shared])].sort(cmpCodeUnit);
+  }
+  const p = resolvePaths(config);
+  const roots = new Set(shared);
+  for (const plat of config?.platforms ?? []) {
+    if (plat === 'macos' || plat === 'ios') roots.add(normPosix(p.apple));
+    else if (p[plat]) roots.add(normPosix(p[plat]));
+  }
+  return [...roots].sort(cmpCodeUnit);
+}
+
+/** Flatten leaf key paths from a JSON document (stopping at DTCG `$value` objects). */
+function flattenTokenLeafKeys(doc, prefix = '', out = []) {
+  if (!isPlainObject(doc)) return out;
+  for (const k of Object.keys(doc).sort(cmpCodeUnit)) {
+    if (k.startsWith('$')) continue;
+    const v = doc[k];
+    const next = prefix ? `${prefix}.${k}` : k;
+    if (isPlainObject(v)) {
+      if (Object.hasOwn(v, '$value')) out.push(next);
+      else flattenTokenLeafKeys(v, next, out);
+    } else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || Array.isArray(v)) {
+      out.push(next);
+    }
+  }
+  return out;
+}
+
+function flattenI18nLeafKeys(doc, prefix = '', out = []) {
+  if (!isPlainObject(doc)) return out;
+  for (const k of Object.keys(doc).sort(cmpCodeUnit)) {
+    if (k.startsWith('$') || k === '_generated') continue;
+    const v = doc[k];
+    const next = prefix ? `${prefix}.${k}` : k;
+    if (isPlainObject(v)) flattenI18nLeafKeys(v, next, out);
+    else out.push(next);
+  }
+  return out;
+}
+
+function validateCapabilityManifest(doc, rel, config, errors) {
+  const push = (msg) => errors.push(`INV_UI_OWNERSHIP_COMPLETE (${rel}): ${msg}`);
+  if (!isPlainObject(doc)) { push('manifest must be a JSON object'); return null; }
+  if (doc.schema_version !== 1) push(`schema_version must be 1 (got ${JSON.stringify(doc.schema_version)})`);
+  if (typeof doc.id !== 'string' || !CAP_ID_RE.test(doc.id)) {
+    push(`invalid capability id: ${JSON.stringify(doc.id)}`);
+    return null;
+  }
+  const baseId = path.posix.basename(rel, '.json');
+  if (baseId !== doc.id) push(`filename "${baseId}.json" must match id "${doc.id}"`);
+  const scope = doc.scope ?? 'cross_platform';
+  if (!CAP_SCOPES.has(scope)) push(`invalid scope "${scope}" (allowed: ${[...CAP_SCOPES].join(', ')})`);
+  if (typeof doc.title !== 'string' || doc.title.trim().length < 4) push('title must be >= 4 characters');
+  if (!Array.isArray(doc.applicable_platforms) || doc.applicable_platforms.length === 0) {
+    push('applicable_platforms must be a non-empty array');
+  } else {
+    for (const pl of doc.applicable_platforms) {
+      if (!ALL_PLATFORMS.includes(pl)) push(`unknown platform "${pl}" in applicable_platforms`);
+    }
+  }
+
+  const filesByPlatform = {};
+  if (doc.files !== undefined) {
+    if (!isPlainObject(doc.files)) {
+      push('files must be an object mapping platform -> string[]');
+    } else {
+      for (const [plat, list] of Object.entries(doc.files)) {
+        if (!ALL_PLATFORMS.includes(plat)) { push(`unknown platform "${plat}" in files`); continue; }
+        if (!Array.isArray(list)) { push(`files.${plat} must be an array of paths`); continue; }
+        const clean = [];
+        for (const f of list) {
+          if (!isSafeRepoFile(f) || hasGlobChars(f)) {
+            push(`files.${plat} entry must be an explicit safe repo-relative path (no globs): ${JSON.stringify(f)}`);
+          } else {
+            clean.push(normPosix(f));
+          }
+        }
+        filesByPlatform[plat] = [...new Set(clean)];
+      }
+    }
+  }
+
+  const tokenGroups = Array.isArray(doc.token_groups)
+    ? doc.token_groups.filter((x) => typeof x === 'string' && x.trim())
+    : [];
+  const i18nPrefixes = Array.isArray(doc.i18n_prefixes)
+    ? doc.i18n_prefixes.filter((x) => typeof x === 'string' && x.trim())
+    : [];
+  const routes = Array.isArray(doc.routes)
+    ? doc.routes.filter((x) => typeof x === 'string' && x.trim())
+    : [];
+  const modalityExemptions = isPlainObject(doc.modality_exemptions) ? doc.modality_exemptions : {};
+  const tier = typeof doc.tier === 'string' && doc.tier.trim() ? doc.tier.trim() : 'P1-Consumer';
+  const specRefs = Array.isArray(doc.spec_refs) ? doc.spec_refs.filter((x) => typeof x === 'string') : [];
+  const evidencePolicy = isPlainObject(doc.evidence_policy) ? doc.evidence_policy : {};
+
+  return {
+    id: doc.id,
+    manifest_path: rel,
+    scope,
+    branch: typeof doc.branch === 'string' ? doc.branch : null,
+    tier,
+    title: typeof doc.title === 'string' ? doc.title.trim() : doc.id,
+    applicable_platforms: Array.isArray(doc.applicable_platforms)
+      ? [...new Set(doc.applicable_platforms.filter((p) => ALL_PLATFORMS.includes(p)))]
+      : [],
+    modality_exemptions: modalityExemptions,
+    spec_refs: specRefs,
+    token_groups: tokenGroups,
+    i18n_prefixes: i18nPrefixes,
+    routes,
+    evidence_policy: evidencePolicy,
+    files: filesByPlatform,
+  };
+}
+
+function loadCapabilities(repoRoot, config, errors) {
+  const capDirRel = normPosix(config?.ownership?.capabilities_dir ?? 'contracts/capabilities');
+  const capDirAbs = path.join(repoRoot, capDirRel);
+  const caps = new Map();
+  if (!fs.existsSync(capDirAbs)) {
+    return { capDirRel, caps, exists: false };
+  }
+  try {
+    assertNoSymlinkEscape(repoRoot, capDirAbs);
+  } catch (err) {
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${err.message}`);
+    return { capDirRel, caps, exists: true };
+  }
+  const inv = inventoryRepo(capDirAbs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
+  if (inv.symlinks.length > 0) {
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE: symlink rejected inside ${capDirRel}`);
+    return { capDirRel, caps, exists: true };
+  }
+  errors.push(...inv.readErrors.map((e) => `INV_UI_OWNERSHIP_COMPLETE: ${e}`));
+  for (const abs of inv.files.sort(cmpCodeUnit)) {
+    if (!abs.endsWith('.json')) continue;
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    const loaded = readJsonSafe(abs, rel, { rejectDuplicateKeys: true });
+    if (!loaded.ok) { errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`); continue; }
+    const cap = validateCapabilityManifest(loaded.value, rel, config, errors);
+    if (!cap) continue;
+    if (caps.has(cap.id)) {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE: duplicate capability id "${cap.id}" (${caps.get(cap.id).manifest_path} vs ${rel})`);
+      continue;
+    }
+    caps.set(cap.id, cap);
+  }
+  return { capDirRel, caps, exists: true };
+}
+
+function loadInfraAllowlist(repoRoot, config, errors) {
+  const infraRel = normPosix(config?.ownership?.infra_file ?? 'contracts/ownership-infra.json');
+  const infraAbs = path.join(repoRoot, infraRel);
+  const entries = new Map();
+  if (!fs.existsSync(infraAbs)) return { infraRel, entries };
+  try {
+    assertNoSymlinkEscape(repoRoot, infraAbs);
+  } catch (err) {
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${err.message}`);
+    return { infraRel, entries };
+  }
+  const loaded = readJsonSafe(infraAbs, infraRel, { rejectDuplicateKeys: true });
+  if (!loaded.ok) { errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`); return { infraRel, entries }; }
+  const rawList = Array.isArray(loaded.value.entries)
+    ? loaded.value.entries
+    : Array.isArray(loaded.value.infra)
+      ? loaded.value.infra
+      : null;
+  if (!rawList) {
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE (${infraRel}): expected "entries" array`);
+    return { infraRel, entries };
+  }
+  for (let i = 0; i < rawList.length; i++) {
+    const it = rawList[i];
+    if (!isPlainObject(it)) {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE (${infraRel}): entries[${i}] must be an object`);
+      continue;
+    }
+    const p = it.path;
+    if (!isSafeRepoFile(p) || hasGlobChars(p)) {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE (${infraRel}): entries[${i}].path must be an explicit path (no wildcards): ${JSON.stringify(p)}`);
+      continue;
+    }
+    const reason = typeof it.reason === 'string' ? it.reason.trim() : '';
+    if (reason.length < 12) {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE (${infraRel}): entries[${i}].reason must be >= 12 characters`);
+      continue;
+    }
+    const kind = typeof it.kind === 'string' ? it.kind.trim() : '';
+    if (!INFRA_KINDS.has(kind)) {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE (${infraRel}): entries[${i}].kind "${kind}" invalid (allowed: ${[...INFRA_KINDS].join(', ')})`);
+      continue;
+    }
+    if (VIEW_EXT_RE.test(p) && kind !== 'debug_showcase' && kind !== 'build_tooling') {
+      errors.push(`INV_UI_OWNERSHIP_COMPLETE (${infraRel}): view file "${p}" cannot be marked explicit_infra with kind "${kind}" (use debug_showcase or build_tooling)`);
+      continue;
+    }
+    entries.set(normPosix(p), { path: normPosix(p), reason, kind });
+  }
+  return { infraRel, entries };
+}
+
+function loadRouteIds(repoRoot, config, errors) {
+  const routesRel = normPosix(config?.ownership?.routes_file ?? 'contracts/routes.json');
+  const routesAbs = path.join(repoRoot, routesRel);
+  const ids = [];
+  if (!fs.existsSync(routesAbs)) return { routesRel, ids, exists: false };
+  try {
+    assertNoSymlinkEscape(repoRoot, routesAbs);
+  } catch (err) {
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${err.message}`);
+    return { routesRel, ids, exists: true };
+  }
+  const loaded = readJsonSafe(routesAbs, routesRel, { requireObject: false, rejectDuplicateKeys: true });
+  if (!loaded.ok) { errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`); return { routesRel, ids, exists: true }; }
+  const doc = loaded.value;
+  const list = Array.isArray(doc) ? doc : (isPlainObject(doc) && Array.isArray(doc.routes) ? doc.routes : null);
+  if (!list) {
+    if (isPlainObject(doc)) {
+      for (const k of Object.keys(doc).sort(cmpCodeUnit)) {
+        if (!k.startsWith('$') && k !== 'schema' && k !== 'schema_version' && k !== 'version') ids.push(k);
+      }
+      return { routesRel, ids, exists: true };
+    }
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE (${routesRel}): expected routes array or object`);
+    return { routesRel, ids, exists: true };
+  }
+  for (const r of list) {
+    if (typeof r === 'string' && r.trim()) ids.push(r.trim());
+    else if (isPlainObject(r) && typeof r.id === 'string' && r.id.trim()) ids.push(r.id.trim());
+    else if (isPlainObject(r) && typeof r.name === 'string' && r.name.trim()) ids.push(r.name.trim());
+  }
+  return { routesRel, ids: [...new Set(ids)].sort(cmpCodeUnit), exists: true };
+}
+
+function loadCanonicalTokenKeys(repoRoot, invFiles) {
+  const keys = new Set();
+  for (const abs of invFiles) {
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (rel === 'contracts/tokens.json' || (rel.startsWith('contracts/tokens/') && !rel.startsWith('contracts/tokens/themes/') && rel.endsWith('.json'))) {
+      const loaded = readJsonSafe(abs, rel);
+      if (!loaded.ok) continue;
+      for (const k of flattenTokenLeafKeys(loaded.value)) keys.add(k);
+    }
+  }
+  return [...keys].sort(cmpCodeUnit);
+}
+
+function loadCanonicalI18nKeys(repoRoot, invFiles) {
+  const i18nFiles = invFiles
+    .map((abs) => ({ abs, rel: path.relative(repoRoot, abs).split(path.sep).join('/') }))
+    .filter(({ rel }) => rel.startsWith('contracts/i18n/') && rel.endsWith('.json'))
+    .sort((a, b) => cmpCodeUnit(a.rel, b.rel));
+  if (i18nFiles.length === 0) return [];
+  const chosen = i18nFiles.find((f) => path.posix.basename(f.rel) === 'en.json') ?? i18nFiles[0];
+  const loaded = readJsonSafe(chosen.abs, chosen.rel);
+  if (!loaded.ok) return [];
+  return [...new Set(flattenI18nLeafKeys(loaded.value))].sort(cmpCodeUnit);
+}
+
+function tokenOwnedByGroup(tokenKey, groupSpec) {
+  const g = String(groupSpec).trim();
+  if (!g) return false;
+  if (tokenKey === g || tokenKey.startsWith(`${g}.`)) return true;
+  // Normalize common plural aliases (e.g. `radii.radius-card` <-> `radius.radius-card`).
+  const alias = (s) => s
+    .replace(/^radii(?=\.|$)/, 'radius')
+    .replace(/^colors(?=\.|$)/, 'color')
+    .replace(/^spacing(?=\.|$)/, 'space');
+  const ak = alias(tokenKey);
+  const ag = alias(g);
+  return ak === ag || ak.startsWith(`${ag}.`);
+}
+
+/** Build workspace package name -> { dir, exportsMap, main, module, srcDir } from package.json files. */
+function buildWorkspacePackageMap(repoRoot, relFileSet) {
+  const pkgMap = new Map();
+  for (const rel of relFileSet) {
+    if (!rel.endsWith('/package.json') || rel.includes('/node_modules/')) continue;
+    const abs = path.join(repoRoot, rel);
+    const loaded = readJsonSafe(abs, rel);
+    if (!loaded.ok || typeof loaded.value.name !== 'string') continue;
+    const dir = path.posix.dirname(rel);
+    pkgMap.set(loaded.value.name, { dir, pkg: loaded.value });
+  }
+  return pkgMap;
+}
+
+function tryResolveCandidate(baseRel, relFileSet) {
+  const b = normPosix(baseRel);
+  const candidates = [];
+  for (const ext of JS_RESOLVE_EXTS) candidates.push(`${b}${ext}`);
+  // ESM TypeScript imports often write `./foo.js` pointing to `./foo.ts` or `./foo.tsx`.
+  if (/\.(?:js|jsx|mjs|cjs)$/i.test(b)) {
+    const stem = b.replace(/\.(?:js|jsx|mjs|cjs)$/i, '');
+    for (const ext of ['.ts', '.tsx', '.mts', '.cts', '.ets']) candidates.push(`${stem}${ext}`);
+  }
+  for (const idx of JS_INDEX_FILES) candidates.push(`${b}/${idx}`);
+  for (const c of candidates) {
+    if (relFileSet.has(c)) return c;
+  }
+  return null;
+}
+
+function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
+  if (typeof spec !== 'string' || !spec) return null;
+  if (spec.startsWith('./') || spec.startsWith('../')) {
+    const target = path.posix.join(path.posix.dirname(fromRel), spec);
+    return tryResolveCandidate(target, relFileSet);
+  }
+  if (spec.startsWith('/') || spec.startsWith('node:')) return null;
+  // Workspace package lookup (handles `@scope/name` and `@scope/name/subpath`).
+  const parts = spec.split('/');
+  const pkgName = spec.startsWith('@') && parts.length >= 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+  const subpath = spec.startsWith('@') ? parts.slice(2).join('/') : parts.slice(1).join('/');
+  const entry = pkgMap.get(pkgName);
+  if (!entry) return null;
+  const { dir, pkg } = entry;
+  if (!subpath) {
+    const exp = pkg.exports;
+    if (typeof exp === 'string') return tryResolveCandidate(`${dir}/${exp}`, relFileSet);
+    if (isPlainObject(exp) && exp['.']) {
+      const dot = exp['.'];
+      const target = typeof dot === 'string'
+        ? dot
+        : (isPlainObject(dot) ? (dot.import ?? dot.module ?? dot.default ?? dot.types ?? dot.require) : null);
+      if (typeof target === 'string') return tryResolveCandidate(`${dir}/${target}`, relFileSet);
+    }
+    for (const field of ['module', 'main', 'source']) {
+      if (typeof pkg[field] === 'string') {
+        const hit = tryResolveCandidate(`${dir}/${pkg[field]}`, relFileSet);
+        if (hit) return hit;
+      }
+    }
+    return tryResolveCandidate(`${dir}/src/index`, relFileSet) ?? tryResolveCandidate(`${dir}/index`, relFileSet);
+  }
+  if (isPlainObject(pkg.exports)) {
+    const key = `./${subpath}`;
+    const expTarget = pkg.exports[key];
+    if (typeof expTarget === 'string') {
+      const hit = tryResolveCandidate(`${dir}/${expTarget}`, relFileSet);
+      if (hit) return hit;
+    } else if (isPlainObject(expTarget)) {
+      const t = expTarget.import ?? expTarget.default ?? expTarget.module ?? expTarget.require;
+      if (typeof t === 'string') {
+        const hit = tryResolveCandidate(`${dir}/${t}`, relFileSet);
+        if (hit) return hit;
+      }
+    }
+    // Wildcard `./*` exports map (e.g. `./src/*.ts`).
+    for (const [pat, val] of Object.entries(pkg.exports)) {
+      if (!pat.includes('*')) continue;
+      const [pre, suf] = pat.split('*');
+      if (key.startsWith(pre) && key.endsWith(suf)) {
+        const mid = key.slice(pre.length, suf ? key.length - suf.length : key.length);
+        const tpl = typeof val === 'string'
+          ? val
+          : (isPlainObject(val) ? (val.import ?? val.default ?? val.module ?? val.require) : null);
+        if (typeof tpl === 'string') {
+          const hit = tryResolveCandidate(`${dir}/${tpl.replace('*', mid)}`, relFileSet);
+          if (hit) return hit;
+        }
+      }
+    }
+  }
+  return tryResolveCandidate(`${dir}/src/${subpath}`, relFileSet)
+    ?? tryResolveCandidate(`${dir}/${subpath}`, relFileSet);
+}
+
+/**
+ * Build reverse static import graph across JS/TS/TSX/JSX/MJS/CJS/ETS files using TS 5.9.3 AST.
+ * Returns `{ reverseDeps: Map<targetRel, Set<importerRel>>, forwardDeps: Map<importerRel, Set<targetRel>>, importedByProd: Set<rel> }`.
+ */
+export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], directCapMap = new Map(), allRepoFiles = null } = {}) {
+  const relFileSet = new Set(relFiles);
+  const pkgMap = buildWorkspacePackageMap(repoRoot, allRepoFiles ? new Set(allRepoFiles) : relFileSet);
+  const reverseDeps = new Map();
+  const forwardDeps = new Map();
+  const importedByProd = new Set();
+
+  for (const rel of relFiles) {
+    if (!isJsAstPath(rel) || isDeclarationFile(rel) || MINIFIED_SKIP_RE.test(rel)) continue;
+    if (rel.includes('/node_modules/')) continue;
+    const abs = path.join(repoRoot, rel);
+    let raw;
+    try {
+      raw = fs.readFileSync(abs, 'utf8');
+    } catch {
+      continue;
+    }
+    let facts;
+    try {
+      facts = extractJsAstFacts(rel, raw);
+    } catch {
+      continue;
+    }
+    const isProd = !isTestOnlyPath(rel);
+    let targets = forwardDeps.get(rel);
+    if (!targets) { targets = new Set(); forwardDeps.set(rel, targets); }
+    for (const imp of facts.runtimeImports) {
+      const resolved = resolveImportSpecifier(rel, imp.specifier, relFileSet, pkgMap);
+      if (!resolved || resolved === rel) continue;
+      targets.add(resolved);
+      let rev = reverseDeps.get(resolved);
+      if (!rev) { rev = new Set(); reverseDeps.set(resolved, rev); }
+      rev.add(rel);
+      if (isProd && (directCapMap.has(rel) || !sharedRoots.some((r) => isUnderRoot(rel, r)))) {
+        importedByProd.add(resolved);
+      } else if (isProd) {
+        importedByProd.add(resolved);
+      }
+    }
+  }
+  return { reverseDeps, forwardDeps, importedByProd };
+}
+
+/** Transitively resolve a `shared_primitive` file to owning capability IDs with `fanout_cap`. */
+export function resolveSharedPrimitiveOwners(startRel, reverseDeps, directCapMap, fanoutCap = 5) {
+  const visited = new Set([startRel]);
+  const queue = [startRel];
+  const reachedCaps = new Set();
+  const consumers = new Set();
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    const direct = directCapMap.get(cur);
+    if (direct && direct.size > 0) {
+      for (const id of direct) reachedCaps.add(id);
+      if (cur !== startRel) consumers.add(cur);
+    }
+    const importers = reverseDeps.get(cur);
+    if (!importers) continue;
+    for (const imp of importers) {
+      if (isTestOnlyPath(imp)) continue;
+      if (!visited.has(imp)) {
+        visited.add(imp);
+        queue.push(imp);
+      }
+    }
+  }
+  const allCaps = [...reachedCaps].sort(cmpCodeUnit);
+  if (allCaps.length === 0) {
+    return {
+      status: 'orphan',
+      capabilities: [],
+      reached_capabilities: [],
+      consumers: [...consumers].sort(cmpCodeUnit),
+      fanout_capped: false,
+    };
+  }
+  if (allCaps.length > fanoutCap) {
+    return {
+      status: 'design_system',
+      capabilities: ['DESIGN_SYSTEM'],
+      reached_capabilities: allCaps,
+      consumers: [...consumers].sort(cmpCodeUnit),
+      fanout_capped: true,
+    };
+  }
+  return {
+    status: 'resolved',
+    capabilities: allCaps,
+    reached_capabilities: allCaps,
+    consumers: [...consumers].sort(cmpCodeUnit),
+    fanout_capped: false,
+  };
+}
+
+/**
+ * Build the complete 5-kind ownership graph for `repoRoot`.
+ * Never throws on user manifest issues — collects structured errors and fails closed.
+ */
+export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+  const errors = [];
+  const warnings = [];
+  const inv = inventory ?? inventoryRepo(repoRoot);
+  errors.push(...inv.readErrors);
+
+  const ownCfg = config?.ownership ?? {};
+  const fanoutCap = Number.isInteger(ownCfg.fanout_cap) ? ownCfg.fanout_cap : 5;
+  const sharedRoots = (Array.isArray(ownCfg.shared_ui_roots) ? ownCfg.shared_ui_roots : []).map(normPosix);
+  const surfaceRoots = resolveSurfaceRoots(config);
+  const compilerOutputs = collectCompilerOutputPaths(config);
+
+  const { capDirRel, caps, exists: capsExist } = loadCapabilities(repoRoot, config, errors);
+  const { infraRel, entries: infraEntries } = loadInfraAllowlist(repoRoot, config, errors);
+  const { routesRel, ids: routeIds } = loadRouteIds(repoRoot, config, errors);
+
+  const relFiles = inv.files.map((abs) => path.relative(repoRoot, abs).split(path.sep).join('/')).sort(cmpCodeUnit);
+  const relFileSet = new Set(relFiles);
+
+  // Build direct file -> capability IDs & platform map.
+  const directFileCaps = new Map();
+  const directFilePlatforms = new Map();
+  for (const cap of caps.values()) {
+    for (const [plat, flist] of Object.entries(cap.files)) {
+      for (const f of flist) {
+        if (!directFileCaps.has(f)) directFileCaps.set(f, new Set());
+        directFileCaps.get(f).add(cap.id);
+        if (!directFilePlatforms.has(f)) directFilePlatforms.set(f, new Set());
+        directFilePlatforms.get(f).add(plat);
+        if (!relFileSet.has(f)) {
+          warnings.push(`INV_UI_OWNERSHIP_COMPLETE: capability "${cap.id}" references missing file "${f}" (${plat})`);
+        }
+      }
+    }
+  }
+
+  // Build reverse import graph across surface + shared roots for transitive shared_primitive lookup.
+  const graphFiles = relFiles.filter((rel) => surfaceRoots.some((r) => isUnderRoot(rel, r)));
+  const { reverseDeps, importedByProd } = buildReverseImportGraph(repoRoot, graphFiles, {
+    sharedRoots,
+    directCapMap: directFileCaps,
+    allRepoFiles: relFiles,
+  });
+
+  // Classify every tracked file under surface_roots (plus contracts/).
+  const fileDisposition = new Map();
+  const unmappedFiles = [];
+  const orphanUiFiles = [];
+  const sharedResolutions = {};
+  const counts = {
+    capability_mapped: 0,
+    shared_primitive: 0,
+    contract_owned: 0,
+    generated_managed: 0,
+    test_only: 0,
+    explicit_infra: 0,
+    unmapped: 0,
+    orphan_ui_file: 0,
+  };
+
+  for (const rel of relFiles) {
+    if (rel === 'contracts' || rel.startsWith('contracts/')) {
+      fileDisposition.set(rel, { disposition: 'contract_owned', capabilities: [], platforms: [] });
+      counts.contract_owned++;
+      continue;
+    }
+    const inSurface = surfaceRoots.some((r) => isUnderRoot(rel, r));
+    if (!inSurface) continue;
+    const inShared = sharedRoots.some((r) => isUnderRoot(rel, r));
+
+    if (isGeneratedManagedPath(rel, config, compilerOutputs)) {
+      fileDisposition.set(rel, { disposition: 'generated_managed', capabilities: [], platforms: [] });
+      counts.generated_managed++;
+      continue;
+    }
+    if (rel.toLowerCase().endsWith('.md') || isExternalLockfile(rel)) {
+      fileDisposition.set(rel, { disposition: 'explicit_infra', capabilities: [], platforms: [], auto_reason: 'non_ui_doc_or_lockfile' });
+      counts.explicit_infra++;
+      continue;
+    }
+    if (isTestOnlyPath(rel) && !importedByProd.has(rel)) {
+      fileDisposition.set(rel, { disposition: 'test_only', capabilities: [], platforms: [] });
+      counts.test_only++;
+      continue;
+    }
+    if (directFileCaps.has(rel)) {
+      const capIds = [...directFileCaps.get(rel)].sort(cmpCodeUnit);
+      const plats = [...(directFilePlatforms.get(rel) ?? [])].sort(cmpCodeUnit);
+      fileDisposition.set(rel, { disposition: 'capability_mapped', capabilities: capIds, platforms: plats });
+      counts.capability_mapped++;
+      continue;
+    }
+    if (infraEntries.has(rel)) {
+      fileDisposition.set(rel, { disposition: 'explicit_infra', capabilities: [], platforms: [], infra: infraEntries.get(rel) });
+      counts.explicit_infra++;
+      continue;
+    }
+    if (inShared) {
+      if (isJsAstPath(rel) && !isDeclarationFile(rel) && !MINIFIED_SKIP_RE.test(rel)) {
+        const res = resolveSharedPrimitiveOwners(rel, reverseDeps, directFileCaps, fanoutCap);
+        sharedResolutions[rel] = res;
+        fileDisposition.set(rel, {
+          disposition: 'shared_primitive',
+          capabilities: res.capabilities,
+          reached_capabilities: res.reached_capabilities,
+          fanout_capped: res.fanout_capped,
+          orphan: res.status === 'orphan',
+          platforms: [],
+        });
+        counts.shared_primitive++;
+        if (res.status === 'orphan') {
+          orphanUiFiles.push(rel);
+          counts.orphan_ui_file++;
+          const msg = `INV_UI_OWNERSHIP_COMPLETE: orphan_ui_file "${rel}" (0 reachable capabilities)`;
+          if (mode === 'release' || config?.journal?.strict) errors.push(msg);
+          else warnings.push(msg);
+        }
+      } else {
+        // Non-JS shared design system primitive (e.g. Swift/Kotlin DesignSystem/) maps to DESIGN_SYSTEM.
+        fileDisposition.set(rel, {
+          disposition: 'shared_primitive',
+          capabilities: ['DESIGN_SYSTEM'],
+          reached_capabilities: [],
+          fanout_capped: false,
+          orphan: false,
+          platforms: [],
+        });
+        counts.shared_primitive++;
+      }
+      continue;
+    }
+    fileDisposition.set(rel, { disposition: 'unmapped', capabilities: [], platforms: [] });
+    unmappedFiles.push(rel);
+    counts.unmapped++;
+    errors.push(`ERR_UNMAPPED_SURFACE_FILE: unmapped surface file "${rel}" — assign to ${capDirRel}/<ID>.json, shared_ui_roots, or ${infraRel}`);
+  }
+
+  // Check token, i18n, and route ownership closure.
+  const allCapsList = [...caps.values()];
+  const tokenKeys = loadCanonicalTokenKeys(repoRoot, inv.files);
+  const unmappedTokens = [];
+  if (allCapsList.length > 0 || ownCfg.enabled) {
+    for (const tk of tokenKeys) {
+      const owned = allCapsList.some((c) => c.token_groups.some((g) => tokenOwnedByGroup(tk, g)));
+      if (!owned && !caps.has('DESIGN_SYSTEM')) {
+        unmappedTokens.push(tk);
+      }
+    }
+    if (unmappedTokens.length > 0 && ownCfg.enabled) {
+      errors.push(`ERR_UNMAPPED_TOKEN: ${unmappedTokens.length} unowned token(s) (first: ${unmappedTokens.slice(0, 5).join(', ')})`);
+    }
+  }
+
+  const i18nKeys = loadCanonicalI18nKeys(repoRoot, inv.files);
+  const unmappedI18n = [];
+  if (allCapsList.length > 0 || ownCfg.enabled) {
+    for (const ik of i18nKeys) {
+      const owned = allCapsList.some((c) => c.i18n_prefixes.some((p) => ik === p || ik.startsWith(p)));
+      if (!owned) unmappedI18n.push(ik);
+    }
+    if (unmappedI18n.length > 0 && ownCfg.enabled) {
+      errors.push(`ERR_UNMAPPED_I18N_KEY: ${unmappedI18n.length} unowned i18n key(s) (first: ${unmappedI18n.slice(0, 5).join(', ')})`);
+    }
+  }
+
+  const unmappedRoutes = [];
+  if (allCapsList.length > 0 || ownCfg.enabled) {
+    for (const rk of routeIds) {
+      const owned = allCapsList.some((c) => c.routes.includes(rk));
+      if (!owned) unmappedRoutes.push(rk);
+    }
+    if (unmappedRoutes.length > 0 && ownCfg.enabled) {
+      errors.push(`ERR_UNMAPPED_ROUTE: ${unmappedRoutes.length} unowned route(s) (first: ${unmappedRoutes.slice(0, 5).join(', ')})`);
+    }
+  }
+
+  if (ownCfg.enabled && !capsExist) {
+    errors.push(`INV_UI_OWNERSHIP_COMPLETE: ownership.enabled = true requires ${capDirRel}/ directory`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    capabilities_dir: capDirRel,
+    routes_file: routesRel,
+    infra_file: infraRel,
+    surface_roots: surfaceRoots,
+    shared_ui_roots: sharedRoots,
+    fanout_cap: fanoutCap,
+    capabilities: caps,
+    file_dispositions: fileDisposition,
+    shared_resolutions: sharedResolutions,
+    reverse_deps: reverseDeps,
+    counts: {
+      ...counts,
+      capabilities: caps.size,
+      tokens: tokenKeys.length,
+      i18n_keys: i18nKeys.length,
+      routes: routeIds.length,
+    },
+    unmapped_files: unmappedFiles,
+    orphan_ui_files: orphanUiFiles,
+    unmapped_tokens: unmappedTokens,
+    unmapped_i18n_keys: unmappedI18n,
+    unmapped_routes: unmappedRoutes,
+    warnings,
+    errors,
+  };
+}
+
+/** Public invariant check `INV_UI_OWNERSHIP_COMPLETE` (opt-in via `[ownership].enabled`). */
+export function checkOwnership(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+  if (!config?.ownership?.enabled) {
+    return {
+      invariant: 'INV_UI_OWNERSHIP_COMPLETE',
+      ok: true,
+      verdict: 'NOT_APPLICABLE',
+      skipped_reason: '[ownership] not enabled in spina.toml',
+      counts: null,
+      unmapped_files: [],
+      orphan_ui_files: [],
+      warnings: [],
+      errors: [],
+    };
+  }
+  const graph = buildOwnershipGraph(repoRoot, config, { mode, inventory });
+  return {
+    invariant: 'INV_UI_OWNERSHIP_COMPLETE',
+    ok: graph.ok,
+    verdict: graph.ok ? 'PASS' : 'FAIL',
+    surface_roots: graph.surface_roots,
+    shared_ui_roots: graph.shared_ui_roots,
+    fanout_cap: graph.fanout_cap,
+    counts: graph.counts,
+    unmapped_files: graph.unmapped_files,
+    orphan_ui_files: graph.orphan_ui_files,
+    unmapped_tokens: graph.unmapped_tokens,
+    unmapped_i18n_keys: graph.unmapped_i18n_keys,
+    unmapped_routes: graph.unmapped_routes,
+    warnings: graph.warnings,
+    errors: graph.errors,
+  };
+}
+
+/** Serialize ownership graph cleanly for `spina ownership --json`. */
+export function serializeOwnershipSummary(graph) {
+  return {
+    ok: graph.ok,
+    capabilities_dir: graph.capabilities_dir,
+    routes_file: graph.routes_file,
+    infra_file: graph.infra_file,
+    surface_roots: graph.surface_roots,
+    shared_ui_roots: graph.shared_ui_roots,
+    fanout_cap: graph.fanout_cap,
+    counts: graph.counts,
+    unmapped_files: graph.unmapped_files,
+    orphan_ui_files: graph.orphan_ui_files,
+    unmapped_tokens: graph.unmapped_tokens,
+    unmapped_i18n_keys: graph.unmapped_i18n_keys,
+    unmapped_routes: graph.unmapped_routes,
+    shared_resolutions: graph.shared_resolutions,
+    warnings: graph.warnings,
+    errors: graph.errors,
+  };
+}
+
+/** Determine modality for a platform from config or built-in defaults. */
+export function getPlatformModality(platform, config) {
+  return config?.modality?.[platform] ?? DEFAULT_PLATFORM_MODALITY[platform] ?? null;
+}

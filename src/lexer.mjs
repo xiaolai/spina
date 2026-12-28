@@ -14,12 +14,19 @@ export function langForPath(p) {
 }
 
 const isJsTerm = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
-const isIdentCh = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
+const isIdentCode = (cc) => (cc >= 48 && cc <= 57) || (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122) || cc === 95 || cc === 36;
+const isIdentCh = (c) => c !== undefined && isIdentCode(c.charCodeAt(0));
+const isWsCode = (cc) => cc === 32 || cc === 9 || cc === 10 || cc === 13 || cc === 12 || cc === 11 || cc === 160 || cc === 0x2028 || cc === 0x2029 || cc === 0xfeff;
+const isWsCh = (c) => {
+  const cc = c.charCodeAt(0);
+  return cc <= 160 ? isWsCode(cc) : /\s/.test(c);
+};
 const REGEX_PREV_KW = new Set(['return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'await', 'yield', 'else', 'do']);
 const CTRL_COND_KW = new Set(['if', 'while', 'for', 'with']);
 
 export function stripComments(src, { lang = 'c' } = {}) {
-  let out = '';
+  const chunks = [];
+  let flushFrom = 0;
   let i = 0;
   const n = src.length;
   const nestComments = lang === 'rust' || lang === 'swift' || lang === 'kotlin';
@@ -30,22 +37,26 @@ export function stripComments(src, { lang = 'c' } = {}) {
   let afterCtrlParen = false;
   const tplStack = [];
 
+  const replaceSpan = (start, end, replacement = '') => {
+    if (start > flushFrom) chunks.push(src.slice(flushFrom, start));
+    if (replacement) chunks.push(replacement);
+    flushFrom = end;
+  };
+
   const scanTemplate = () => {
     while (i < n) {
-      if (lang === 'js' && src[i] === '\\' && i + 1 < n) { out += src[i] + src[i + 1]; i += 2; continue; }
-      if (lang === 'js' && src[i] === '$' && src[i + 1] === '{') { out += '${'; i += 2; tplStack.push(0); prevSig = '{'; prevWord = ''; return; }
+      if (lang === 'js' && src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+      if (lang === 'js' && src[i] === '$' && src[i + 1] === '{') { i += 2; tplStack.push(0); prevSig = '{'; prevWord = ''; return; }
       const c = src[i++];
-      out += c;
       if (c === '`') { prevSig = '`'; prevWord = ''; return; }
     }
   };
 
   const readQuoted = (q, stopAtNl) => {
-    out += src[i++];
+    i++;
     while (i < n) {
-      if (src[i] === '\\' && i + 1 < n) { out += src[i] + src[i + 1]; i += 2; continue; }
+      if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
       const c = src[i++];
-      out += c;
       if (c === q || (stopAtNl && c === '\n')) break;
     }
     prevSig = q;
@@ -57,18 +68,23 @@ export function stripComments(src, { lang = 'c' } = {}) {
     const next = src[i + 1];
 
     if (ch === '/' && next === '/') {
+      const cStart = i;
       while (i < n && !(lang === 'js' ? isJsTerm(src[i]) : src[i] === '\n')) i++;
+      replaceSpan(cStart, i);
       continue;
     }
     if (ch === '/' && next === '*') {
+      const cStart = i;
       i += 2;
       let depth = 1;
+      const kept = [];
       while (i < n && depth > 0) {
         if (nestComments && src[i] === '/' && src[i + 1] === '*') { depth++; i += 2; }
         else if (src[i] === '*' && src[i + 1] === '/') { depth--; i += 2; }
-        else { if (lang === 'js' ? isJsTerm(src[i]) : src[i] === '\n') out += src[i]; i++; }
+        else { if (lang === 'js' ? isJsTerm(src[i]) : src[i] === '\n') kept.push(src[i]); i++; }
       }
-      out += ' ';
+      kept.push(' ');
+      replaceSpan(cStart, i, kept.join(''));
       continue;
     }
     // Rust raw strings `r#"..."#` / `br#"..."#`
@@ -79,9 +95,7 @@ export function stripComments(src, { lang = 'c' } = {}) {
       if (src[j] === '"') {
         const close = '"' + '#'.repeat(hashes);
         const end = src.indexOf(close, j + 1);
-        const sliceEnd = end === -1 ? n : end + close.length;
-        out += src.slice(i, sliceEnd);
-        i = sliceEnd;
+        i = end === -1 ? n : end + close.length;
         prevSig = '"';
         prevWord = '';
         continue;
@@ -96,19 +110,17 @@ export function stripComments(src, { lang = 'c' } = {}) {
         const openLen = isMulti ? 3 : 1;
         const close = '"'.repeat(openLen) + '#'.repeat(j - i);
         const end = src.indexOf(close, j + openLen);
-        const sliceEnd = end === -1 ? n : end + close.length;
-        out += src.slice(i, sliceEnd);
-        i = sliceEnd;
+        i = end === -1 ? n : end + close.length;
         prevSig = '"'; prevWord = '';
         continue;
       }
     }
     // C# verbatim strings `@"..."` (doubled quotes, no backslash escapes)
     if (ch === '@' && next === '"') {
-      out += '@"'; i += 2;
+      i += 2;
       while (i < n) {
-        if (src[i] === '"' && src[i + 1] === '"') { out += '""'; i += 2; continue; }
-        const c = src[i++]; out += c;
+        if (src[i] === '"' && src[i + 1] === '"') { i += 2; continue; }
+        const c = src[i++];
         if (c === '"') break;
       }
       prevSig = '"'; prevWord = ''; afterCtrlParen = false;
@@ -117,9 +129,7 @@ export function stripComments(src, { lang = 'c' } = {}) {
     // Swift/Kotlin triple-quoted strings `"""..."""`
     if ((lang === 'swift' || lang === 'kotlin') && src.startsWith('"""', i)) {
       const end = src.indexOf('"""', i + 3);
-      const sliceEnd = end === -1 ? n : end + 3;
-      out += src.slice(i, sliceEnd);
-      i = sliceEnd;
+      i = end === -1 ? n : end + 3;
       prevSig = '"'; prevWord = ''; afterCtrlParen = false;
       continue;
     }
@@ -127,12 +137,11 @@ export function stripComments(src, { lang = 'c' } = {}) {
     if (lang === 'js' && ch === '/' && next !== '/' && next !== '*'
       && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
       afterCtrlParen = false;
-      out += src[i++];
+      i++;
       let inCls = false;
       while (i < n && !isJsTerm(src[i])) {
-        if (src[i] === '\\' && i + 1 < n) { out += src[i] + src[i + 1]; i += 2; continue; }
+        if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
         const c = src[i++];
-        out += c;
         if (c === '[') inCls = true;
         else if (c === ']') inCls = false;
         else if (c === '/' && !inCls) break;
@@ -142,11 +151,11 @@ export function stripComments(src, { lang = 'c' } = {}) {
       continue;
     }
     if (ch === '"') { readQuoted('"', false); continue; }
-    if (ch === '`') { out += src[i++]; scanTemplate(); continue; }
+    if (ch === '`') { i++; scanTemplate(); continue; }
     if (lang === 'js' && tplStack.length > 0) {
       if (ch === '{') tplStack[tplStack.length - 1]++;
       else if (ch === '}') {
-        if (tplStack[tplStack.length - 1] === 0) { tplStack.pop(); out += src[i++]; scanTemplate(); continue; }
+        if (tplStack[tplStack.length - 1] === 0) { tplStack.pop(); i++; scanTemplate(); continue; }
         tplStack[tplStack.length - 1]--;
       }
     }
@@ -155,11 +164,11 @@ export function stripComments(src, { lang = 'c' } = {}) {
         if (next === '\\') {
           let j = i + 2;
           while (j < n && j < i + 10 && src[j] !== "'" && src[j] !== '\n') j++;
-          if (j < n && src[j] === "'") { out += src.slice(i, j + 1); i = j + 1; prevSig = "'"; prevWord = ''; continue; }
+          if (j < n && src[j] === "'") { i = j + 1; prevSig = "'"; prevWord = ''; continue; }
         } else if (i + 2 < n && src[i + 2] === "'") {
-          out += src.slice(i, i + 3); i += 3; prevSig = "'"; prevWord = ''; continue;
+          i += 3; prevSig = "'"; prevWord = ''; continue;
         }
-        out += src[i++]; prevSig = "'"; prevWord = ''; continue;
+        i++; prevSig = "'"; prevWord = ''; continue;
       }
       readQuoted("'", true);
       continue;
@@ -171,19 +180,20 @@ export function stripComments(src, { lang = 'c' } = {}) {
       lastWordBeforeParen = prevWord;
       prevSig = prevWord[prevWord.length - 1];
       afterCtrlParen = false;
-      out += prevWord;
       i = j;
       continue;
     }
     if (lang === 'js') {
       if (ch === '(') { parenStack.push(CTRL_COND_KW.has(lastWordBeforeParen)); lastWordBeforeParen = ''; afterCtrlParen = false; }
       else if (ch === ')') { afterCtrlParen = Boolean(parenStack.pop()); }
-      else if (!/\s/.test(ch)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
+      else if (!isWsCh(ch)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
     }
-    if (!/\s/.test(ch)) { prevSig = ch; prevWord = ''; }
-    out += src[i++];
+    if (!isWsCh(ch)) { prevSig = ch; prevWord = ''; }
+    i++;
   }
-  return out;
+  if (flushFrom === 0) return src;
+  if (n > flushFrom) chunks.push(src.slice(flushFrom, n));
+  return chunks.join('');
 }
 
 function decodeGoString(lit) {
@@ -265,7 +275,13 @@ export function extractGoImports(goSource) {
 
 /** Replace quoted/template string literal contents while keeping executable interpolations, Rust lifetimes, and JS regex literals intact. */
 export function maskStrings(s, { lang = 'c' } = {}) {
-  let out = '';
+  const outChunks = [];
+  let flushFrom = 0;
+  const replaceSpan = (start, end, replacement = '') => {
+    if (start > flushFrom) outChunks.push(s.slice(flushFrom, start));
+    if (replacement) outChunks.push(replacement);
+    flushFrom = end;
+  };
   let prevSig = '';
   let prevWord = '';
   let lastWordBeforeParen = '';
@@ -305,12 +321,11 @@ export function maskStrings(s, { lang = 'c' } = {}) {
     if (lang === 'js' && q === '/' && next !== '/' && next !== '*'
       && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
       afterCtrlParen = false;
-      out += s[i++];
+      i++;
       let inCls = false;
       while (i < n && !isJsTerm(s[i])) {
-        if (s[i] === '\\' && i + 1 < n) { out += s[i] + s[i + 1]; i += 2; continue; }
+        if (s[i] === '\\' && i + 1 < n) { i += 2; continue; }
         const c = s[i++];
-        out += c;
         if (c === '[') inCls = true;
         else if (c === ']') inCls = false;
         else if (c === '/' && !inCls) break;
@@ -324,6 +339,7 @@ export function maskStrings(s, { lang = 'c' } = {}) {
       let j = i;
       while (j < n && s[j] === '#') j++;
       if (s[j] === '"') {
+        const spanStart = i;
         const hashes = j - i;
         const isMulti = s.startsWith('"""', j) && (s[j + 3] === '\n' || s[j + 3] === '\r');
         const openLen = isMulti ? 3 : 1;
@@ -341,12 +357,13 @@ export function maskStrings(s, { lang = 'c' } = {}) {
           if (s.startsWith(close, i)) { i += close.length; break; }
           i++;
         }
-        out += chunks.length > 0 ? `"" ${chunks.join(' ')} ` : '""';
+        replaceSpan(spanStart, i, chunks.length > 0 ? `"" ${chunks.join(' ')} ` : '""');
         prevSig = '"'; prevWord = ''; afterCtrlParen = false;
         continue;
       }
     }
     if (q === '"') {
+      const spanStart = i;
       const prev1 = i > 0 ? s[i - 1] : '';
       const prev2 = i > 1 ? s[i - 2] : '';
       const isCsharpInterp = lang === 'c' && (prev1 === '$' || (prev1 === '@' && prev2 === '$'));
@@ -384,7 +401,7 @@ export function maskStrings(s, { lang = 'c' } = {}) {
         if (s[i] === '"') { i++; break; }
         i++;
       }
-      out += chunks.length > 0 ? `"" ${chunks.join(' ')} ` : '""';
+      replaceSpan(spanStart, i, chunks.length > 0 ? `"" ${chunks.join(' ')} ` : '""');
       prevSig = '"'; prevWord = ''; afterCtrlParen = false;
       continue;
     }
@@ -394,24 +411,23 @@ export function maskStrings(s, { lang = 'c' } = {}) {
         if (next === '\\') {
           let j = i + 2;
           while (j < n && j < i + 10 && s[j] !== "'" && s[j] !== '\n') j++;
-          if (j < n && s[j] === "'") { out += '""'; i = j + 1; prevSig = "'"; prevWord = ''; continue; }
+          if (j < n && s[j] === "'") { replaceSpan(i, j + 1, '""'); i = j + 1; prevSig = "'"; prevWord = ''; continue; }
         } else if (i + 2 < n && s[i + 2] === "'") {
-          out += '""'; i += 3; prevSig = "'"; prevWord = ''; continue;
-        }
-        out += s[i++]; prevSig = "'"; prevWord = ''; continue;
+          replaceSpan(i, i + 3, '""'); i += 3; prevSig = "'"; prevWord = ''; continue; }
+        i++; prevSig = "'"; prevWord = ''; continue;
       }
-      i++;
+      const spanStart = i++;
       while (i < n) {
         if (s[i] === '\\') i += 2;
         else if (s[i] === "'" || s[i] === '\n') { i++; break; }
         else i++;
       }
-      out += '""';
+      replaceSpan(spanStart, i, '""');
       prevSig = "'"; prevWord = ''; afterCtrlParen = false;
       continue;
     }
     if (q === '`') {
-      i++;
+      const spanStart = i++;
       const chunks = [];
       while (i < n) {
         if (s[i] === '\\') { i += 2; continue; }
@@ -424,7 +440,7 @@ export function maskStrings(s, { lang = 'c' } = {}) {
         }
         i++;
       }
-      out += chunks.length > 0 ? `"" ${chunks.join(' ')} ` : ' ';
+      replaceSpan(spanStart, i, chunks.length > 0 ? `"" ${chunks.join(' ')} ` : ' ');
       prevSig = '`'; prevWord = ''; afterCtrlParen = false;
       continue;
     }
@@ -435,19 +451,20 @@ export function maskStrings(s, { lang = 'c' } = {}) {
       lastWordBeforeParen = prevWord;
       prevSig = prevWord[prevWord.length - 1];
       afterCtrlParen = false;
-      out += prevWord;
       i = j;
       continue;
     }
     if (lang === 'js') {
       if (q === '(') { parenStack.push(CTRL_COND_KW.has(lastWordBeforeParen)); lastWordBeforeParen = ''; afterCtrlParen = false; }
       else if (q === ')') { afterCtrlParen = Boolean(parenStack.pop()); }
-      else if (!/\s/.test(q)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
+      else if (!isWsCh(q)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
     }
-    if (!/\s/.test(q)) { prevSig = q; prevWord = ''; }
-    out += s[i++];
+    if (!isWsCh(q)) { prevSig = q; prevWord = ''; }
+    i++;
   }
-  return out;
+  if (flushFrom === 0) return s;
+  if (n > flushFrom) outChunks.push(s.slice(flushFrom, n));
+  return outChunks.join('');
 }
 
 /**
@@ -458,17 +475,27 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
   const readLit = (src, start) => {
     const q = src[start];
     let j = start + 1;
-    let val = '';
+    const parts = [];
+    let partStart = j;
     while (j < src.length) {
-      if (src[j] === '\\' && j + 1 < src.length) { val += src[j] + src[j + 1]; j += 2; continue; }
-      if (src[j] === q) return { q, val, end: j + 1 };
-      val += src[j++];
+      if (src[j] === '\\' && j + 1 < src.length) { j += 2; continue; }
+      if (src[j] === q) {
+        if (j > partStart) parts.push(src.slice(partStart, j));
+        return { q, val: parts.join(''), end: j + 1 };
+      }
+      j++;
     }
     return null;
   };
   let cur = s;
   for (let pass = 0; pass < 16; pass++) {
-    let out = '';
+    const outChunks = [];
+    let flushFrom = 0;
+    const replaceSpan = (start, end, replacement = '') => {
+      if (start > flushFrom) outChunks.push(cur.slice(flushFrom, start));
+      if (replacement) outChunks.push(replacement);
+      flushFrom = end;
+    };
     let changed = false;
     let i = 0;
     let prevSig = '';
@@ -479,34 +506,32 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
     let afterCtrlParen = false;
     const scanTemplate = () => {
       while (i < cur.length) {
-        if (lang === 'js' && cur[i] === '\\' && i + 1 < cur.length) { out += cur[i] + cur[i + 1]; i += 2; continue; }
-        if (lang === 'js' && cur[i] === '$' && cur[i + 1] === '{') { out += '${'; i += 2; tplStack.push(0); prevSig = '{'; prevWord = ''; return; }
+        if (lang === 'js' && cur[i] === '\\' && i + 1 < cur.length) { i += 2; continue; }
+        if (lang === 'js' && cur[i] === '$' && cur[i + 1] === '{') { i += 2; tplStack.push(0); prevSig = '{'; prevWord = ''; return; }
         const c = cur[i++];
-        out += c;
         if (c === '`') { prevSig = '`'; prevWord = ''; afterCtrlParen = false; return; }
       }
     };
     while (i < cur.length) {
       const ch = cur[i];
       const nextCh = cur[i + 1];
-      if (ch === '`') { out += cur[i++]; scanTemplate(); continue; }
+      if (ch === '`') { i++; scanTemplate(); continue; }
       if (lang === 'js' && tplStack.length > 0) {
-        if (ch === '{') { tplStack[tplStack.length - 1]++; out += cur[i++]; prevSig = '{'; prevWord = ''; continue; }
+        if (ch === '{') { tplStack[tplStack.length - 1]++; i++; prevSig = '{'; prevWord = ''; continue; }
         if (ch === '}') {
-          if (tplStack[tplStack.length - 1] === 0) { tplStack.pop(); out += cur[i++]; scanTemplate(); continue; }
+          if (tplStack[tplStack.length - 1] === 0) { tplStack.pop(); i++; scanTemplate(); continue; }
           tplStack[tplStack.length - 1]--;
-          out += cur[i++]; prevSig = '}'; prevWord = ''; continue;
+          i++; prevSig = '}'; prevWord = ''; continue;
         }
       }
       if (lang === 'js' && ch === '/' && nextCh !== '/' && nextCh !== '*'
         && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
         afterCtrlParen = false;
-        out += cur[i++];
+        i++;
         let inCls = false;
         while (i < cur.length && !isJsTerm(cur[i])) {
-          if (cur[i] === '\\' && i + 1 < cur.length) { out += cur[i] + cur[i + 1]; i += 2; continue; }
+          if (cur[i] === '\\' && i + 1 < cur.length) { i += 2; continue; }
           const c = cur[i++];
-          out += c;
           if (c === '[') inCls = true;
           else if (c === ']') inCls = false;
           else if (c === '/' && !inCls) break;
@@ -516,27 +541,30 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
       }
       if (ch === '"' || ch === "'") {
         const first = readLit(cur, i);
-        if (!first) { out += ch; i++; prevSig = ch; prevWord = ''; continue; }
-        let acc = first.val;
+        if (!first) { i++; prevSig = ch; prevWord = ''; continue; }
+        let accChunks = null;
         let end = first.end;
         let qStyle = first.q;
         let k = end;
         while (k < cur.length) {
           let w = k;
-          while (w < cur.length && /\s/.test(cur[w])) w++;
+          while (w < cur.length && isWsCh(cur[w])) w++;
           if (cur[w] !== '+') break;
           w++;
-          while (w < cur.length && /\s/.test(cur[w])) w++;
+          while (w < cur.length && isWsCh(cur[w])) w++;
           if (cur[w] !== '"' && cur[w] !== "'") break;
           const next = readLit(cur, w);
           if (!next) break;
           const normNext = qStyle === '"' ? next.val.replace(/(?<!\\)"/g, '\\"') : next.val.replace(/(?<!\\)'/g, "\\'");
-          acc += normNext;
+          if (!accChunks) accChunks = [first.val];
+          accChunks.push(normNext);
           end = next.end;
           k = end;
           changed = true;
         }
-        out += changed && k !== first.end ? `${qStyle}${acc}${qStyle}` : cur.slice(i, first.end);
+        if (accChunks !== null) {
+          replaceSpan(i, end, `${qStyle}${accChunks.join('')}${qStyle}`);
+        }
         i = end;
         prevSig = qStyle; prevWord = ''; afterCtrlParen = false;
         continue;
@@ -548,7 +576,6 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
         lastWordBeforeParen = prevWord;
         prevSig = prevWord[prevWord.length - 1];
         afterCtrlParen = false;
-        out += prevWord;
         i = j;
         continue;
       }
@@ -558,11 +585,11 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
         else if (!/\s/.test(ch)) { lastWordBeforeParen = ''; afterCtrlParen = false; }
       }
       if (!/\s/.test(ch)) { prevSig = ch; prevWord = ''; }
-      out += ch;
       i++;
     }
-    cur = out;
     if (!changed) break;
+    if (cur.length > flushFrom) outChunks.push(cur.slice(flushFrom));
+    cur = outChunks.join('');
   }
   return cur;
 }

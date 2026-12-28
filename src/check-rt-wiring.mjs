@@ -8,6 +8,7 @@
  *   - Always-on: `wiring` reachability, `shell-purity`, `raw-url = 0` on daemon clients.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolvePaths } from './constants.mjs';
@@ -204,7 +205,7 @@ function checkCoreRt(repoRoot, config, errors, paths) {
   }
 }
 
-function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile) {
+function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile, strippedCache) {
   const loaded = readJsonSafe(path.join(repoRoot, 'contracts', 'surfaces.json'), 'contracts/surfaces.json', { allowMissing: true });
   if (!loaded.ok) { errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): ${loaded.error}`); return; }
   if (loaded.missing) return;
@@ -217,14 +218,22 @@ function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile) {
   });
   const coreText = [];
   const shellText = [];
+  const seenCoreDigest = new Set();
+  const seenShellDigest = new Set();
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if (!isCodeFile(rel)) continue;
-    const raw = safeRead(abs, errors, rel);
-    if (raw === null) continue;
-    const stripped = stripDeadConsts(stripComments(raw, { lang: langForPath(rel) }));
-    if (rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.core_rt}/`) || rel.startsWith(`${p.daemon}/`)) coreText.push(stripped);
-    else if (isShellFile(rel)) shellText.push(stripped);
+    const isCore = rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.core_rt}/`) || rel.startsWith(`${p.daemon}/`);
+    const isShell = !isCore && isShellFile(rel);
+    if (!isCore && !isShell) continue;
+    const entry = strippedCache.get(abs, rel, errors);
+    if (entry === null) continue;
+    const targetSet = isCore ? seenCoreDigest : seenShellDigest;
+    if (targetSet.has(entry.cacheKey)) continue;
+    targetSet.add(entry.cacheKey);
+    const stripped = stripDeadConsts(entry.stripped);
+    if (isCore) coreText.push(stripped);
+    else shellText.push(stripped);
   }
   const coreBlob = coreText.join('\n');
   const shellBlob = shellText.join('\n');
@@ -236,6 +245,34 @@ function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile) {
   }
 }
 
+function makeStrippedCache() {
+  const byAbs = new Map();
+  const byContentKey = new Map();
+  return {
+    get(abs, rel, errors) {
+      if (byAbs.has(abs)) return byAbs.get(abs);
+      let buf;
+      try {
+        buf = fs.readFileSync(abs);
+      } catch (err) {
+        errors.push(`INV_RT_AND_WIRING_ISOLATION: failed reading ${rel}: ${err.message}`);
+        return null;
+      }
+      const lang = langForPath(rel);
+      const digest = crypto.createHash('sha256').update(buf).digest('hex');
+      const cacheKey = `${lang}:${digest}`;
+      let stripped = byContentKey.get(cacheKey);
+      if (stripped === undefined) {
+        stripped = stripComments(buf.toString('utf8'), { lang });
+        byContentKey.set(cacheKey, stripped);
+      }
+      const entry = { lang, cacheKey, stripped };
+      byAbs.set(abs, entry);
+      return entry;
+    },
+  };
+}
+
 export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null } = {}) {
   const errors = [];
   const p = resolvePaths(config);
@@ -243,25 +280,36 @@ export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null }
   const inv = inventory ?? inventoryRepo(repoRoot);
   errors.push(...inv.readErrors);
 
+  const strippedCache = makeStrippedCache();
   if (config.core.audio_rt) checkCoreRt(repoRoot, config, errors, p);
-  checkWiringReachability(repoRoot, inv.files, errors, p, isShellFile);
+  checkWiringReachability(repoRoot, inv.files, errors, p, isShellFile, strippedCache);
 
   let rawUrlCount = 0;
+  const purityCache = new Map();
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if (!isCodeFile(rel) || !isShellFile(rel)) continue;
-    const raw = safeRead(abs, errors, rel);
-    if (raw === null) continue;
-    const lang = langForPath(rel);
-    const stripped = stripComments(raw, { lang });
-    const impure = stripped.match(SHELL_IMPURE_IMPORT_RE);
-    if (impure) errors.push(`INV_RT_AND_WIRING_ISOLATION (shell-purity): ${rel} directly imports core I/O (${impure[0].trim()})`);
-    if (config.archetype === 'daemon') {
-      const hits = foldStrConcat(stripped, { lang }).match(RAW_LOOPBACK_URL_RE);
-      if (hits) {
-        rawUrlCount += hits.length;
-        errors.push(`INV_RT_AND_WIRING_ISOLATION (raw-url=${rawUrlCount}): ${rel} hardcodes loopback URL (${hits[0]})`);
-      }
+    const entry = strippedCache.get(abs, rel, errors);
+    if (entry === null) continue;
+    let scan = purityCache.get(entry.cacheKey);
+    if (scan === undefined) {
+      const impure = entry.stripped.match(SHELL_IMPURE_IMPORT_RE);
+      const rawHits = config.archetype === 'daemon'
+        ? foldStrConcat(entry.stripped, { lang: entry.lang }).match(RAW_LOOPBACK_URL_RE)
+        : null;
+      scan = {
+        impureMatch: impure ? impure[0].trim() : null,
+        rawHitsCount: rawHits ? rawHits.length : 0,
+        rawFirstHit: rawHits ? rawHits[0] : null,
+      };
+      purityCache.set(entry.cacheKey, scan);
+    }
+    if (scan.impureMatch) {
+      errors.push(`INV_RT_AND_WIRING_ISOLATION (shell-purity): ${rel} directly imports core I/O (${scan.impureMatch})`);
+    }
+    if (scan.rawHitsCount > 0) {
+      rawUrlCount += scan.rawHitsCount;
+      errors.push(`INV_RT_AND_WIRING_ISOLATION (raw-url=${rawUrlCount}): ${rel} hardcodes loopback URL (${scan.rawFirstHit})`);
     }
   }
 

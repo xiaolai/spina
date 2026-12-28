@@ -1,0 +1,92 @@
+{
+  "target": "spina_journal",
+  "tier": "T2_FORMAL",
+  "crate": "spina_journal",
+  "proof_escapes": 0,
+  "total_functions": 4,
+  "ensures_clauses": 44,
+  "vector_count": 376,
+  "vectors_sha256": "335b52a11d117097259f6ebf0778506523a722604ffbb690e993296bf3b078c8",
+  "negative_controls": [
+    {
+      "id": "nc01_journal_allows_modified",
+      "invariant": "INV_JOURNAL_APPEND_ONLY",
+      "fn": "journal_append_only_verdict",
+      "old": "    if 0 < modified_count {\n        1",
+      "new": "    if 1 < modified_count {\n        1",
+      "title": "Journal validator allows modifying 1 historical event",
+      "caught_by_antt": true,
+      "diagnostic": "error: `journal_append_only_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc02_journal_allows_deleted",
+      "invariant": "INV_JOURNAL_APPEND_ONLY",
+      "fn": "journal_append_only_verdict",
+      "old": "    } else if 0 < deleted_count {\n        2",
+      "new": "    } else if 1 < deleted_count {\n        2",
+      "title": "Journal validator allows deleting 1 historical event",
+      "caught_by_antt": true,
+      "diagnostic": "error: `journal_append_only_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc03_dag_closes_without_citing_event",
+      "invariant": "CAUSAL_DAG_MONOTONICITY",
+      "fn": "obligation_closed_by_closure",
+      "old": "    if (event_is_ui_change == 1) & (platform_matches == 1) & (cap_matches == 1) & (closure_cites_event == 1) & (evidence_valid == 1) {",
+      "new": "    if (event_is_ui_change == 1) & (platform_matches == 1) & (cap_matches == 1) & (evidence_valid == 1) {",
+      "title": "Closure event closes concurrent uncited E2 event",
+      "caught_by_antt": true,
+      "diagnostic": "error: `obligation_closed_by_closure` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc04_dag_closes_without_evidence",
+      "invariant": "CAUSAL_DAG_MONOTONICITY",
+      "fn": "obligation_closed_by_closure",
+      "old": "& (closure_cites_event == 1) & (evidence_valid == 1) {",
+      "new": "& (closure_cites_event == 1) {",
+      "title": "Closure event closes obligation without valid evidence",
+      "caught_by_antt": true,
+      "diagnostic": "error: `obligation_closed_by_closure` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc05_waiver_allows_trailer",
+      "invariant": "INV_NO_FAKE_WAIVER",
+      "fn": "fake_waiver_verdict",
+      "old": "    if 0 < has_trailer {\n        1",
+      "new": "    if 1 < has_trailer {\n        1",
+      "title": "Anti-waiver validator lets os_hig_only commit trailer pass",
+      "caught_by_antt": true,
+      "diagnostic": "error: `fake_waiver_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc06_waiver_allows_add_remove",
+      "invariant": "INV_NO_FAKE_WAIVER",
+      "fn": "fake_waiver_verdict",
+      "old": "    } else if 0 < is_add_remove {\n        3",
+      "new": "    } else if 1 < is_add_remove {\n        3",
+      "title": "Anti-waiver validator allows platform_variance on UI add/remove",
+      "caught_by_antt": true,
+      "diagnostic": "error: `fake_waiver_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc07_waiver_allows_contract_edit",
+      "invariant": "INV_NO_FAKE_WAIVER",
+      "fn": "fake_waiver_verdict",
+      "old": "    } else if 0 < is_contract_edit {\n        4",
+      "new": "    } else if 1 < is_contract_edit {\n        4",
+      "title": "Anti-waiver validator allows waiving shared contract edits",
+      "caught_by_antt": true,
+      "diagnostic": "error: `fake_waiver_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc08_accounted_silent_pass",
+      "invariant": "INV_UI_CHANGE_ACCOUNTED",
+      "fn": "change_accounted_verdict",
+      "old": "    } else {\n        1\n    }\n}\n\n#[unconfined]",
+      "new": "    } else {\n        0\n    }\n}\n\n#[unconfined]",
+      "title": "Accounting gate silently passes unaccounted UI change",
+      "caught_by_antt": true,
+      "diagnostic": "error: `change_accounted_verdict` has goals that its tactic doesn't prove"
+    }
+  ]
+}

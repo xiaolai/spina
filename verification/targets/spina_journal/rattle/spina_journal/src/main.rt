@@ -1,0 +1,204 @@
+// Spina v0.6.0 Append-Only Causal Journal & Anti-Waiver Formal Specifications (Task #3465)
+//
+// 1. Journal Append-Only Verdict Codes (INV_JOURNAL_APPEND_ONLY):
+//      0 = PASS
+//      1 = ERR_MODIFIED
+//      2 = ERR_DELETED
+//      3 = ERR_SCHEMA
+//      4 = ERR_DUP_IDEMPOTENCY
+//
+// 2. Causal DAG Closure Monotonicity (obligation_closed_by_closure):
+//      0 = OPEN
+//      1 = CLOSED (all 5 conditions strictly equal 1)
+//
+// 3. Anti-Fake-Waiver Rejection Matrix (INV_NO_FAKE_WAIVER):
+//      0 = ALLOW
+//      1 = ERR_TRAILER
+//      2 = ERR_BOUNDARY
+//      3 = ERR_ADD_REMOVE
+//      4 = ERR_CONTRACT_EDIT
+//      5 = ERR_CHROME_FLOW_COPY
+//      6 = ERR_TUI_NON_PIXEL
+//      7 = ERR_EXPIRY_OR_APPROVER
+//      8 = ERR_BUDGET
+//
+// 4. UI Change Accounting Verdict (INV_UI_CHANGE_ACCOUNTED):
+//      0 = ACCOUNTED
+//      1 = UNACCOUNTED
+
+// 1. Journal Append-Only Validator
+#[total]
+pub fn journal_append_only_verdict(
+    modified_count: u64,
+    deleted_count: u64,
+    schema_valid: u64,
+    dup_idempotency: u64
+) -> u64
+    ensures { result ≤ 4 }
+    ensures { 0 < modified_count → result ≡ 1 }
+    ensures { (modified_count ≡ 0) × (0 < deleted_count) → result ≡ 2 }
+    ensures { (modified_count ≡ 0) × (deleted_count ≡ 0) × (schema_valid ≡ 0) → result ≡ 3 }
+    ensures { (modified_count ≡ 0) × (deleted_count ≡ 0) × (1 < schema_valid) → result ≡ 3 }
+    ensures { (modified_count ≡ 0) × (deleted_count ≡ 0) × (schema_valid ≡ 1) × (0 < dup_idempotency) → result ≡ 4 }
+    ensures { (modified_count ≡ 0) × (deleted_count ≡ 0) × (schema_valid ≡ 1) × (dup_idempotency ≡ 0) → result ≡ 0 }
+    ensures { result ≡ 0 → (modified_count ≡ 0) × (deleted_count ≡ 0) × (schema_valid ≡ 1) × (dup_idempotency ≡ 0) }
+{
+    if 0 < modified_count {
+        1
+    } else if 0 < deleted_count {
+        2
+    } else if schema_valid != 1 {
+        3
+    } else if 0 < dup_idempotency {
+        4
+    } else {
+        0
+    }
+}
+
+// 2. Causal DAG Closure Monotonicity (prevents concurrent E1/E2 lost updates)
+#[total]
+pub fn obligation_closed_by_closure(
+    event_is_ui_change: u64,
+    platform_matches: u64,
+    cap_matches: u64,
+    closure_cites_event: u64,
+    evidence_valid: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { event_is_ui_change ≡ 0 → result ≡ 0 }
+    ensures { 1 < event_is_ui_change → result ≡ 0 }
+    ensures { platform_matches ≡ 0 → result ≡ 0 }
+    ensures { 1 < platform_matches → result ≡ 0 }
+    ensures { cap_matches ≡ 0 → result ≡ 0 }
+    ensures { 1 < cap_matches → result ≡ 0 }
+    ensures { closure_cites_event ≡ 0 → result ≡ 0 }
+    ensures { 1 < closure_cites_event → result ≡ 0 }
+    ensures { evidence_valid ≡ 0 → result ≡ 0 }
+    ensures { 1 < evidence_valid → result ≡ 0 }
+    ensures { (event_is_ui_change ≡ 1) × (platform_matches ≡ 1) × (cap_matches ≡ 1) × (closure_cites_event ≡ 1) × (evidence_valid ≡ 1) → result ≡ 1 }
+    ensures { result ≡ 1 → (event_is_ui_change ≡ 1) × (platform_matches ≡ 1) × (cap_matches ≡ 1) × (closure_cites_event ≡ 1) × (evidence_valid ≡ 1) }
+{
+    if (event_is_ui_change == 1) & (platform_matches == 1) & (cap_matches == 1) & (closure_cites_event == 1) & (evidence_valid == 1) {
+        1
+    } else {
+        0
+    }
+}
+
+// 3. Anti-Fake-Waiver Rejection Matrix
+#[total]
+pub fn fake_waiver_verdict(
+    has_trailer: u64,
+    boundary_valid: u64,
+    is_add_remove: u64,
+    is_contract_edit: u64,
+    chrome_flow_copy: u64,
+    tui_non_pixel: u64,
+    expiry_or_approver_ok: u64,
+    within_budget: u64
+) -> u64
+    ensures { result ≤ 8 }
+    ensures { 0 < has_trailer → result ≡ 1 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 0) → result ≡ 2 }
+    ensures { (has_trailer ≡ 0) × (1 < boundary_valid) → result ≡ 2 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (0 < is_add_remove) → result ≡ 3 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (0 < is_contract_edit) → result ≡ 4 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (0 < chrome_flow_copy) → result ≡ 5 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (0 < tui_non_pixel) → result ≡ 6 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (tui_non_pixel ≡ 0) × (expiry_or_approver_ok ≡ 0) → result ≡ 7 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (tui_non_pixel ≡ 0) × (1 < expiry_or_approver_ok) → result ≡ 7 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (tui_non_pixel ≡ 0) × (expiry_or_approver_ok ≡ 1) × (within_budget ≡ 0) → result ≡ 8 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (tui_non_pixel ≡ 0) × (expiry_or_approver_ok ≡ 1) × (1 < within_budget) → result ≡ 8 }
+    ensures { (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (tui_non_pixel ≡ 0) × (expiry_or_approver_ok ≡ 1) × (within_budget ≡ 1) → result ≡ 0 }
+    ensures { result ≡ 0 → (has_trailer ≡ 0) × (boundary_valid ≡ 1) × (is_add_remove ≡ 0) × (is_contract_edit ≡ 0) × (chrome_flow_copy ≡ 0) × (tui_non_pixel ≡ 0) × (expiry_or_approver_ok ≡ 1) × (within_budget ≡ 1) }
+{
+    if 0 < has_trailer {
+        1
+    } else if boundary_valid != 1 {
+        2
+    } else if 0 < is_add_remove {
+        3
+    } else if 0 < is_contract_edit {
+        4
+    } else if 0 < chrome_flow_copy {
+        5
+    } else if 0 < tui_non_pixel {
+        6
+    } else if expiry_or_approver_ok != 1 {
+        7
+    } else if within_budget != 1 {
+        8
+    } else {
+        0
+    }
+}
+
+// 4. UI Change Accounting Verdict
+#[total]
+pub fn change_accounted_verdict(
+    is_noise_or_exempt: u64,
+    all_platforms_updated: u64,
+    has_ui_change: u64,
+    has_valid_variance: u64,
+    has_verified_refactor: u64
+) -> u64
+    ensures { result ≤ 1 }
+    ensures { is_noise_or_exempt ≡ 1 → result ≡ 0 }
+    ensures { all_platforms_updated ≡ 1 → result ≡ 0 }
+    ensures { has_ui_change ≡ 1 → result ≡ 0 }
+    ensures { has_valid_variance ≡ 1 → result ≡ 0 }
+    ensures { has_verified_refactor ≡ 1 → result ≡ 0 }
+    ensures { result ≡ 0 → (is_noise_or_exempt ≡ 0) × (all_platforms_updated ≡ 0) × (has_ui_change ≡ 0) × (has_valid_variance ≡ 0) → has_verified_refactor ≡ 1 }
+    ensures { (is_noise_or_exempt ≡ 0) × (all_platforms_updated ≡ 0) × (has_ui_change ≡ 0) × (has_valid_variance ≡ 0) × (has_verified_refactor ≡ 0) → result ≡ 1 }
+    ensures { (1 < is_noise_or_exempt) × (1 < all_platforms_updated) × (1 < has_ui_change) × (1 < has_valid_variance) × (1 < has_verified_refactor) → result ≡ 1 }
+{
+    if (is_noise_or_exempt == 1) | (all_platforms_updated == 1) | (has_ui_change == 1) | (has_valid_variance == 1) | (has_verified_refactor == 1) {
+        0
+    } else {
+        1
+    }
+}
+
+#[unconfined]
+fn main() {
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+        let mut fields = line.split_whitespace();
+        let tag_opt = fields.next();
+        if tag_opt.is_none() { continue; }
+        let tag: u64 = tag_opt.unwrap().parse().unwrap();
+        if tag == 1 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", journal_append_only_verdict(a, b, c, d));
+        } else if tag == 2 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", obligation_closed_by_closure(a, b, c, d, e));
+        } else if tag == 3 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            let f: u64 = fields.next().unwrap().parse().unwrap();
+            let g: u64 = fields.next().unwrap().parse().unwrap();
+            let h: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", fake_waiver_verdict(a, b, c, d, e, f, g, h));
+        } else if tag == 4 {
+            let a: u64 = fields.next().unwrap().parse().unwrap();
+            let b: u64 = fields.next().unwrap().parse().unwrap();
+            let c: u64 = fields.next().unwrap().parse().unwrap();
+            let d: u64 = fields.next().unwrap().parse().unwrap();
+            let e: u64 = fields.next().unwrap().parse().unwrap();
+            println!("{}", change_accounted_verdict(a, b, c, d, e));
+        }
+    }
+}
