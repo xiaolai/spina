@@ -609,10 +609,10 @@ test('patch-stable lock_schema_version skips lockfile rewrites only for same sta
     assert.equal(runDiff(dir).lock_status, 'UPDATE');
     assert.equal(runUpgrade(dir, { check: true }).ok, false);
 
-    // Explicit spina.toml spina_version pin mismatch still fails upgrade --check
+    // Explicit incompatible spina.toml spina_version pin mismatch still fails upgrade --check
     fs.writeFileSync(lockPath, patchLockText);
     const tomlPath = path.join(dir, 'spina.toml');
-    fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.5.99"'));
+    fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.4.99"'));
     assert.equal(runUpgrade(dir, { check: true }).ok, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

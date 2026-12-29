@@ -967,7 +967,7 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
   }
 });
 
-test('unmodified 0.5.0 non-opted-in repo passes checkCleanGen on 0.6.0-alpha.1 while opted-in or drifted repos fail closed', () => {
+test('unmodified 0.5.0 non-opted-in repo passes checkCleanGen on 0.6.0 while opted-in or drifted repos fail closed', () => {
   const root = mkTmp();
   try {
     assert.equal(initProject(root, { name: 'compat', platforms: ['macos', 'web'] }).ok, true);
