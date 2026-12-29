@@ -10,7 +10,7 @@ import path from 'node:path';
 import { SPINA_VERSION } from '../src/constants.mjs';
 import { initProject, addPlatforms, removePlatforms, initAdaptive } from '../src/scaffold.mjs';
 import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
+import { VALID_ONLY_INVARIANT_IDS, runCheck } from '../src/check.mjs';
 import { loadSpinaConfig } from '../src/config.mjs';
 import { hashContractsDir } from '../src/hash.mjs';
 import { buildGateReceipt, canonicalJsonDigest, jsonEnvelope } from '../src/lifecycle.mjs';
@@ -270,7 +270,16 @@ function main() {
     if (mode === 'release' && opts.changedOnly) { failUsage('--changed-only is forbidden in --mode release (release checks stay full-repo fail-closed)', opts.json); return; }
     if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
     if (opts.changedOnly && opts.receipt) { failUsage('--receipt cannot be combined with --changed-only (scoped checks cannot emit full-repo receipts)', opts.json); return; }
+    if (opts.only && opts.receipt) { failUsage('--receipt cannot be combined with --only (partial checks cannot emit full-repo receipts)', opts.json); return; }
     const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
+    if (onlySet) {
+      const validSet = new Set(VALID_ONLY_INVARIANT_IDS);
+      const unknownOnly = [...onlySet].filter((inv) => !validSet.has(inv));
+      if (unknownOnly.length > 0) {
+        failUsage(`Unknown invariant name(s) in --only: ${unknownOnly.join(', ')} (valid: ${VALID_ONLY_INVARIANT_IDS.join(', ')})`, opts.json);
+        return;
+      }
+    }
     const res = runCheck(dir, {
       mode,
       changedOnly: Boolean(opts.changedOnly),

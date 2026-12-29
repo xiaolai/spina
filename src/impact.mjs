@@ -20,6 +20,7 @@ import {
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { buildAllArtifacts } from './gen.mjs';
 import { readGitBlob, resolveCommit } from './git.mjs';
+import { resolveSurfaceRoots } from './ownership.mjs';
 import {
   classifyContractDomain,
   cmpCodeUnit,
@@ -362,12 +363,10 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
 
   const normDir = (d, fallback) => path.posix.normalize(String(d ?? fallback).replace(/\\/g, '/')).replace(/\/+$/, '');
   const capDir = normDir(config.ownership?.capabilities_dir, 'contracts/capabilities');
-  const infraFile = normDir(config.ownership?.infra_allowlist, 'contracts/ownership-infra.json');
+  const infraFile = normDir(config.ownership?.infra_file, 'contracts/ownership-infra.json');
   const routesFile = normDir(config.ownership?.routes_file, 'contracts/routes.json');
   const journalDir = normDir(config.journal?.dir, '.spina/journal');
-  const surfaceRoots = Array.isArray(config.ownership?.surface_roots) && config.ownership.surface_roots.length > 0
-    ? config.ownership.surface_roots.map((r) => normDir(r, '')).filter(Boolean)
-    : [];
+  const surfaceRoots = resolveSurfaceRoots(config);
   const addPhase1Ownership = () => {
     if (config.ownership?.enabled) requiredInvariants.add('INV_UI_OWNERSHIP_COMPLETE');
   };
@@ -400,6 +399,11 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (config.journal?.enabled) {
         requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
         requiredInvariants.add('INV_NO_FAKE_WAIVER');
+      }
+      if (isContractPathIncluded(rel, config)) {
+        changedDomains.add('contracts_include');
+        addAllPlatforms();
+        requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       }
       continue;
     }

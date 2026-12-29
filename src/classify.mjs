@@ -46,11 +46,11 @@ function normPosix(rel) {
   return path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
 }
 
-/** Batch-read regular-file blobs from `ref` via 1 `git ls-tree` + 1 `git cat-file --batch`. */
+/** Batch-read regular-file blobs from `ref` via 1 `git ls-tree` + 1 `git cat-file --batch` (fail-closed on errors). */
 function batchReadGitBlobs(repoRoot, ref, relPaths, env) {
   const result = new Map();
   const unique = [...new Set(relPaths.filter(Boolean))];
-  if (unique.length === 0) return result;
+  if (unique.length === 0) return { ok: true, blobs: result, error: null };
   const specsToRead = [];
   const specToRel = new Map();
   try {
@@ -76,11 +76,19 @@ function batchReadGitBlobs(repoRoot, ref, relPaths, env) {
       for (const [spec, entry] of batch.entries()) {
         const rel = specToRel.get(spec);
         if (!rel) continue;
-        result.set(rel, entry.exists && entry.type === 'blob' ? { exists: true, text: entry.text } : { exists: false, text: null });
+        if (!entry || !entry.exists || entry.type !== 'blob') {
+          return { ok: false, blobs: result, error: `git blob missing or unreadable for "${spec}"` };
+        }
+        result.set(rel, { exists: true, text: entry.text });
+      }
+      if (batch.size !== specsToRead.length) {
+        return { ok: false, blobs: result, error: `git cat-file --batch returned ${batch.size}/${specsToRead.length} objects at ${String(ref).slice(0, 12)}` };
       }
     }
-  } catch {}
-  return result;
+    return { ok: true, blobs: result, error: null };
+  } catch (err) {
+    return { ok: false, blobs: result, error: `git blob batch read failed at ${String(ref).slice(0, 12)}: ${err.message}` };
+  }
 }
 
 function readWorkingTreeFile(repoRoot, rel) {
@@ -803,15 +811,21 @@ function inferTaxonomyForFile(rel, jsonDiff) {
 /** Read capability manifest file mappings directly from `baseSha` so deleted files keep original owners even if manifest entry was removed in the same diff. */
 function loadBaseDirectFileCaps(repoRoot, baseSha, capDirRel, env) {
   const map = new Map();
+  let out;
   try {
-    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', '--name-only', baseSha, '--', capDirRel], {
+    out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', '--name-only', baseSha, '--', capDirRel], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const capPaths = out.split('\0').filter((s) => s.endsWith('.json'));
-    const blobs = batchReadGitBlobs(repoRoot, baseSha, capPaths, env);
-    for (const rel of capPaths) {
-      const blob = blobs.get(normPosix(rel));
-      if (!blob?.exists || !blob.text) continue;
+  } catch (err) {
+    return { ok: false, map, error: `git ls-tree failed for ${capDirRel} at ${String(baseSha).slice(0, 12)}: ${err.message}` };
+  }
+  const capPaths = out.split('\0').filter((s) => s.endsWith('.json'));
+  const blobRes = batchReadGitBlobs(repoRoot, baseSha, capPaths, env);
+  if (!blobRes.ok) return { ok: false, map, error: blobRes.error };
+  for (const rel of capPaths) {
+    const blob = blobRes.blobs.get(normPosix(rel));
+    if (!blob?.exists || !blob.text) continue;
+    try {
       const doc = JSON.parse(blob.text);
       if (!isPlainObject(doc) || typeof doc.id !== 'string' || !isPlainObject(doc.files)) continue;
       for (const flist of Object.values(doc.files)) {
@@ -823,9 +837,11 @@ function loadBaseDirectFileCaps(repoRoot, baseSha, capDirRel, env) {
           map.get(nf).add(doc.id);
         }
       }
+    } catch (err) {
+      return { ok: false, map, error: `Invalid base capability manifest ${rel}: ${err.message}` };
     }
-  } catch {}
-  return map;
+  }
+  return { ok: true, map, error: null };
 }
 
 /**
@@ -850,14 +866,38 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
   } catch (err) {
     return { ok: false, errors: [`git diff failed: ${err.message}`], files: [], obligations: [], diff_facts: null };
   }
-  const baseDirectCaps = entries.some((e) => e.status === 'D')
+  const baseCapRes = entries.some((e) => e.status === 'D')
     ? loadBaseDirectFileCaps(repoRoot, baseRes.sha, capDirRel, env)
-    : new Map();
-  // Pre-batch git blob reads (2 ls-tree + 1 cat-file per ref) instead of O(N) git show spawns.
-  const baseBlobCache = batchReadGitBlobs(repoRoot, baseRes.sha, entries.filter((e) => e.status !== 'A').map((e) => e.path), env);
-  const headBlobCache = includeWorkingTree
-    ? new Map()
-    : batchReadGitBlobs(repoRoot, headRes.sha, entries.filter((e) => e.status !== 'D').map((e) => e.path), env);
+    : { ok: true, map: new Map(), error: null };
+  if (!baseCapRes.ok) {
+    return { ok: false, errors: [baseCapRes.error], files: [], obligations: [], diff_facts: null };
+  }
+  const baseDirectCaps = baseCapRes.map;
+  // Filter to Stage-3 candidates before batching so huge exempt assets never blow the batch buffer.
+  const isStage3Candidate = (rel, status) => {
+    if (rel === journalDir || rel.startsWith(`${journalDir}/`) || rel === journalCacheDir || rel.startsWith(`${journalCacheDir}/`)) return false;
+    if (rel.toLowerCase().endsWith('.md')) return false;
+    if (isExternalLockfile(rel) || isGeneratedManagedPath(rel, config)) return false;
+    const rawDisp = graph.file_dispositions.get(rel);
+    if (isTestOnlyPath(rel) && (!rawDisp || rawDisp.disposition === 'test_only')) return false;
+    if (rawDisp?.disposition === 'explicit_infra') return false;
+    const inSurface = graph.surface_roots.some((r) => rel === r || rel.startsWith(`${r}/`));
+    if (status !== 'D' && inSurface && (!rawDisp || rawDisp.disposition === 'unmapped')) return false;
+    return inSurface || rel.startsWith('contracts/');
+  };
+  const stage3Entries = entries.filter((e) => isStage3Candidate(e.path, e.status));
+  const baseBatchRes = batchReadGitBlobs(repoRoot, baseRes.sha, stage3Entries.filter((e) => e.status !== 'A').map((e) => e.path), env);
+  if (!baseBatchRes.ok) {
+    return { ok: false, errors: [baseBatchRes.error], files: [], obligations: [], diff_facts: null };
+  }
+  const headBatchRes = includeWorkingTree
+    ? { ok: true, blobs: new Map(), error: null }
+    : batchReadGitBlobs(repoRoot, headRes.sha, stage3Entries.filter((e) => e.status !== 'D').map((e) => e.path), env);
+  if (!headBatchRes.ok) {
+    return { ok: false, errors: [headBatchRes.error], files: [], obligations: [], diff_facts: null };
+  }
+  const baseBlobCache = baseBatchRes.blobs;
+  const headBlobCache = headBatchRes.blobs;
 
   const errors = [];
   for (const ge of graph.errors ?? []) {

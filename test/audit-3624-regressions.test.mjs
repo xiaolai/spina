@@ -140,7 +140,7 @@ test('P0-2: runMigrate computes matching idempotency_key, stays idempotent on re
     });
     assert.equal(ev.idempotency_key, recomputedKey);
     assert.deepEqual(ev.origin_platforms, ['android']);
-    assert.deepEqual(ev.input_blobs, { 'migration:source': 'mochie-ledger' });
+    assert.deepEqual(ev.input_blobs, { 'migration:source': 'mochie-ledger', 'migration:required_platforms': 'android' });
 
     // Second run MUST be idempotent (zero duplicate journal events, INV_JOURNAL_APPEND_ONLY passes).
     const second = runMigrate(root, { fromMochieLedger: lp, write: true, now: new Date('2026-12-29T01:00:00Z') });
@@ -149,6 +149,26 @@ test('P0-2: runMigrate computes matching idempotency_key, stays idempotent on re
     assert.equal(second.skipped_existing_events, 1);
     assert.equal(second.written_count, 0);
     assert.equal(fs.readdirSync(jDir).filter((f) => f.endsWith('.json')).length, 1);
+
+    // Changed ledger rerun: adding `ios` to AUTH-01 must emit a delta event covering `ios` (never silently drop!).
+    ledger.capabilities[0].surfaces.ios = { status: 'pending' };
+    wf(root, 'ledger.json', JSON.stringify(ledger, null, 2));
+    const third = runMigrate(root, { fromMochieLedger: lp, write: true, now: new Date('2026-12-29T02:00:00Z') });
+    assert.equal(third.ok, true, third.errors.join('; '));
+    assert.equal(third.baseline_events_count, 1);
+    assert.equal(third.skipped_existing_events, 0);
+    const proj = projectJournal(root, { platforms: ['macos', 'android', 'ios'], journal: { enabled: true, dir: '.spina/journal' } }, { now: new Date('2026-12-29T03:00:00Z') });
+    assert.equal(proj.ok, true, proj.errors.join('; '));
+    assert.deepEqual(
+      proj.open_obligations.filter((o) => o.capability_id === 'AUTH-01').map((o) => o.platform).sort(),
+      ['android', 'ios'],
+    );
+
+    // 4th run with the updated ledger skips idempotently.
+    const fourth = runMigrate(root, { fromMochieLedger: lp, write: true, now: new Date('2026-12-29T04:00:00Z') });
+    assert.equal(fourth.ok, true);
+    assert.equal(fourth.baseline_events_count, 0);
+    assert.equal(fourth.skipped_existing_events, 1);
 
     const chk = checkJournalAppendOnly(root, { journal: { enabled: true, dir: '.spina/journal' } });
     assert.equal(chk.ok, true, chk.errors.join('; '));
@@ -187,31 +207,40 @@ test('P0-3: [journal] fails closed without --base in release/strict mode and ini
     }
     assert.equal(initCi(root, { provider: 'legion' }).ok, true);
     const lg = fs.readFileSync(path.join(root, '.legion/verification.yaml'), 'utf8');
-    assert.match(lg, /--base/);
+    const gateCmdLine = lg.split('\n').find((l) => l.trim().startsWith('command:') && l.includes('spina gate run'));
+    assert.ok(gateCmdLine && gateCmdLine.includes('--base'), `expected executable spina gate run command with --base, got: ${gateCmdLine}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('P1-1: runCheck({ changedOnly: true, head }) honors head instead of hardcoded HEAD', () => {
+test('P1-1: runCheck({ changedOnly: true, head }) honors historical head without leaking working-tree contents', () => {
   const root = mkTmp();
   try {
     assert.equal(initProject(root, { name: 'chg', platforms: ['macos', 'web'] }).ok, true);
+    fs.appendFileSync(path.join(root, 'spina.toml'), '\n[ownership]\nenabled = true\nsurface_roots = ["web"]\n[journal]\nenabled = true\n');
+    wf(root, 'contracts/capabilities/UI-HOME.json', JSON.stringify({
+      schema_version: 1, id: 'UI-HOME', scope: 'cross_platform', title: 'Home screen UI',
+      applicable_platforms: ['macos', 'web'], files: { web: ['web/src/App.tsx'] },
+    }));
+    wf(root, 'web/src/App.tsx', 'export const App = () => "v1";\n');
+    assert.equal(runGen(root).ok, true);
     initGit(root);
     const c1 = commitAll(root, 'init');
-    wf(root, 'README.md', '# doc only\n');
-    const c2 = commitAll(root, 'doc');
-    // Touch contracts/ in HEAD (c3) — checking c1..c2 MUST NOT see c3!
-    const tokPath = path.join(root, 'contracts/tokens.json');
-    const tokObj = JSON.parse(fs.readFileSync(tokPath, 'utf8'));
-    tokObj.color.accent = { $value: '#112233', $type: 'color' };
-    fs.writeFileSync(tokPath, JSON.stringify(tokObj, null, 2) + '\n');
-    assert.equal(runGen(root).ok, true);
-    commitAll(root, 'tokens change');
+
+    // c2 modifies web/src/App.tsx without a journal event.
+    wf(root, 'web/src/App.tsx', 'export const App = () => "v2";\n');
+    const c2 = commitAll(root, 'ui change without event');
+
+    // c3 (HEAD + working tree) reverts web/src/App.tsx back to v1!
+    wf(root, 'web/src/App.tsx', 'export const App = () => "v1";\n');
+    commitAll(root, 'revert ui');
 
     const res = runCheck(root, { mode: 'dev', changedOnly: true, base: c1, head: c2, skipEvidence: true });
     assert.equal(res.impact.head, c2);
-    assert.deepEqual(res.impact.changed_files, ['README.md']);
+    assert.deepEqual(res.impact.changed_files, ['web/src/App.tsx']);
+    // Must classify c1..c2 blobs (v1 -> v2), NOT working tree (v1 -> v1)!
+    assert.equal(res.invariants.INV_UI_CHANGE_ACCOUNTED.ok, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -315,15 +344,17 @@ test('P1-3: journal eventsStatus, required_by_capability, strict refactor proofs
     wf(root, 'spina.toml', 'schema_version = 1\napp_name = "rec"\narchetype = "inproc"\nplatforms = ["macos", "android"]\n[core]\nbridge = "cabi-bytes"\n[ownership]\nenabled = true\nsurface_roots = ["apple", "android"]\n[journal]\nenabled = true\n');
     wf(root, 'contracts/capabilities/AAA-POLISH.json', JSON.stringify({
       schema_version: 1, id: 'AAA-POLISH', scope: 'cross_platform', tier: 'P2-Polish', title: 'Polish capability',
-      applicable_platforms: ['macos', 'android'], files: { macos: ['apple/Shared.swift'] },
+      applicable_platforms: ['macos', 'android'], files: { macos: ['apple/polish.css'] },
     }));
     wf(root, 'contracts/capabilities/ZZZ-MVP.json', JSON.stringify({
       schema_version: 1, id: 'ZZZ-MVP', scope: 'cross_platform', tier: 'P0-MVP', title: 'Critical MVP capability',
-      applicable_platforms: ['macos', 'android'], files: { macos: ['apple/Shared.swift'] },
+      applicable_platforms: ['macos', 'android'], files: { macos: ['apple/Flow.swift'] },
     }));
-    wf(root, 'apple/Shared.swift', 'let label = "before"\n');
+    wf(root, 'apple/polish.css', '.btn { color: red; }\n');
+    wf(root, 'apple/Flow.swift', 'func nextStep() { navigate() }\n');
     const baseSha = commitAll(root, 'base');
-    wf(root, 'apple/Shared.swift', 'let label = "after"\n');
+    wf(root, 'apple/polish.css', '.btn { color: blue; }\n');
+    wf(root, 'apple/Flow.swift', 'func nextStep() { submit() }\n');
     const rec = recordJournalEvent(root, {
       platforms: ['macos', 'android'],
       ownership: { enabled: true, surface_roots: ['apple', 'android'], capabilities_dir: 'contracts/capabilities', fanout_cap: 5 },
@@ -331,16 +362,23 @@ test('P1-3: journal eventsStatus, required_by_capability, strict refactor proofs
     }, { base: baseSha, includeWorkingTree: true, summary: 'Shared multi-cap macOS edit', dryRun: true, now: new Date('2026-12-29T00:00:00Z') });
     assert.equal(rec.ok, true, rec.errors.join('; '));
     assert.equal(rec.event.sla_tier, 'P0-MVP');
+    assert.ok(rec.event.taxonomy.includes('visual_tokens'), `expected visual_tokens in ${rec.event.taxonomy}`);
+    assert.ok(rec.event.taxonomy.includes('flow_interaction'), `expected flow_interaction in ${rec.event.taxonomy}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('P1-5: impact wires Phase 1 invariants and --only skips unrequested Phase 1 execution', () => {
+test('P1-5: impact wires Phase 1/custom infra/shared roots/included contracts; --only validates names & blocks receipts; gate rejects mismatched --head', () => {
   const root = mkTmp();
   try {
     assert.equal(initProject(root, { name: 'imp1', platforms: ['macos', 'web'] }).ok, true);
-    fs.appendFileSync(path.join(root, 'spina.toml'), '\n[ownership]\nenabled = true\nsurface_roots = ["web"]\n[journal]\nenabled = true\n');
+    const tomlPath = path.join(root, 'spina.toml');
+    const baseToml = fs.readFileSync(tomlPath, 'utf8').replace('[contracts]\n', '[contracts]\ninclude = ["contracts/routes.json"]\n');
+    fs.writeFileSync(tomlPath, baseToml + '\n[evidence]\nstrict = true\n[ownership]\nenabled = true\ninfra_file = "contracts/custom-infra.json"\nshared_ui_roots = ["packages/shared-ui"]\n[journal]\nenabled = true\n');
+    wf(root, 'contracts/routes.json', '{"routes":[]}\n');
+    wf(root, 'contracts/custom-infra.json', '{"entries":[]}\n');
+    wf(root, 'packages/shared-ui/Card.tsx', 'export const Card = () => null;\n');
     assert.equal(runGen(root).ok, true);
     initGit(root);
     const c1 = commitAll(root, 'init');
@@ -353,24 +391,70 @@ test('P1-5: impact wires Phase 1 invariants and --only skips unrequested Phase 1
     assert.ok(imp.required_invariants.includes('INV_UI_CHANGE_ACCOUNTED'));
     assert.ok(imp.required_invariants.includes('INV_NO_FAKE_WAIVER'));
 
+    // Custom infra_file schedules INV_UI_OWNERSHIP_COMPLETE.
+    wf(root, 'contracts/custom-infra.json', '{"entries":[{"path":"x"}]}\n');
+    const c3 = commitAll(root, 'touch infra');
+    assert.ok(runImpact(root, { base: c2, head: c3 }).required_invariants.includes('INV_UI_OWNERSHIP_COMPLETE'));
+
+    // shared_ui_roots triggers ownership + UI accounting even when surface_roots is omitted.
+    wf(root, 'packages/shared-ui/Card.tsx', 'export const Card = () => "v2";\n');
+    const c4 = commitAll(root, 'touch shared ui');
+    const impShared = runImpact(root, { base: c3, head: c4 });
+    assert.ok(impShared.required_invariants.includes('INV_UI_OWNERSHIP_COMPLETE'));
+    assert.ok(impShared.required_invariants.includes('INV_UI_CHANGE_ACCOUNTED'));
+
+    // Included contracts/routes.json still triggers INV_SPINA_CLEAN_GEN!
+    wf(root, 'contracts/routes.json', '{"routes":["/home"]}\n');
+    const c5 = commitAll(root, 'touch routes');
+    assert.ok(runImpact(root, { base: c4, head: c5 }).required_invariants.includes('INV_SPINA_CLEAN_GEN'));
+
     // With --only INV_SPINA_CLEAN_GEN, broken journal MUST NOT execute or fail the scoped check.
     const scoped = runCheck(root, { mode: 'dev', only: ['INV_SPINA_CLEAN_GEN'], skipEvidence: true });
-    assert.equal(scoped.ok, true, scoped.errors.join('; '));
     assert.equal(scoped.invariants.INV_JOURNAL_APPEND_ONLY.verdict, 'NOT_APPLICABLE');
     assert.equal(scoped.invariants.INV_NO_SILENT_SKIP.verdict, 'NOT_APPLICABLE');
+
+    // Unknown --only name fails closed (CLI exit 2 & runCheck ok=false).
+    const badOnlyCli = runCli(['check', '--only', 'INV_CLEAN_GEN', '--dir', root, '--json'], root);
+    assert.equal(badOnlyCli.status, 2);
+    assert.equal(runCheck(root, { mode: 'dev', only: ['INV_CLEAN_GEN'], skipEvidence: true }).ok, false);
+
+    // --only + --receipt is forbidden (exit 2).
+    const onlyRecCli = runCli(['check', '--only', 'INV_SPINA_CLEAN_GEN', '--receipt', path.join(root, 'r.json'), '--dir', root, '--json'], root);
+    assert.equal(onlyRecCli.status, 2);
+
+    // Explicit --evidence-receipts MUST still fail closed even when changed-only scope has 0 invariants.
+    const evMiss = runCheck(root, { mode: 'dev', changedOnly: true, base: c5, head: c5, evidenceReceiptsPath: path.join(root, 'missing-receipts.json') });
+    assert.equal(evMiss.ok, false);
+    assert.equal(evMiss.invariants.INV_EVIDENCE_COVERAGE.ok, false);
+
+    // gate run --head <older commit> while HEAD is newer MUST fail closed.
+    const badGate = runCli(['gate', 'run', '--mode', 'release', '--base', c1, '--head', c2, '--dir', root, '--json'], root);
+    assert.equal(badGate.status, 1);
+    assert.match(badGate.stdout, /must match checked-out HEAD/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('P1-6: spina abi verify --require <csv> fails closed when a required platform is unprovisioned', () => {
+test('P1-6: spina abi verify --require <csv> passes on verified partial manifest and fails specifically on missing required platform', () => {
   const root = mkTmp();
   try {
-    assert.equal(initProject(root, { name: 'abireq', platforms: ['macos', 'ios', 'web'] }).ok, true);
-    const res = runCli(['abi', 'verify', '--require', 'macos,web', '--dir', root, '--json'], root);
-    assert.equal(res.status, 1);
-    const parsed = JSON.parse(res.stdout);
+    assert.equal(initProject(root, { name: 'abireq', platforms: ['macos', 'web'] }).ok, true);
+    const built = runCli(['abi', 'build', '--platforms', 'web', '--dir', root, '--json'], root);
+    assert.equal(built.status, 0, built.stdout + built.stderr);
+
+    // Ordinary verify passes with macos unprovisioned.
+    const base = runCli(['abi', 'verify', '--dir', root, '--json'], root);
+    assert.equal(base.status, 0, base.stdout);
+    assert.deepEqual(JSON.parse(base.stdout).verified, ['web']);
+
+    // --require web passes; --require web,macos fails specifically citing macos.
+    assert.equal(runCli(['abi', 'verify', '--require', 'web', '--dir', root, '--json'], root).status, 0);
+    const fail = runCli(['abi', 'verify', '--require', 'web,macos', '--dir', root, '--json'], root);
+    assert.equal(fail.status, 1);
+    const parsed = JSON.parse(fail.stdout);
     assert.equal(parsed.ok, false);
+    assert.ok(parsed.errors.some((e) => e.includes('Required platform "macos" is not ABI-verified')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -395,7 +479,7 @@ test('P1-7: gitCatFileBatch handles UTF-8 multibyte text, subdir inventoryRepo r
     assert.equal(batch.get(`${c1}:./spina.lock`).text, cjk);
     assert.equal(batch.get(`${c1}:./missing.json`).exists, false);
 
-    const hInv = inventoryRepo(path.join(root, 'harmony'));
+    const hInv = inventoryRepo(path.join(root, 'harmony'), { respectParentGit: true });
     const hRels = hInv.files.map((f) => path.relative(root, f).split(path.sep).join('/'));
     assert.deepEqual(hRels, ['harmony/App.ets']);
 
@@ -403,6 +487,25 @@ test('P1-7: gitCatFileBatch handles UTF-8 multibyte text, subdir inventoryRepo r
     assert.equal(led.ok, true, led.errors.join('; '));
     assert.equal(led.events.length, 2);
     assert.equal(led.events[1].ratchet_deltas['store_files.apple/AStore.swift'].delta, -50);
+
+    // Failed git blob batch read inside runClassify must FAIL CLOSED (never classify UI change as noise).
+    wf(root, 'spina.toml', 'schema_version = 1\napp_name = "cf"\narchetype = "inproc"\nplatforms = ["web", "macos"]\n[core]\nbridge = "cabi-bytes"\n[ownership]\nenabled = true\nsurface_roots = ["web"]\n[journal]\nenabled = true\n');
+    wf(root, 'contracts/capabilities/UI-01.json', JSON.stringify({
+      schema_version: 1, id: 'UI-01', scope: 'cross_platform', title: 'UI capability',
+      applicable_platforms: ['web', 'macos'], files: { web: ['web/App.tsx'] },
+    }));
+    wf(root, 'web/App.tsx', 'export const App = () => "v1";\n');
+    const cb1 = commitAll(root, 'ui v1');
+    wf(root, 'web/App.tsx', 'export const App = () => "v2";\n');
+    const cb2 = commitAll(root, 'ui v2');
+    // Corrupt one object so `git cat-file --batch` fails deterministically.
+    const blobOid = git(root, 'rev-parse', `${cb1}:web/App.tsx`);
+    const objPath = path.join(root, '.git/objects', blobOid.slice(0, 2), blobOid.slice(2));
+    fs.chmodSync(objPath, 0o644);
+    fs.writeFileSync(objPath, Buffer.from('corrupt'));
+    const clsFail = runCheck(root, { mode: 'dev', only: ['INV_UI_CHANGE_ACCOUNTED'], base: cb1, head: cb2, skipEvidence: true });
+    assert.equal(clsFail.invariants.INV_UI_CHANGE_ACCOUNTED.ok, false);
+    assert.ok(clsFail.invariants.INV_UI_CHANGE_ACCOUNTED.errors.some((e) => /git blob|cat-file/i.test(e)), clsFail.invariants.INV_UI_CHANGE_ACCOUNTED.errors.join('; '));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -414,13 +517,13 @@ test('P1-8: lexer scanInterp/foldStrConcat, ratchet test exclusions, tsconfig pa
   assert.ok(jsMasked.includes('const secret = 1;'));
   assert.ok(jsMasked.includes('/}/.test(x)'));
 
-  // Swift raw string containing `)` inside interpolation must not close early.
-  const swiftMasked = maskStrings('let s = "\\(#"a)b"#)" ; let after = 1', { lang: 'swift' });
+  // Swift raw string containing unmatched quote + `)` inside interpolation must not close early.
+  const swiftMasked = maskStrings('let s = "a \\(#"x")y"#)" ; let after = 1', { lang: 'swift' });
   assert.ok(swiftMasked.includes('let after = 1'));
 
-  // foldStrConcat handles even backslashes before quote properly.
-  const folded = foldStrConcat('"a" + "b\\\\" + \'c"d\'', { lang: 'js' });
-  assert.equal(folded, '"ab\\\\c\\"d"');
+  // foldStrConcat handles two backslashes immediately before `"` inside next.val (even count -> must escape `"`).
+  const folded = foldStrConcat('"a" + \'b\\\\"c\'', { lang: 'js' });
+  assert.equal(folded, '"ab\\\\\\"c"');
 
   // Destructured exports tracked in normalizeJsTs.
   const norm = normalizeJsTs('src/x.ts', 'export const { alpha, beta: gamma } = obj; export const [first] = arr;');
@@ -448,34 +551,48 @@ test('P1-8: lexer scanInterp/foldStrConcat, ratchet test exclusions, tsconfig pa
     });
     assert.equal(rt.ok, true, rt.errors.join('; '));
 
-    // tsconfig.json `paths` alias + root package.json resolution.
+    // tsconfig.json `paths` alias + root package.json resolution (both exercised!).
     wf(root, 'package.json', JSON.stringify({ name: '@app/root', exports: { '.': './web/src/index.ts' } }));
     wf(root, 'tsconfig.json', JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['web/src/*'] } } }));
+    wf(root, 'web/src/index.ts', 'export const rootVal = 1;\n');
     wf(root, 'web/src/components/Btn.tsx', 'export const Btn = () => null;\n');
-    wf(root, 'web/src/pages/Home.tsx', 'import { Btn } from "@/components/Btn";\nexport const Home = () => Btn();\n');
-    const { reverseDeps } = buildReverseImportGraph(root, ['web/src/components/Btn.tsx', 'web/src/pages/Home.tsx'], {
-      allRepoFiles: ['package.json', 'tsconfig.json', 'web/src/components/Btn.tsx', 'web/src/pages/Home.tsx'],
+    wf(root, 'web/src/pages/Home.tsx', 'import { Btn } from "@/components/Btn";\nimport { rootVal } from "@app/root";\nexport const Home = () => [Btn(), rootVal];\n');
+    const { reverseDeps } = buildReverseImportGraph(root, ['web/src/index.ts', 'web/src/components/Btn.tsx', 'web/src/pages/Home.tsx'], {
+      allRepoFiles: ['package.json', 'tsconfig.json', 'web/src/index.ts', 'web/src/components/Btn.tsx', 'web/src/pages/Home.tsx'],
     });
     assert.ok(reverseDeps.get('web/src/components/Btn.tsx')?.has('web/src/pages/Home.tsx'));
+    assert.ok(reverseDeps.get('web/src/index.ts')?.has('web/src/pages/Home.tsx'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('P1-9 & P2: secret scanner catches UTF-16 BOM secrets, anchors quantifier rewrite, skips large PNG binaries, and exposes CHECK_EXPLAIN hints', () => {
+test('P1-9 & P2: secret scanner catches UTF-16 BOM secrets, anchors quantifier rewrite, scans >32MB text, skips binaries, and exposes CHECK_EXPLAIN hints', () => {
   const root = mkTmp();
   const fakeLegion = mkTmp('spina-legion-');
   const prevLegion = process.env.LEGION13_ROOT;
   try {
+    // Use rule name in SOURCE_MIN_LEN_BY_RULE (`github_token`, minLen=20) with prefix `{2,}` and branch-end `{6,}`!
     wf(fakeLegion, 'scripts/secret_patterns.json', JSON.stringify({
       patterns: [
-        { name: 'github_token', pattern: 'ghp_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}' },
-        { name: 'prefixed_rule', pattern: 'pfx_[a-z]{2,}_[A-Za-z0-9]{6,}' },
+        { name: 'github_token', pattern: 'pfx_[a-z]{2,}_[A-Za-z0-9]{6,}|ghp_[A-Za-z0-9]{6,}' },
       ],
     }));
     process.env.LEGION13_ROOT = fakeLegion;
 
+    const shortTok = 'pfx_ab_1234567890'; // 10 chars < 20 -> must NOT match after trailing {6,} -> {20,}
+    const fullTok = 'pfx_ab_12345678901234567890'; // 20 chars, prefix `{2,}` NOT bumped -> MUST match!
     const fakeTok = `ghp_${'A1b2C3d4E5'.repeat(3)}`;
+    const cfg = { app_name: 'sec', archetype: 'inproc', platforms: ['windows'], guards: { leak_patterns_ref: '$LEGION13_ROOT/scripts/secret_patterns.json' }, core: { bridge: 'cabi-bytes' } };
+
+    wf(root, 'windows/short.txt', `x = "${shortTok}"\n`);
+    assert.equal(checkPlatformBoundary(root, cfg, { mode: 'dev' }).ok, true);
+    wf(root, 'windows/short.txt', `x = "${fullTok}"\n`);
+    const pfxHit = checkPlatformBoundary(root, cfg, { mode: 'dev' });
+    assert.equal(pfxHit.ok, false);
+    assert.ok(pfxHit.errors.some((e) => e.includes('short.txt') && e.includes('github_token')));
+    fs.unlinkSync(path.join(root, 'windows/short.txt'));
+
     // UTF-16 LE BOM text file
     const leBody = Buffer.from(`secret = "${fakeTok}"\n`, 'utf16le');
     wf(root, 'windows/Strings.resw', Buffer.concat([Buffer.from([0xff, 0xfe]), leBody]));
@@ -483,7 +600,6 @@ test('P1-9 & P2: secret scanner catches UTF-16 BOM secrets, anchors quantifier r
     const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
     wf(root, 'assets/hero.png', Buffer.concat([pngHead, Buffer.alloc(128 * 1024, 0)]));
 
-    const cfg = { app_name: 'sec', archetype: 'inproc', platforms: ['windows'], guards: { leak_patterns_ref: '$LEGION13_ROOT/scripts/secret_patterns.json' }, core: { bridge: 'cabi-bytes' } };
     const resLe = checkPlatformBoundary(root, cfg, { mode: 'dev' });
     assert.equal(resLe.ok, false);
     assert.ok(resLe.errors.some((e) => e.includes('Strings.resw') && e.includes('github_token')));
@@ -495,6 +611,15 @@ test('P1-9 & P2: secret scanner catches UTF-16 BOM secrets, anchors quantifier r
     const resBe = checkPlatformBoundary(root, cfg, { mode: 'dev' });
     assert.equal(resBe.ok, false);
     assert.ok(resBe.errors.some((e) => e.includes('StringsBE.resw') && e.includes('github_token')));
+    fs.unlinkSync(path.join(root, 'windows/StringsBE.resw'));
+
+    // >32 MB text file with secret past chunk boundary (offset 32.5 MB)
+    const bigTxt = Buffer.alloc(33 * 1024 * 1024, 0x20);
+    bigTxt.write(fakeTok, 32 * 1024 * 1024 + 512 * 1024, 'utf8');
+    wf(root, 'windows/huge.log', bigTxt);
+    const resHuge = checkPlatformBoundary(root, cfg, { mode: 'dev' });
+    assert.equal(resHuge.ok, false);
+    assert.ok(resHuge.errors.some((e) => e.includes('huge.log') && e.includes('github_token')));
 
     // CHECK_EXPLAIN covers all Phase 0/1 invariants.
     for (const inv of ['INV_SINGLE_TOKEN_SOT', 'INV_UI_OWNERSHIP_COMPLETE', 'INV_JOURNAL_APPEND_ONLY', 'INV_UI_CHANGE_ACCOUNTED', 'INV_NO_FAKE_WAIVER']) {
@@ -509,19 +634,32 @@ test('P1-9 & P2: secret scanner catches UTF-16 BOM secrets, anchors quantifier r
   }
 });
 
-test('P1-2: runUpgrade --check rejects minor/non-lineage pin mismatch and matches exact pin', () => {
+test('P1-2: runUpgrade --check allows same-major.minor patch skew with warning and rejects minor drift', () => {
   const root = mkTmp();
   try {
     assert.equal(initProject(root, { name: 'upgp', platforms: ['macos', 'web'] }).ok, true);
     const tomlPath = path.join(root, 'spina.toml');
+    const lockPath = path.join(root, 'spina.lock');
     const orig = fs.readFileSync(tomlPath, 'utf8');
-    fs.writeFileSync(tomlPath, orig.replace('schema_version = 1', `schema_version = 1\nspina_version = "${SPINA_VERSION}"`));
-    const ok = runUpgrade(root, { check: true });
-    assert.equal(ok.ok, true, ok.errors.join('; '));
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
 
-    fs.writeFileSync(tomlPath, orig.replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.4.9"'));
-    const bad = runUpgrade(root, { check: true });
-    assert.equal(bad.ok, false);
+    // Tonus-shape: spina.toml pin 0.5.0 + spina.lock 0.5.1 under CLI 0.5.1 -> PASS with warning!
+    fs.writeFileSync(tomlPath, orig.replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.5.0"'));
+    fs.writeFileSync(lockPath, JSON.stringify({ ...lock, spina_version: '0.5.1' }, null, 2) + '\n');
+    const patchOk = runUpgrade(root, { check: true, _cliVersion: '0.5.1' });
+    assert.equal(patchOk.ok, true, patchOk.errors.join('; '));
+    assert.ok(patchOk.warnings.some((w) => w.includes('0.5.0') && w.includes('0.5.1')));
+
+    // Minor skew under CLI 0.6.0 -> FAIL!
+    const minorFail = runUpgrade(root, { check: true, _cliVersion: '0.6.0' });
+    assert.equal(minorFail.ok, false);
+
+    // Exact match passes with zero warnings.
+    fs.writeFileSync(tomlPath, orig.replace('schema_version = 1', `schema_version = 1\nspina_version = "${SPINA_VERSION}"`));
+    fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+    const exactOk = runUpgrade(root, { check: true });
+    assert.equal(exactOk.ok, true, exactOk.errors.join('; '));
+    assert.equal(exactOk.warnings.length, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

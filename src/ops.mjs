@@ -243,7 +243,7 @@ export function runDiff(repoRoot, { _ctx = null } = {}) {
   };
 }
 
-export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = false } = {}) {
+export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = false, _cliVersion = SPINA_VERSION } = {}) {
   const cfgRes = loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
@@ -258,17 +258,17 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
     const warnings = [];
     if (lockSchemaVersion !== LOCK_SCHEMA_VERSION) {
       mismatches.push(`spina.lock lock_schema_version (${lockSchemaVersion ?? 'missing'}) !== CLI (${LOCK_SCHEMA_VERSION})`);
-    } else if (lockVersion !== SPINA_VERSION && !isSamePatchLineage(lockVersion, SPINA_VERSION)) {
-      mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${SPINA_VERSION})`);
+    } else if (lockVersion !== _cliVersion && !isSamePatchLineage(lockVersion, _cliVersion)) {
+      mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${_cliVersion})`);
     }
-    if (pinVersion && pinVersion !== SPINA_VERSION) {
-      if (isSamePatchLineage(pinVersion, SPINA_VERSION)) {
-        warnings.push(`spina.toml spina_version pin (${pinVersion}) differs in patch from CLI (${SPINA_VERSION})`);
+    if (pinVersion && pinVersion !== _cliVersion) {
+      if (isSamePatchLineage(pinVersion, _cliVersion)) {
+        warnings.push(`spina.toml spina_version pin (${pinVersion}) differs in patch from CLI (${_cliVersion})`);
       } else {
-        mismatches.push(`spina.toml spina_version pin (${pinVersion}) is not patch-compatible with CLI (${SPINA_VERSION})`);
+        mismatches.push(`spina.toml spina_version pin (${pinVersion}) is not patch-compatible with CLI (${_cliVersion})`);
       }
     }
-    return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, warnings, mismatches, errors: mismatches };
+    return { ok: mismatches.length === 0, mode: 'check', cli_version: _cliVersion, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, warnings, mismatches, errors: mismatches };
   }
 
   const diff = runDiff(repoRoot);

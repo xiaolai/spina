@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { ALL_PLATFORMS, SPINA_VERSION } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
-import { gitCatFileBatch } from './git.mjs';
+import { gitCatFileBatch, resolveCommit } from './git.mjs';
 import { hashContractsDir, sha256String } from './hash.mjs';
 import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import { revalidateEvidenceBindings, runEvidence } from './evidence.mjs';
@@ -183,6 +183,26 @@ export function runGate(repoRoot, {
   const cfgRes = loadSpinaConfig(repoRoot);
   const config = cfgRes.ok ? cfgRes.config : null;
   const gs = gitState(repoRoot);
+  // Fail closed if --head points to a commit other than the checked-out HEAD bound into the receipt.
+  if (head !== 'HEAD' || gs.inGit) {
+    if (head !== 'HEAD') {
+      const headRes = resolveCommit(repoRoot, head, '--head');
+      if (!headRes.ok) {
+        return { ok: false, mode, verdict: 'FAIL', receipt: null, receipt_path: null, warnings: [], errors: [headRes.error] };
+      }
+      if (gs.inGit && gs.repoSha && headRes.sha !== gs.repoSha) {
+        return {
+          ok: false,
+          mode,
+          verdict: 'FAIL',
+          receipt: null,
+          receipt_path: null,
+          warnings: [],
+          errors: [`spina gate run: --head (${headRes.sha.slice(0, 12)}) must match checked-out HEAD (${gs.repoSha.slice(0, 12)}); checkout the target commit before issuing a SHA-bound receipt`],
+        };
+      }
+    }
+  }
   let hasCoverageOptIn = false;
   if (config) {
     try { fs.lstatSync(path.join(repoRoot, 'contracts', 'coverage.json')); hasCoverageOptIn = true; } catch {}
@@ -190,7 +210,14 @@ export function runGate(repoRoot, {
       hasCoverageOptIn = true;
     }
   }
-  const check = runCheck(repoRoot, { mode, base, head, skipEvidence: hasCoverageOptIn });
+  const check = runCheck(repoRoot, {
+    mode,
+    base,
+    head,
+    receiptsPath: evidenceReceiptsPath,
+    evidenceReceiptsPath,
+    skipEvidence: hasCoverageOptIn,
+  });
   let contractSha = null;
   try { contractSha = hashContractsDir(repoRoot, config).contractSha256; } catch {}
 
@@ -525,7 +552,7 @@ verifiers:
     repo: "."
     runner: "local"
     replay_target: "REAL_IMPL"
-    command: "spina gate run --mode dev"
+    command: "sh -c 'BASE=\"$(git rev-parse HEAD~1 2>/dev/null || true)\"; if [ -n \"$BASE\" ]; then exec spina gate run --mode dev --base \"$BASE\"; else exec spina gate run --mode dev; fi'"
     timeout_sec: 180
     nightly: true
     spec_version: "1"

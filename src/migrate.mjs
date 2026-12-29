@@ -235,13 +235,28 @@ export function runMigrate(repoRoot, {
   const nowDate = now instanceof Date ? now : new Date(now);
   const sourceName = fromMochieLedger ? 'mochie-ledger' : 'capability-ledger';
   const existingKeys = new Set();
+  const existingCoveredByCap = new Map();
   if (emitBaselineJournal) {
     const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } });
     for (const ev of existing.events) {
       if (typeof ev.idempotency_key === 'string') existingKeys.add(ev.idempotency_key);
+      if (ev.kind !== 'ui_change') continue;
+      if (isPlainObject(ev.required_by_capability)) {
+        for (const [cid, plats] of Object.entries(ev.required_by_capability)) {
+          if (!Array.isArray(plats)) continue;
+          if (!existingCoveredByCap.has(cid)) existingCoveredByCap.set(cid, new Set());
+          for (const pl of plats) existingCoveredByCap.get(cid).add(pl);
+        }
+      } else if (Array.isArray(ev.capability_ids) && Array.isArray(ev.required_platforms)) {
+        for (const cid of ev.capability_ids) {
+          if (!existingCoveredByCap.has(cid)) existingCoveredByCap.set(cid, new Set());
+          for (const pl of ev.required_platforms) existingCoveredByCap.get(cid).add(pl);
+        }
+      }
     }
   }
-  // Build deterministic baseline ui_change events per capability with open drifts (preserving exact platform obligations).
+  // Build deterministic baseline ui_change events per capability with open drifts (preserving exact platform obligations,
+  // emitting only uncovered delta platforms on reruns so changed ledgers never silently drop new platform obligations).
   const driftsByCap = new Map();
   for (const d of res.open_drifts) {
     if (!ALL_PLATFORMS.includes(d.platform)) continue;
@@ -250,9 +265,17 @@ export function runMigrate(repoRoot, {
   }
   if (emitBaselineJournal) {
     for (const [capId, platSet] of [...driftsByCap.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
-      const reqPlats = [...platSet].sort(cmpCodeUnit);
+      const covered = existingCoveredByCap.get(capId) ?? new Set();
+      const reqPlats = [...platSet].filter((pl) => !covered.has(pl)).sort(cmpCodeUnit);
+      if (reqPlats.length === 0) {
+        skippedExistingEvents++;
+        continue;
+      }
       const originPlats = [reqPlats[0]];
-      const inputBlobs = { 'migration:source': sourceName };
+      const inputBlobs = {
+        'migration:source': sourceName,
+        'migration:required_platforms': reqPlats.join(','),
+      };
       const idempKey = computeIdempotencyKey({
         kind: 'ui_change',
         capability_ids: [capId],

@@ -73,7 +73,7 @@ export function assertNoSymlinkEscape(repoRoot, targetPath) {
  * top level so nested source folders like `apple/Sources/build/HugeStore.swift` cannot
  * hide from ratchets or guards. Also records symlinks instead of silently dropping them.
  */
-export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwaysIgnore = new Set(['.git', 'node_modules']), includeSymlinks = false } = {}) {
+export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwaysIgnore = new Set(['.git', 'node_modules']), includeSymlinks = false, respectParentGit = false } = {}) {
   const files = [];
   const symlinks = [];
   const ordered = [];
@@ -96,17 +96,21 @@ export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwa
     return { files, symlinks, ordered, readErrors };
   }
 
-  // Tonus #3090 ruling: inside git repos (including subdirs like harmony/, web/, core/) use
-  // `git ls-files --cached --others --exclude-standard` so tracked build/HugeStore.swift stays
-  // visible while gitignored nested target/.build/oh_modules/dist/ stay excluded.
+  // Tonus #3090 ruling: inside git repos (at dirPath root; opt-in `respectParentGit` for subdirs so
+  // hashCoreSources/hashAbiSurface preserve exact ABI manifest digests on existing consumers like Claviger)
+  // use `git ls-files --cached --others --exclude-standard` so tracked build/HugeStore.swift stays visible.
   let gitRoot = null;
   if (alwaysIgnore.size > 0) {
-    let cur = path.resolve(dirPath);
-    while (true) {
-      if (fs.existsSync(path.join(cur, '.git'))) { gitRoot = cur; break; }
-      const parent = path.dirname(cur);
-      if (parent === cur) break;
-      cur = parent;
+    if (fs.existsSync(path.join(dirPath, '.git'))) {
+      gitRoot = path.resolve(dirPath);
+    } else if (respectParentGit) {
+      let cur = path.resolve(dirPath);
+      while (true) {
+        if (fs.existsSync(path.join(cur, '.git'))) { gitRoot = cur; break; }
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
     }
   }
   if (gitRoot !== null) {

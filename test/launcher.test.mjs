@@ -67,6 +67,17 @@ test('native macOS launcher resolves symlinks, resists parent ../libexec hijack,
     const r4 = spawnSync(lonely, ['--version'], { encoding: 'utf8' });
     assert.equal(r4.status, 1);
     assert.match(r4.stderr, /unable to locate spina\.mjs/);
+
+    // 5. Rejects Node < 20 on PATH and falls back cleanly to a compatible >= 20 Node runtime
+    const oldBinDir = path.join(root, 'old-node-bin');
+    wf(root, 'old-node-bin/node', '#!/bin/sh\nif [ "${1:-}" = "-v" ]; then echo "v18.19.0"; exit 0; fi\necho "WRONG_NODE_18"\nexit 99\n');
+    fs.chmodSync(path.join(oldBinDir, 'node'), 0o755);
+    const r5 = spawnSync(linkPath, ['check'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${oldBinDir}:${process.env.PATH || ''}` },
+    });
+    assert.equal(r5.status, 0, r5.stderr);
+    assert.equal(JSON.parse(r5.stdout).ok, 'cellar');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -19,7 +19,7 @@ import { buildOwnershipGraph, checkOwnership } from './ownership.mjs';
 import { checkJournalAppendOnly, checkNoFakeWaiver, checkUiChangeAccounted } from './journal.mjs';
 import { runClassify } from './classify.mjs';
 
-const ALL_INVARIANT_IDS = [
+export const ALL_INVARIANT_IDS = Object.freeze([
   'INV_SPINA_CLEAN_GEN',
   'INV_SINGLE_TOKEN_SOT',
   'INV_ONE_OWNER_RATCHET',
@@ -32,7 +32,14 @@ const ALL_INVARIANT_IDS = [
   'INV_JOURNAL_APPEND_ONLY',
   'INV_UI_CHANGE_ACCOUNTED',
   'INV_NO_FAKE_WAIVER',
-];
+]);
+
+export const VALID_ONLY_INVARIANT_IDS = Object.freeze([
+  ...ALL_INVARIANT_IDS,
+  'INV_EVIDENCE_COVERAGE',
+  'INV_NO_SILENT_SKIP',
+]);
+const VALID_ONLY_INVARIANT_SET = new Set(VALID_ONLY_INVARIANT_IDS);
 
 export function runCheck(repoRoot, {
   mode = 'dev',
@@ -114,6 +121,19 @@ export function runCheck(repoRoot, {
     ? only
     : (Array.isArray(only) && only.length > 0 ? new Set(only) : null);
   if (onlySet) {
+    const unknownOnly = [...onlySet].filter((inv) => !VALID_ONLY_INVARIANT_SET.has(inv));
+    if (unknownOnly.length > 0) {
+      return {
+        ok: false,
+        mode,
+        app_name: config.app_name,
+        archetype: config.archetype,
+        platforms: config.platforms,
+        errors: [`Unknown invariant name(s) in --only: ${unknownOnly.join(', ')} (valid: ${VALID_ONLY_INVARIANT_IDS.join(', ')})`],
+        invariants: {},
+        cell_matrix: null,
+      };
+    }
     requiredSet = requiredSet
       ? new Set([...requiredSet].filter((inv) => onlySet.has(inv)))
       : new Set(onlySet);
@@ -173,18 +193,19 @@ export function runCheck(repoRoot, {
             errors: ownershipGraph.errors,
           }
         : checkOwnership(repoRoot, config, { mode, inventory }));
+  const includeWT = mode === 'dev' && head === 'HEAD';
   const journalAppendLoaded = (needJournalInv || (config.journal?.enabled && (needAccountedInv || needWaiverInv)))
-    ? checkJournalAppendOnly(repoRoot, config, { base, head, mode, includeWorkingTree: mode === 'dev' })
+    ? checkJournalAppendOnly(repoRoot, config, { base, head, mode, includeWorkingTree: includeWT })
     : null;
   const journalAppendRes = needJournalInv ? journalAppendLoaded : skipResult('INV_JOURNAL_APPEND_ONLY');
   const classifyRes = (config.journal?.enabled && base && (needAccountedInv || needWaiverInv))
-    ? runClassify(repoRoot, config, { base, head, includeWorkingTree: mode === 'dev', ownershipGraph, inventory })
+    ? runClassify(repoRoot, config, { base, head, includeWorkingTree: includeWT, ownershipGraph, inventory })
     : null;
   const uiAccountedRes = needAccountedInv
     ? checkUiChangeAccounted(repoRoot, config, {
         base,
         head,
-        includeWorkingTree: mode === 'dev',
+        includeWorkingTree: includeWT,
         mode,
         classification: classifyRes,
         addedJournalPaths: journalAppendLoaded?.added ?? null,
@@ -225,7 +246,9 @@ export function runCheck(repoRoot, {
 
   let evidenceRes = null;
   if (!skipEvidence) {
-    if (need('INV_EVIDENCE_COVERAGE') && (!changedOnly || Boolean(evidenceReceiptsPath) || requiredSet.has('INV_EVIDENCE_COVERAGE'))) {
+    const runEvidenceNow = Boolean(evidenceReceiptsPath)
+      || (need('INV_EVIDENCE_COVERAGE') && (!changedOnly || requiredSet.has('INV_EVIDENCE_COVERAGE')));
+    if (runEvidenceNow) {
       evidenceRes = runEvidence(repoRoot, config, {
         mode,
         execute: false,
