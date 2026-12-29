@@ -170,6 +170,30 @@ test('P0-2: runMigrate computes matching idempotency_key, stays idempotent on re
     assert.equal(fourth.baseline_events_count, 0);
     assert.equal(fourth.skipped_existing_events, 1);
 
+    // Close `ios` on AUTH-01, then reopen via ledger rerun -> MUST emit a fresh obligation for `ios`!
+    const authOpenIos = proj.open_obligations.find((o) => o.capability_id === 'AUTH-01' && o.platform === 'ios');
+    wf(root, '.spina/journal/2026-12/20261229T050000Z-00000000000000CL.json', JSON.stringify({
+      schema_version: 1,
+      event_id: '20261229T050000Z-00000000000000CL',
+      idempotency_key: `sha256:${'f'.repeat(64)}`,
+      kind: 'platform_closure',
+      created_at: '2026-12-29T05:00:00Z',
+      origin_platforms: ['ios'],
+      capability_ids: ['AUTH-01'],
+      closes_events: [authOpenIos.event_id],
+      view_blobs: { 'apple/Auth.swift': 'd'.repeat(64) },
+      summary: 'Close AUTH-01 on iOS',
+    }, null, 2));
+    const reopened = runMigrate(root, { fromMochieLedger: lp, write: true, now: new Date('2026-12-29T06:00:00Z') });
+    assert.equal(reopened.ok, true, reopened.errors.join('; '));
+    assert.equal(reopened.baseline_events_count, 1);
+    const projReopen = projectJournal(root, { platforms: ['macos', 'android', 'ios'], journal: { enabled: true, dir: '.spina/journal' } }, { now: new Date('2026-12-29T07:00:00Z') });
+    assert.equal(projReopen.ok, true, projReopen.errors.join('; '));
+    assert.deepEqual(
+      projReopen.open_obligations.filter((o) => o.capability_id === 'AUTH-01').map((o) => o.platform).sort(),
+      ['android', 'ios'],
+    );
+
     const chk = checkJournalAppendOnly(root, { journal: { enabled: true, dir: '.spina/journal' } });
     assert.equal(chk.ok, true, chk.errors.join('; '));
   } finally {
@@ -209,6 +233,10 @@ test('P0-3: [journal] fails closed without --base in release/strict mode and ini
     const lg = fs.readFileSync(path.join(root, '.legion/verification.yaml'), 'utf8');
     const gateCmdLine = lg.split('\n').find((l) => l.trim().startsWith('command:') && l.includes('spina gate run'));
     assert.ok(gateCmdLine && gateCmdLine.includes('--base'), `expected executable spina gate run command with --base, got: ${gateCmdLine}`);
+    assert.match(gh, /rev-parse --verify --quiet HEAD~1/);
+    assert.match(lg, /rev-parse --verify --quiet HEAD~1/);
+    // Validate generated Legion policy parses as strict standard YAML.
+    execFileSync('ruby', ['-ryaml', '-e', 'YAML.safe_load(STDIN.read)'], { input: lg, stdio: ['pipe', 'pipe', 'pipe'] });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -235,6 +263,20 @@ test('P1-1: runCheck({ changedOnly: true, head }) honors historical head without
     // c3 (HEAD + working tree) reverts web/src/App.tsx back to v1!
     wf(root, 'web/src/App.tsx', 'export const App = () => "v1";\n');
     commitAll(root, 'revert ui');
+
+    // Verify historical journal validation reads commit B's malformed JSON, NOT HEAD's repaired copy!
+    const badEvRel = '.spina/journal/2026-12/20261229T010000Z-0000000000000BAD.json';
+    wf(root, badEvRel, '{broken json');
+    const cBadJ = commitAll(root, 'bad journal');
+    wf(root, badEvRel, JSON.stringify({
+      schema_version: 1, event_id: '20261229T010000Z-0000000000000BAD', idempotency_key: `sha256:${'e'.repeat(64)}`,
+      kind: 'ui_change', created_at: '2026-12-29T01:00:00Z', origin_platforms: ['web'], capability_ids: ['UI-HOME'],
+      taxonomy: ['flow_interaction'], required_platforms: ['macos'], summary: 'Repaired in HEAD only',
+    }));
+    commitAll(root, 'repair journal in HEAD');
+    const histJ = checkJournalAppendOnly(root, { journal: { enabled: true, dir: '.spina/journal' } }, { base: c1, head: cBadJ, includeWorkingTree: false });
+    assert.equal(histJ.ok, false);
+    assert.ok(histJ.errors.some((e) => e.includes('invalid JSON')));
 
     const res = runCheck(root, { mode: 'dev', changedOnly: true, base: c1, head: c2, skipEvidence: true });
     assert.equal(res.impact.head, c2);
@@ -375,8 +417,22 @@ test('P1-5: impact wires Phase 1/custom infra/shared roots/included contracts; -
     assert.equal(initProject(root, { name: 'imp1', platforms: ['macos', 'web'] }).ok, true);
     const tomlPath = path.join(root, 'spina.toml');
     const baseToml = fs.readFileSync(tomlPath, 'utf8').replace('[contracts]\n', '[contracts]\ninclude = ["contracts/routes.json"]\n');
-    fs.writeFileSync(tomlPath, baseToml + '\n[evidence]\nstrict = true\n[ownership]\nenabled = true\ninfra_file = "contracts/custom-infra.json"\nshared_ui_roots = ["packages/shared-ui"]\n[journal]\nenabled = true\n');
+    fs.writeFileSync(tomlPath, baseToml + '\n[evidence]\nstrict = true\n[evidence_targets.web_smoke]\ncommand = "true"\nplatform = "web"\nscope = "native"\n[ownership]\nenabled = true\ninfra_file = "contracts/custom-infra.json"\nshared_ui_roots = ["packages/shared-ui"]\n[journal]\nenabled = true\n');
     wf(root, 'contracts/routes.json', '{"routes":[]}\n');
+    wf(root, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [
+        {
+          id: 'web.home.smoke',
+          surface: 'web.home',
+          required: true,
+          implemented: true,
+          evidence_level: 'native',
+          scopes: [{ platform: 'web', supported: true, targets: ['web_smoke'] }],
+        },
+      ],
+    }) + '\n');
     wf(root, 'contracts/custom-infra.json', '{"entries":[]}\n');
     wf(root, 'packages/shared-ui/Card.tsx', 'export const Card = () => null;\n');
     assert.equal(runGen(root).ok, true);
@@ -422,15 +478,21 @@ test('P1-5: impact wires Phase 1/custom infra/shared roots/included contracts; -
     const onlyRecCli = runCli(['check', '--only', 'INV_SPINA_CLEAN_GEN', '--receipt', path.join(root, 'r.json'), '--dir', root, '--json'], root);
     assert.equal(onlyRecCli.status, 2);
 
-    // Explicit --evidence-receipts MUST still fail closed even when changed-only scope has 0 invariants.
+    // Explicit --evidence-receipts MUST still fail closed reading the supplied path even when changed-only scope has 0 invariants.
     const evMiss = runCheck(root, { mode: 'dev', changedOnly: true, base: c5, head: c5, evidenceReceiptsPath: path.join(root, 'missing-receipts.json') });
     assert.equal(evMiss.ok, false);
     assert.equal(evMiss.invariants.INV_EVIDENCE_COVERAGE.ok, false);
+    assert.ok(evMiss.invariants.INV_EVIDENCE_COVERAGE.errors.some((e) => /missing-receipts\.json/.test(e)), evMiss.invariants.INV_EVIDENCE_COVERAGE.errors.join('; '));
 
     // gate run --head <older commit> while HEAD is newer MUST fail closed.
     const badGate = runCli(['gate', 'run', '--mode', 'release', '--base', c1, '--head', c2, '--dir', root, '--json'], root);
     assert.equal(badGate.status, 1);
     assert.match(badGate.stdout, /must match checked-out HEAD/);
+
+    // check --receipt --head <older commit> while HEAD is newer MUST fail closed.
+    const badChkRec = runCli(['check', '--mode', 'dev', '--base', c1, '--head', c2, '--receipt', path.join(root, 'bad.json'), '--dir', root, '--json'], root);
+    assert.equal(badChkRec.status, 1);
+    assert.match(badChkRec.stdout, /must match checked-out HEAD/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -596,13 +658,16 @@ test('P1-9 & P2: secret scanner catches UTF-16 BOM secrets, anchors quantifier r
     // UTF-16 LE BOM text file
     const leBody = Buffer.from(`secret = "${fakeTok}"\n`, 'utf16le');
     wf(root, 'windows/Strings.resw', Buffer.concat([Buffer.from([0xff, 0xfe]), leBody]));
-    // Large PNG binary should be skipped cleanly via header probe
+    // Large PNG binary containing a synthetic token MUST be skipped cleanly via header probe.
     const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
-    wf(root, 'assets/hero.png', Buffer.concat([pngHead, Buffer.alloc(128 * 1024, 0)]));
+    const pngPayload = Buffer.concat([pngHead, Buffer.alloc(128 * 1024, 0)]);
+    pngPayload.write(fakeTok, 4096, 'utf8');
+    wf(root, 'assets/hero.png', pngPayload);
 
     const resLe = checkPlatformBoundary(root, cfg, { mode: 'dev' });
     assert.equal(resLe.ok, false);
     assert.ok(resLe.errors.some((e) => e.includes('Strings.resw') && e.includes('github_token')));
+    assert.equal(resLe.errors.some((e) => e.includes('hero.png')), false, 'binary PNG containing fakeTok must be skipped');
 
     // UTF-16 BE BOM text file
     const beBody = Buffer.from(`secret = "${fakeTok}"\n`, 'utf16le').swap16();

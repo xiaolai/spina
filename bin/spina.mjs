@@ -13,6 +13,7 @@ import { runGen } from '../src/gen.mjs';
 import { VALID_ONLY_INVARIANT_IDS, runCheck } from '../src/check.mjs';
 import { loadSpinaConfig } from '../src/config.mjs';
 import { hashContractsDir } from '../src/hash.mjs';
+import { resolveCommit } from '../src/git.mjs';
 import { buildGateReceipt, canonicalJsonDigest, jsonEnvelope } from '../src/lifecycle.mjs';
 import { runAdopt } from '../src/adopt.mjs';
 import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
@@ -319,27 +320,41 @@ function main() {
         res.ok = false;
         res.errors.push('Refusing to overwrite --evidence-receipts input file with --receipt');
       } else {
-        let cSha = null;
-        try {
-          const cfgR = loadSpinaConfig(dir);
-          cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
-        } catch {}
         const gs = gitState(dir);
-        let rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
-        if (res.coverage && res.coverage.mode !== 'legacy') {
-          const { digest_sha256: _oldDigest, ...recBody } = rec;
-          const nextBody = {
-            ...recBody,
-            evidence_targets: res.evidence_targets ?? [],
-            coverage: res.coverage,
-          };
-          rec = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
+        const reqHead = opts.head ?? 'HEAD';
+        let headMismatch = null;
+        if (reqHead !== 'HEAD') {
+          const hr = resolveCommit(dir, reqHead, '--head');
+          if (!hr.ok) headMismatch = hr.error;
+          else if (gs.inGit && gs.repoSha && hr.sha !== gs.repoSha) {
+            headMismatch = `spina check --receipt: --head (${hr.sha.slice(0, 12)}) must match checked-out HEAD (${gs.repoSha.slice(0, 12)}); checkout the target commit before issuing a SHA-bound receipt`;
+          }
         }
-        try {
-          res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir });
-        } catch (err) {
+        if (headMismatch) {
           res.ok = false;
-          res.errors.push(`Failed writing receipt: ${err.message}`);
+          res.errors.push(headMismatch);
+        } else {
+          let cSha = null;
+          try {
+            const cfgR = loadSpinaConfig(dir);
+            cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
+          } catch {}
+          let rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
+          if (res.coverage && res.coverage.mode !== 'legacy') {
+            const { digest_sha256: _oldDigest, ...recBody } = rec;
+            const nextBody = {
+              ...recBody,
+              evidence_targets: res.evidence_targets ?? [],
+              coverage: res.coverage,
+            };
+            rec = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
+          }
+          try {
+            res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir });
+          } catch (err) {
+            res.ok = false;
+            res.errors.push(`Failed writing receipt: ${err.message}`);
+          }
         }
       }
     }

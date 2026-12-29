@@ -68,16 +68,19 @@ test('native macOS launcher resolves symlinks, resists parent ../libexec hijack,
     assert.equal(r4.status, 1);
     assert.match(r4.stderr, /unable to locate spina\.mjs/);
 
-    // 5. Rejects Node < 20 on PATH and falls back cleanly to a compatible >= 20 Node runtime
+    // 5. Rejects Node < 20 on PATH and selects a compatible >= 20 Node later on PATH (independent of system Node!)
     const oldBinDir = path.join(root, 'old-node-bin');
+    const goodBinDir = path.join(root, 'good-node-bin');
     wf(root, 'old-node-bin/node', '#!/bin/sh\nif [ "${1:-}" = "-v" ]; then echo "v18.19.0"; exit 0; fi\necho "WRONG_NODE_18"\nexit 99\n');
+    wf(root, 'good-node-bin/node', '#!/bin/sh\nif [ "${1:-}" = "-v" ]; then echo "v22.0.0"; exit 0; fi\necho "PICKED_NODE_22"\nexit 0\n');
     fs.chmodSync(path.join(oldBinDir, 'node'), 0o755);
+    fs.chmodSync(path.join(goodBinDir, 'node'), 0o755);
     const r5 = spawnSync(linkPath, ['check'], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${oldBinDir}:${process.env.PATH || ''}` },
+      env: { ...process.env, PATH: `${oldBinDir}:${goodBinDir}` },
     });
     assert.equal(r5.status, 0, r5.stderr);
-    assert.equal(JSON.parse(r5.stdout).ok, 'cellar');
+    assert.equal(r5.stdout.trim(), 'PICKED_NODE_22');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

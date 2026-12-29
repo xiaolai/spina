@@ -518,7 +518,7 @@ jobs:
             BASE="\${{ github.event.before }}"
           fi
           if [ -z "$BASE" ]; then
-            BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            BASE="$(git rev-parse --verify --quiet HEAD~1 2>/dev/null || true)"
           fi
           if [ -n "$BASE" ]; then
             spina gate run --mode dev --base "$BASE" --receipt spina-receipt.json
@@ -552,7 +552,7 @@ verifiers:
     repo: "."
     runner: "local"
     replay_target: "REAL_IMPL"
-    command: "sh -c 'BASE=\"$(git rev-parse HEAD~1 2>/dev/null || true)\"; if [ -n \"$BASE\" ]; then exec spina gate run --mode dev --base \"$BASE\"; else exec spina gate run --mode dev; fi'"
+    command: 'sh -c ''BASE="$(git rev-parse --verify --quiet HEAD~1 2>/dev/null || true)"; if [ -n "$BASE" ]; then exec spina gate run --mode dev --base "$BASE"; else exec spina gate run --mode dev; fi'''
     timeout_sec: 180
     nightly: true
     spec_version: "1"

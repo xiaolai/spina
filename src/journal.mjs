@@ -23,6 +23,7 @@ import {
 } from './constants.mjs';
 import { runClassify } from './classify.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from './hash.mjs';
+import { gitCatFileBatch, resolveCommit } from './git.mjs';
 import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import { buildOwnershipGraph } from './ownership.mjs';
 import { rejectBannedCommitTrailers, validateJournalEventSchema } from './ui-bookkeeping.mjs';
@@ -455,6 +456,117 @@ function collectJournalMutations(repoRoot, dirRel, { base, head = 'HEAD', includ
   return { ok: true, error: null, modified: [...new Set(modified)], deleted: [...new Set(deleted)], added: [...new Set(added)] };
 }
 
+function loadJournalEventsFromGit(repoRoot, config, ref, { today = new Date().toISOString().slice(0, 10) } = {}) {
+  const dirRel = journalRelDir(config);
+  const env = cleanGitEnv();
+  const refRes = resolveCommit(repoRoot, ref, '--head', env);
+  if (!refRes.ok) {
+    return { ok: false, dir_rel: dirRel, exists: false, events: [], dup_idempotency: 0, schema_valid: false, errors: [`INV_JOURNAL_APPEND_ONLY: ${refRes.error}`] };
+  }
+  let listed = '';
+  try {
+    listed = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', refRes.sha, '--', dirRel], {
+      env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    return { ok: false, dir_rel: dirRel, exists: false, events: [], dup_idempotency: 0, schema_valid: false, errors: [`INV_JOURNAL_APPEND_ONLY: git ls-tree failed for ${dirRel} at ${refRes.sha.slice(0, 12)}: ${err.message}`] };
+  }
+  const recs = listed.split('\0').filter(Boolean);
+  if (recs.length === 0) {
+    return { ok: true, dir_rel: dirRel, exists: false, events: [], dup_idempotency: 0, schema_valid: true, errors: [] };
+  }
+  const errors = [];
+  const jsonPaths = [];
+  for (const rec of recs) {
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
+    const rel = normPosix(rec.slice(tabIdx + 1));
+    if (mode === '120000') {
+      errors.push(`INV_JOURNAL_APPEND_ONLY: symlink rejected in ${dirRel}/ at ${refRes.sha.slice(0, 12)}: "${rel}"`);
+      return { ok: false, dir_rel: dirRel, exists: true, events: [], dup_idempotency: 0, schema_valid: false, errors };
+    }
+    if (type === 'blob' && rel.endsWith('.json')) jsonPaths.push(rel);
+  }
+  let batch;
+  try {
+    batch = gitCatFileBatch(repoRoot, jsonPaths.sort(cmpCodeUnit).map((rel) => `${refRes.sha}:./${rel}`), { env });
+  } catch (err) {
+    return { ok: false, dir_rel: dirRel, exists: true, events: [], dup_idempotency: 0, schema_valid: false, errors: [`INV_JOURNAL_APPEND_ONLY: git cat-file --batch failed at ${refRes.sha.slice(0, 12)}: ${err.message}`] };
+  }
+  const events = [];
+  const seenIds = new Map();
+  const seenKeys = new Map();
+  let dupIdempotency = 0;
+  let schemaValid = true;
+  let existingPermanentCount = 0;
+  for (const rel of jsonPaths) {
+    const spec = `${refRes.sha}:./${rel}`;
+    const entry = batch.get(spec);
+    if (!entry || !entry.exists || entry.type !== 'blob') {
+      schemaValid = false;
+      errors.push(`INV_JOURNAL_APPEND_ONLY (${rel}): unreadable git blob at ${refRes.sha.slice(0, 12)}`);
+      continue;
+    }
+    let ev;
+    try {
+      ev = JSON.parse(entry.text);
+    } catch (err) {
+      schemaValid = false;
+      errors.push(`INV_JOURNAL_APPEND_ONLY (${rel}): invalid JSON at ${refRes.sha.slice(0, 12)}: ${err.message}`);
+      continue;
+    }
+    if (!isPlainObject(ev)) {
+      schemaValid = false;
+      errors.push(`INV_JOURNAL_APPEND_ONLY (${rel}): event must be a JSON object`);
+      continue;
+    }
+    const vr = validateJournalEventSchema(ev, config, { today, existingPermanentCount });
+    if (!vr.ok) {
+      schemaValid = false;
+      for (const e of vr.errors) errors.push(`INV_JOURNAL_APPEND_ONLY (${rel}): ${e.code}: ${e.message}`);
+    }
+    if (typeof ev.event_id === 'string') {
+      const expectedBase = `${ev.event_id}.json`;
+      if (path.posix.basename(rel) !== expectedBase) {
+        schemaValid = false;
+        errors.push(`INV_JOURNAL_APPEND_ONLY (${rel}): filename must equal "${expectedBase}"`);
+      }
+      const ym = `${ev.event_id.slice(0, 4)}-${ev.event_id.slice(4, 6)}`;
+      const expectedPath = `${dirRel}/${ym}/${expectedBase}`;
+      if (rel !== expectedPath) {
+        schemaValid = false;
+        errors.push(`INV_JOURNAL_APPEND_ONLY (${rel}): expected partitioned path "${expectedPath}"`);
+      }
+      if (seenIds.has(ev.event_id)) {
+        dupIdempotency++;
+        errors.push(`INV_JOURNAL_APPEND_ONLY: duplicate event_id "${ev.event_id}" (${seenIds.get(ev.event_id)} vs ${rel})`);
+      } else {
+        seenIds.set(ev.event_id, rel);
+      }
+    }
+    if (typeof ev.idempotency_key === 'string') {
+      if (seenKeys.has(ev.idempotency_key)) {
+        dupIdempotency++;
+        errors.push(`INV_JOURNAL_APPEND_ONLY: duplicate idempotency_key "${ev.idempotency_key}" (${seenKeys.get(ev.idempotency_key)} vs ${rel})`);
+      } else {
+        seenKeys.set(ev.idempotency_key, rel);
+      }
+    }
+    if (ev.kind === 'platform_variance' && ev.permanent === true) existingPermanentCount++;
+    events.push({ ...ev, _path: rel });
+  }
+  return {
+    ok: errors.length === 0,
+    dir_rel: dirRel,
+    exists: true,
+    events: events.sort((a, b) => cmpCodeUnit(a.event_id ?? '', b.event_id ?? '')),
+    dup_idempotency: dupIdempotency,
+    schema_valid: schemaValid,
+    errors,
+  };
+}
+
 /** Check INV_JOURNAL_APPEND_ONLY (immutable history + valid schema + unique idempotency keys). */
 export function checkJournalAppendOnly(repoRoot, config, { base = null, head = 'HEAD', includeWorkingTree = false, mode = 'dev', today = new Date().toISOString().slice(0, 10) } = {}) {
   if (!config?.journal?.enabled) {
@@ -476,7 +588,9 @@ export function checkJournalAppendOnly(repoRoot, config, { base = null, head = '
     errors.push('INV_JOURNAL_APPEND_ONLY: --base <ref> is required when [journal] is enabled in release or strict mode');
   }
   const mut = collectJournalMutations(repoRoot, dirRel, { base, head, includeWorkingTree });
-  const loaded = loadJournalEvents(repoRoot, config, { today });
+  const loaded = (!includeWorkingTree && head !== 'HEAD')
+    ? loadJournalEventsFromGit(repoRoot, config, head, { today })
+    : loadJournalEvents(repoRoot, config, { today });
   if (!mut.ok) errors.push(`INV_JOURNAL_APPEND_ONLY: ${mut.error}`);
   for (const f of mut.modified) {
     errors.push(`INV_JOURNAL_APPEND_ONLY: historical journal event modified: "${f}" (events are immutable)`);

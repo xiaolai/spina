@@ -50,21 +50,42 @@ static int probe_node_major(const char *node_bin) {
     return (int)major;
 }
 
-static int find_node_on_path(char *out, size_t out_sz) {
+static const char *select_node(char *selected_buf, size_t buf_sz, int *seen_major, char *seen_buf, size_t seen_sz) {
     const char *path_env = getenv("PATH");
-    if (!path_env || !*path_env) return 0;
-    char *copy = strdup(path_env);
-    if (!copy) return 0;
-    char *saveptr = NULL;
-    for (char *tok = strtok_r(copy, ":", &saveptr); tok != NULL; tok = strtok_r(NULL, ":", &saveptr)) {
-        int n = snprintf(out, out_sz, "%s/node", tok);
-        if (n > 0 && (size_t)n < out_sz && access(out, X_OK) == 0) {
+    if (path_env && *path_env) {
+        char *copy = strdup(path_env);
+        if (copy) {
+            char *saveptr = NULL;
+            for (char *tok = strtok_r(copy, ":", &saveptr); tok != NULL; tok = strtok_r(NULL, ":", &saveptr)) {
+                int n = snprintf(selected_buf, buf_sz, "%s/node", tok);
+                if (n <= 0 || (size_t)n >= buf_sz || access(selected_buf, X_OK) != 0) continue;
+                int major = probe_node_major(selected_buf);
+                if (major >= 20) {
+                    free(copy);
+                    return selected_buf;
+                }
+                if (!seen_buf[0]) {
+                    snprintf(seen_buf, seen_sz, "%s", selected_buf);
+                    *seen_major = major;
+                }
+            }
             free(copy);
-            return 1;
         }
     }
-    free(copy);
-    return 0;
+    const char *fallbacks[] = { "/opt/homebrew/bin/node", "/usr/local/bin/node", NULL };
+    for (int i = 0; fallbacks[i] != NULL; i++) {
+        if (access(fallbacks[i], X_OK) != 0) continue;
+        int major = probe_node_major(fallbacks[i]);
+        if (major >= 20) {
+            snprintf(selected_buf, buf_sz, "%s", fallbacks[i]);
+            return selected_buf;
+        }
+        if (!seen_buf[0]) {
+            snprintf(seen_buf, seen_sz, "%s", fallbacks[i]);
+            *seen_major = major;
+        }
+    }
+    return NULL;
 }
 
 int main(int argc, char *argv[]) {
@@ -101,34 +122,13 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    char path_node[PATH_MAX];
-    const char *candidates[4] = { NULL, "/opt/homebrew/bin/node", "/usr/local/bin/node", NULL };
-    if (find_node_on_path(path_node, sizeof(path_node))) {
-        candidates[0] = path_node;
-    } else {
-        candidates[0] = candidates[1];
-        candidates[1] = candidates[2];
-        candidates[2] = NULL;
-    }
-
-    const char *selected = NULL;
+    char selected_buf[PATH_MAX];
+    char seen_buf[PATH_MAX] = {0};
     int seen_major = 0;
-    const char *seen_bin = NULL;
-    for (int i = 0; candidates[i] != NULL; i++) {
-        if (access(candidates[i], X_OK) != 0) continue;
-        int major = probe_node_major(candidates[i]);
-        if (major >= 20) {
-            selected = candidates[i];
-            break;
-        }
-        if (!seen_bin) {
-            seen_bin = candidates[i];
-            seen_major = major;
-        }
-    }
+    const char *selected = select_node(selected_buf, sizeof(selected_buf), &seen_major, seen_buf, sizeof(seen_buf));
     if (!selected) {
-        if (seen_bin) {
-            fprintf(stderr, "spina: node >= 20 required (found major version %d at %s)\n", seen_major, seen_bin);
+        if (seen_buf[0]) {
+            fprintf(stderr, "spina: node >= 20 required (found major version %d at %s)\n", seen_major, seen_buf);
         } else {
             fprintf(stderr, "spina: node (>= 20) not found on PATH\n");
         }
