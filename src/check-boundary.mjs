@@ -160,8 +160,35 @@ function collectJsonStrings(val, out = []) {
   return out;
 }
 
+const BINARY_HEADER_BYTES = 8192;
+const MAX_FULL_TEXT_SCAN_BYTES = 32 * 1024 * 1024;
+const TEXT_CHUNK_BYTES = 4 * 1024 * 1024;
+const TEXT_CHUNK_OVERLAP_BYTES = 64 * 1024;
+
+function detectUtfEncoding(buf) {
+  if (buf.length >= 4 && ((buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0x00 && buf[3] === 0x00)
+    || (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff))) {
+    return null; // UTF-32 stays out of UTF-16 text path
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return 'utf16le';
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'utf16be';
+  return 'utf8';
+}
+
+function decodeTextBuffer(buf, enc) {
+  if (enc === 'utf16le') return buf.subarray(2).toString('utf16le');
+  if (enc === 'utf16be') {
+    const body = Buffer.from(buf.subarray(2));
+    if (body.length % 2 === 1) return body.subarray(0, body.length - 1).swap16().toString('utf16le');
+    return body.swap16().toString('utf16le');
+  }
+  return buf.toString('utf8');
+}
+
 function isBinaryContent(buf) {
-  const sample = buf.subarray(0, 8192);
+  const enc = detectUtfEncoding(buf);
+  if (enc === 'utf16le' || enc === 'utf16be') return false;
+  const sample = buf.subarray(0, BINARY_HEADER_BYTES);
   let nulCount = 0;
   for (let i = 0; i < sample.length; i++) if (sample[i] === 0) nulCount++;
   if (buf.length >= 4 && nulCount >= 2) {
@@ -178,6 +205,58 @@ function isBinaryContent(buf) {
   }
   if (sample.length === 0) return false;
   return nulCount >= 2 && (nulCount / sample.length) >= 0.02;
+}
+
+function scanTextForSecrets(text, compiled) {
+  for (const entry of compiled) {
+    entry.rx.lastIndex = 0;
+    let m;
+    while ((m = entry.rx.exec(text)) !== null) {
+      if (isSourceSecretMatch(entry, m, text)) return entry.name;
+      if (m[0].length === 0) entry.rx.lastIndex++;
+    }
+  }
+  return null;
+}
+
+function readHeaderBytes(abs) {
+  const fd = fs.openSync(abs, 'r');
+  try {
+    const st = fs.fstatSync(fd);
+    const len = Math.min(st.size, BINARY_HEADER_BYTES);
+    const head = Buffer.allocUnsafe(len);
+    const bytesRead = len > 0 ? fs.readSync(fd, head, 0, len, 0) : 0;
+    return { size: st.size, head: head.subarray(0, bytesRead) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function scanLargeTextFile(abs, enc, compiled) {
+  const fd = fs.openSync(abs, 'r');
+  try {
+    const st = fs.fstatSync(fd);
+    let offset = enc === 'utf8' ? 0 : 2;
+    const chunkBuf = Buffer.allocUnsafe(TEXT_CHUNK_BYTES);
+    const isUtf16 = enc === 'utf16le' || enc === 'utf16be';
+    const stepBase = TEXT_CHUNK_BYTES - TEXT_CHUNK_OVERLAP_BYTES;
+    while (offset < st.size) {
+      const toRead = Math.min(TEXT_CHUNK_BYTES, st.size - offset);
+      const n = fs.readSync(fd, chunkBuf, 0, toRead, offset);
+      if (n <= 0) break;
+      const slice = isUtf16 ? chunkBuf.subarray(0, n - (n % 2)) : chunkBuf.subarray(0, n);
+      const text = enc === 'utf16be'
+        ? Buffer.from(slice).swap16().toString('utf16le')
+        : slice.toString(enc === 'utf16le' ? 'utf16le' : 'utf8');
+      const hit = scanTextForSecrets(text, compiled);
+      if (hit !== null) return hit;
+      if (offset + n >= st.size) break;
+      offset += stepBase;
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function safeReadText(abs, errors, label) {
@@ -420,7 +499,14 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     }
     const minLen = SOURCE_MIN_LEN_BY_RULE.get(name);
     if (minLen !== undefined) {
-      pat = pat.replace(/\{(\d+),\}/g, (_, n) => `{${Math.max(Number(n), minLen)},}`);
+      let rewrote = 0;
+      pat = pat.replace(/\{(\d+),\}(?=$|\||\)|\$|\\b)/g, (_, n) => {
+        rewrote++;
+        return `{${Math.max(Number(n), minLen)},}`;
+      });
+      if (rewrote === 0 && /\{\d+,\}/.test(pat)) {
+        warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): min-length rewrite skipped for rule "${name}" (no branch-end {N,} quantifier found)`);
+      }
     }
     try {
       flagSet.add('g');
@@ -435,37 +521,27 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   }
   // Content-addressed scan cache: identical vendored copies (e.g. repeated mermaid.min.js)
   // are still verified byte-for-byte via SHA-256 without blind-skipping *.min.js.
+  // Large binaries are skipped via bounded header probe without allocating the entire file.
   const scanCache = new Map();
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    let buf;
-    try { buf = fs.readFileSync(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
-    const digest = crypto.createHash('sha256').update(buf).digest('hex');
+    let size, head;
+    try { ({ size, head } = readHeaderBytes(abs)); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+    if (isBinaryContent(head)) continue;
+    const enc = detectUtfEncoding(head) ?? 'utf8';
     let matchedRule;
-    if (scanCache.has(digest)) {
-      matchedRule = scanCache.get(digest);
+    if (size > MAX_FULL_TEXT_SCAN_BYTES) {
+      try { matchedRule = scanLargeTextFile(abs, enc, compiled); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed scanning ${rel}: ${err.message}`); continue; }
     } else {
-      matchedRule = null;
-      if (!isBinaryContent(buf)) {
-        const text = buf.toString('utf8');
-        for (const entry of compiled) {
-          entry.rx.lastIndex = 0;
-          let matchedRealSecret = false;
-          let m;
-          while ((m = entry.rx.exec(text)) !== null) {
-            if (isSourceSecretMatch(entry, m, text)) {
-              matchedRealSecret = true;
-              break;
-            }
-            if (m[0].length === 0) entry.rx.lastIndex++;
-          }
-          if (matchedRealSecret) {
-            matchedRule = entry.name;
-            break;
-          }
-        }
+      let buf;
+      try { buf = size <= head.length ? head : fs.readFileSync(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+      const digest = crypto.createHash('sha256').update(buf).digest('hex');
+      if (scanCache.has(digest)) {
+        matchedRule = scanCache.get(digest);
+      } else {
+        matchedRule = scanTextForSecrets(decodeTextBuffer(buf, enc), compiled);
+        scanCache.set(digest, matchedRule);
       }
-      scanCache.set(digest, matchedRule);
     }
     if (matchedRule !== null) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): pattern "${matchedRule}" matched in ${rel}`);

@@ -113,8 +113,8 @@ function legacyContractShaWithoutMd(lock) {
 }
 
 /** Strictly read-only 3-way classifier (`spina.lock` vs disk vs fresh regen). */
-export function runDiff(repoRoot) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function runDiff(repoRoot, { _ctx = null } = {}) {
+  const cfgRes = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors, entries: [], summary: {} };
   const config = cfgRes.config;
 
@@ -123,9 +123,12 @@ export function runDiff(repoRoot) {
   if (!lockLoaded.ok) return { ok: false, errors: [lockLoaded.error], entries: [], summary: {} };
   const lock = lockLoaded.value;
 
-  let bundle;
-  try { bundle = buildAllArtifacts(repoRoot, config); }
-  catch (err) { return { ok: false, errors: [err.message], entries: [], summary: {} }; }
+  let bundle = _ctx?.bundle ?? null;
+  if (!bundle) {
+    try { bundle = buildAllArtifacts(repoRoot, config); }
+    catch (err) { return { ok: false, errors: [err.message], entries: [], summary: {} }; }
+    if (_ctx) _ctx.bundle = bundle;
+  }
 
   const hasLockDomains = Boolean(lock && isPlainObject(lock.domains));
   const legacyNoMdSha = (!hasLockDomains && lock) ? legacyContractShaWithoutMd(lock) : null;
@@ -252,13 +255,20 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
 
   if (check) {
     const mismatches = [];
+    const warnings = [];
     if (lockSchemaVersion !== LOCK_SCHEMA_VERSION) {
       mismatches.push(`spina.lock lock_schema_version (${lockSchemaVersion ?? 'missing'}) !== CLI (${LOCK_SCHEMA_VERSION})`);
     } else if (lockVersion !== SPINA_VERSION && !isSamePatchLineage(lockVersion, SPINA_VERSION)) {
       mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${SPINA_VERSION})`);
     }
-    if (pinVersion && pinVersion !== SPINA_VERSION) mismatches.push(`spina.toml spina_version pin (${pinVersion}) !== CLI (${SPINA_VERSION})`);
-    return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, mismatches, errors: mismatches };
+    if (pinVersion && pinVersion !== SPINA_VERSION) {
+      if (isSamePatchLineage(pinVersion, SPINA_VERSION)) {
+        warnings.push(`spina.toml spina_version pin (${pinVersion}) differs in patch from CLI (${SPINA_VERSION})`);
+      } else {
+        mismatches.push(`spina.toml spina_version pin (${pinVersion}) is not patch-compatible with CLI (${SPINA_VERSION})`);
+      }
+    }
+    return { ok: mismatches.length === 0, mode: 'check', cli_version: SPINA_VERSION, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, warnings, mismatches, errors: mismatches };
   }
 
   const diff = runDiff(repoRoot);
@@ -309,7 +319,7 @@ const hasXcstringsTool = () => { if (process.platform !== 'darwin') return false
 const hasWinui3Xaml = () => process.platform === 'win32' && hasBinary('XamlCompiler.exe');
 const hasGtk4Local = () => { try { execFileSync('pkg-config', ['--exists', 'gtk4'], { stdio: 'ignore' }); return true; } catch { return false; } };
 
-export function runDoctor(repoRoot) {
+export function runDoctor(repoRoot, { _ctx = null } = {}) {
   const rustTargets = detectLocalRustTargets();
   const sec = resolveSecretCatalog();
   const toolStatus = {
@@ -336,7 +346,7 @@ export function runDoctor(repoRoot) {
     'secret_patterns.json': sec.status,
   };
 
-  const cfgRes = loadSpinaConfig(repoRoot);
+  const cfgRes = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) {
     return { ok: false, cli_version: SPINA_VERSION, toolchains: toolStatus, errors: cfgRes.errors };
   }
@@ -348,8 +358,10 @@ export function runDoctor(repoRoot) {
   );
   const inv = inventoryRepo(path.join(repoRoot, 'contracts'), { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
   const orphanAdaptive = !config.adaptive?.enabled && fs.existsSync(path.join(repoRoot, 'contracts', 'adaptive.json'));
-  const ratchet = ratchetStatus(repoRoot);
-  const abi = inspectAbiFreshness(repoRoot, config);
+  const ratchet = _ctx?.ratchet ?? ratchetStatus(repoRoot);
+  if (_ctx && !_ctx.ratchet) _ctx.ratchet = ratchet;
+  const abi = _ctx?.abi ?? inspectAbiFreshness(repoRoot, config);
+  if (_ctx && !_ctx.abi) _ctx.abi = abi;
   const errors = [];
   if (inv.symlinks.length > 0) errors.push(`${inv.symlinks.length} symlink(s) found inside contracts/`);
   if (orphanAdaptive) errors.push('contracts/adaptive.json exists while [adaptive] is disabled');
@@ -373,13 +385,16 @@ export function runDoctor(repoRoot) {
   };
 }
 
-export function runStatus(repoRoot) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function runStatus(repoRoot, { _ctx = null } = {}) {
+  const cfgRes = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
-  const diff = runDiff(repoRoot);
-  const ratchet = ratchetStatus(repoRoot);
-  const abi = inspectAbiFreshness(repoRoot, config);
+  const diff = _ctx?.diff ?? runDiff(repoRoot, { _ctx });
+  if (_ctx && !_ctx.diff) _ctx.diff = diff;
+  const ratchet = _ctx?.ratchet ?? ratchetStatus(repoRoot);
+  if (_ctx && !_ctx.ratchet) _ctx.ratchet = ratchet;
+  const abi = _ctx?.abi ?? inspectAbiFreshness(repoRoot, config);
+  if (_ctx && !_ctx.abi) _ctx.abi = abi;
   const evidence = getEvidenceStatus(repoRoot);
   const lockCommit = latestLockCommit(repoRoot);
   const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
@@ -410,8 +425,8 @@ export function runStatus(repoRoot) {
   };
 }
 
-export function runAdaptiveStatus(repoRoot) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function runAdaptiveStatus(repoRoot, { _ctx = null } = {}) {
+  const cfgRes = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
   if (!config.adaptive?.enabled) {
@@ -431,7 +446,7 @@ export function runAdaptiveStatus(repoRoot) {
   let doc;
   try { doc = loadAdaptiveContract(repoRoot, config); }
   catch (err) { return { ok: false, enabled: true, errors: [err.message] }; }
-  const guard = checkAdaptive(repoRoot, config);
+  const guard = _ctx?.adaptiveGuard ?? checkAdaptive(repoRoot, config, { inventory: _ctx?.inventory ?? null });
   return {
     ok: guard.ok,
     enabled: true,

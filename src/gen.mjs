@@ -4,9 +4,8 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, resolvePaths } from './constants.mjs';
+import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, managedOutputDirs, resolvePaths } from './constants.mjs';
 import { hasPhase0OptIn, loadSpinaConfig } from './config.mjs';
 import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
@@ -361,11 +360,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
     }
   }
   // Reject unexpected extra files across ALL dedicated Spina managed output directories.
-  const p = resolvePaths(config);
-  const managedDirs = [
-    `${p.web}/generated/`, `${p.apple}/Generated/`, `${p.android}/generated/`, `${p.harmony}/generated/`,
-    `${p.windows}/Generated/`, `${p.linux}/generated/`, `${p.tui}/generated/`, `${p.core}/generated/`, `${p.core}/include/`, `${p.daemon}/internal/generated/`,
-  ];
+  const managedDirs = managedOutputDirs(config);
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if (managedDirs.some((d) => rel.startsWith(d)) && !currentSet.has(rel)) {
@@ -374,7 +369,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
     }
   }
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spina-gen-check-'));
+  let compCheck = null;
   try {
     const lockPath = path.join(repoRoot, 'spina.lock');
     let diskLock = null;
@@ -403,14 +398,11 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
       }
     }, { allowLegacy05x });
     if (Object.keys(config.ui_spec?.compilers ?? {}).length > 0) {
-      const compCheck = verifyUiSpecCompilersAgainstLock(repoRoot, config, diskLock);
+      compCheck = verifyUiSpecCompilersAgainstLock(repoRoot, config, diskLock);
       if (!compCheck.ok) errors.push(...compCheck.errors);
     }
 
     for (const item of bundle.outputs) {
-      const tmpTarget = path.join(tmpDir, item.relPath);
-      fs.mkdirSync(path.dirname(tmpTarget), { recursive: true });
-      fs.writeFileSync(tmpTarget, item.content, 'utf8');
       let repoTarget;
       try {
         repoTarget = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, item.relPath));
@@ -424,7 +416,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
         errors.push(`Missing generated artifact: ${item.relPath}`);
         continue;
       }
-      if (!fs.readFileSync(repoTarget).equals(fs.readFileSync(tmpTarget))) {
+      if (!fs.readFileSync(repoTarget).equals(Buffer.from(item.content, 'utf8'))) {
         if (!(lockPatchOk && verifiedPatchFiles.has(item.relPath))) {
           drifted.push(item.relPath);
           errors.push(`Byte-diff drift in generated artifact: ${item.relPath}`);
@@ -440,9 +432,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
     }
   } catch (err) {
     errors.push(err.message);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  return { ok: errors.length === 0, errors, drifted, contractSha256: bundle.contractSha256 };
+  return { ok: errors.length === 0, errors, drifted, contractSha256: bundle.contractSha256, compCheck, bundle };
 }

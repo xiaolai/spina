@@ -124,9 +124,9 @@ export function isSamePatchLineage(verA, verB) {
   return Boolean(pa && pb && pa[1] === pb[1] && pa[2] === pb[2]);
 }
 
-/** Narrow compatibility bridge: unmodified 0.5.x non-opted-in repos under 0.6.0-alpha.* CLI. */
+/** Narrow compatibility bridge: unmodified 0.5.x non-opted-in repos under 0.6.x (incl. alpha/beta/rc/stable) CLI. */
 export function isCompatLegacy05xBanner(verA, verB = SPINA_VERSION) {
-  return /^0\.5\.\d+$/.test(String(verA ?? '')) && /^0\.6\.0-alpha\.\d+$/.test(String(verB ?? ''));
+  return /^0\.5\.\d+$/.test(String(verA ?? '')) && /^0\.6\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(String(verB ?? ''));
 }
 
 function normalizeBannerVersion(bannerLine) {
@@ -152,7 +152,7 @@ export function isPatchBannerEquivalent(relPath, diskText, genText, diskVer, cli
  * True when `diskLock` matches `bundleLock` under `LOCK_SCHEMA_VERSION` and either:
  * - all non-`spina_version` fields match canonically (byte-identical outputs), OR
  * - `spina_version` differs only in compatible lineage (same stable major.minor, or
- *   explicitly allowed unmodified 0.5.x -> 0.6.0-alpha.*) and every changed output hash
+ *   explicitly allowed unmodified 0.5.x -> 0.6.x) and every changed output hash
  *   is proven banner-version-only equivalent (exact same body & domain hash, disk matches lock).
  */
 export function isLockPatchCompatible(diskLock, bundleLock, checkOutputBanner = null, { allowLegacy05x = false } = {}) {

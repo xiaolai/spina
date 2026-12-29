@@ -45,6 +45,11 @@ function findExecutableOnPath(cmd) {
 
 export const CHECK_EXPLAIN = Object.freeze({
   INV_SPINA_CLEAN_GEN: 'Run "spina gen" (or "spina diff" to inspect banner vs semantic drift and resolve local edits).',
+  INV_SINGLE_TOKEN_SOT: 'Keep a single canonical token source under contracts/tokens.json (or register compilers under [ui_spec.compilers.<id>]) and run "spina gen".',
+  INV_UI_OWNERSHIP_COMPLETE: 'Assign every file/token/i18n key/route under surface_roots to contracts/capabilities/<ID>.json, shared_ui_roots, or contracts/ownership-infra.json.',
+  INV_JOURNAL_APPEND_ONLY: 'Never modify or delete committed events under .spina/journal/; append a new event via "spina record" instead.',
+  INV_UI_CHANGE_ACCOUNTED: 'Cover every UI/UX change in base..head with matching multi-platform updates or run "spina record --base <ref> --summary ..." (pass --base in release/strict mode).',
+  INV_NO_FAKE_WAIVER: 'Remove banned commit trailers (Parity-Scope:/Spina-Scope:/os_hig_only:) and record valid bounded platform_variance events.',
   INV_ONE_OWNER_RATCHET: 'Keep stores <=500 LOC/file (<=1200 aggregate) and Go <=1000 LOC, or shrink caps with "spina ratchet tighten".',
   INV_RT_AND_WIRING_ISOLATION: 'Ensure core-rt is #![no_std] with zero catch_unwind, AudioWorklet has zero DOM, and commands are wired.',
   INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: 'Keep macos-tcc macOS-only, HarmonyOS DTOs @Sendable, and avoid forked secret catalogs.',
@@ -132,12 +137,21 @@ export function buildReviewSnapshot(repoRoot, { mode = 'dev' } = {}) {
     }
     config = cfgRes.config;
     const gs = gitState(repoRoot);
-    const status = runStatus(repoRoot);
-    const check = attachExplanations(runCheck(repoRoot, { mode }));
-    const diff = runDiff(repoRoot);
-    const adaptive = runAdaptiveStatus(repoRoot);
-    const ratchet = ratchetStatus(repoRoot);
-    const doctor = runDoctor(repoRoot);
+    const ctx = { config, inventory: null, bundle: null, diff: null, ratchet: null, abi: null, adaptiveGuard: null };
+    const check = attachExplanations(runCheck(repoRoot, { mode, _ctx: ctx }));
+    if (check.invariants?.INV_ADAPTIVE_NO_DEVICE_HARDCODE?.ok !== undefined && !ctx.adaptiveGuard) {
+      // Reuse adaptive invariant findings only when enabled; runAdaptiveStatus caches cleanly otherwise.
+      if (config.adaptive?.enabled && Array.isArray(check.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings)) {
+        ctx.adaptiveGuard = check.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE;
+      }
+    }
+    const diff = runDiff(repoRoot, { _ctx: ctx });
+    ctx.diff = diff;
+    const status = runStatus(repoRoot, { _ctx: ctx });
+    const adaptive = runAdaptiveStatus(repoRoot, { _ctx: ctx });
+    const ratchet = ctx.ratchet ?? ratchetStatus(repoRoot);
+    ctx.ratchet = ratchet;
+    const doctor = runDoctor(repoRoot, { _ctx: ctx });
     const variances = readVariancesReadOnly(repoRoot);
 
     const rawBody = {

@@ -1257,6 +1257,7 @@ export function runEvidence(repoRoot, config, {
     }
 
     // 4. Execute explicitly configured project-owned command.
+    // Trust boundary: runs repo-configured shell commands (`shell: shellPath`); execute only on trusted repositories.
     const execRes = spawnSync(tCfg.command, {
       shell: shellPath,
       cwd: repoRoot,

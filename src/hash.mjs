@@ -96,43 +96,60 @@ export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwa
     return { files, symlinks, ordered, readErrors };
   }
 
-  // Tonus #3090 ruling: inside git repos use `git ls-files --cached --others --exclude-standard`
-  // so tracked build/HugeStore.swift stays visible while gitignored nested target/.build/bin/ stay excluded.
-  if (alwaysIgnore.size > 0 && fs.existsSync(path.join(dirPath, '.git'))) {
-    let raw;
-    try {
-      raw = execFileSync('git', ['-C', dirPath, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-        env: cleanGitEnv(), encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      readErrors.push(`git ls-files failed for ${dirPath}: ${err.message}`);
+  // Tonus #3090 ruling: inside git repos (including subdirs like harmony/, web/, core/) use
+  // `git ls-files --cached --others --exclude-standard` so tracked build/HugeStore.swift stays
+  // visible while gitignored nested target/.build/oh_modules/dist/ stay excluded.
+  let gitRoot = null;
+  if (alwaysIgnore.size > 0) {
+    let cur = path.resolve(dirPath);
+    while (true) {
+      if (fs.existsSync(path.join(cur, '.git'))) { gitRoot = cur; break; }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  if (gitRoot !== null) {
+    const absDir = path.resolve(dirPath);
+    const subRel = path.relative(gitRoot, absDir).split(path.sep).join('/');
+    if (!subRel.startsWith('..')) {
+      const lsArgs = ['-C', gitRoot, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'];
+      if (subRel) lsArgs.push('--', subRel);
+      let raw;
+      try {
+        raw = execFileSync('git', lsArgs, {
+          env: cleanGitEnv(), encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        readErrors.push(`git ls-files failed for ${dirPath}: ${err.message}`);
+        return { files, symlinks, ordered, readErrors };
+      }
+      const dirSymCache = new Map();
+      const hasSymlinkParent = (relPosix) => {
+        const parts = relPosix.split('/');
+        let cur = gitRoot;
+        for (let i = 0; i < parts.length - 1; i++) {
+          cur = path.join(cur, parts[i]);
+          let isSym = dirSymCache.get(cur);
+          if (isSym === undefined) {
+            try { isSym = fs.lstatSync(cur).isSymbolicLink(); } catch (err) { if (err?.code === 'ENOENT') return false; isSym = false; }
+            dirSymCache.set(cur, isSym);
+          }
+          if (isSym) return true;
+        }
+        return false;
+      };
+      const rels = [...new Set(raw.split('\0').filter(Boolean))].sort(cmpCodeUnit);
+      for (const rel of rels) {
+        const full = path.join(gitRoot, rel);
+        if (hasSymlinkParent(rel)) { symlinks.push(full); if (includeSymlinks) ordered.push(full); continue; }
+        let st;
+        try { st = fs.lstatSync(full); } catch (err) { if (err?.code === 'ENOENT') continue; readErrors.push(`lstat failed for ${full}: ${err.message}`); continue; }
+        if (st.isSymbolicLink()) { symlinks.push(full); if (includeSymlinks) ordered.push(full); }
+        else if (st.isFile()) { files.push(full); ordered.push(full); }
+      }
       return { files, symlinks, ordered, readErrors };
     }
-    const dirSymCache = new Map();
-    const hasSymlinkParent = (relPosix) => {
-      const parts = relPosix.split('/');
-      let cur = dirPath;
-      for (let i = 0; i < parts.length - 1; i++) {
-        cur = path.join(cur, parts[i]);
-        let isSym = dirSymCache.get(cur);
-        if (isSym === undefined) {
-          try { isSym = fs.lstatSync(cur).isSymbolicLink(); } catch (err) { if (err?.code === 'ENOENT') return false; isSym = false; }
-          dirSymCache.set(cur, isSym);
-        }
-        if (isSym) return true;
-      }
-      return false;
-    };
-    const rels = [...new Set(raw.split('\0').filter(Boolean))].sort(cmpCodeUnit);
-    for (const rel of rels) {
-      const full = path.join(dirPath, rel);
-      if (hasSymlinkParent(rel)) { symlinks.push(full); if (includeSymlinks) ordered.push(full); continue; }
-      let st;
-      try { st = fs.lstatSync(full); } catch (err) { if (err?.code === 'ENOENT') continue; readErrors.push(`lstat failed for ${full}: ${err.message}`); continue; }
-      if (st.isSymbolicLink()) { symlinks.push(full); if (includeSymlinks) ordered.push(full); }
-      else if (st.isFile()) { files.push(full); ordered.push(full); }
-    }
-    return { files, symlinks, ordered, readErrors };
   }
 
   function walk(cur, depth) {
@@ -148,6 +165,7 @@ export function inventoryRepo(dirPath, { topLevelIgnore = TOP_LEVEL_IGNORE, alwa
       if (alwaysIgnore.has(ent.name)) continue;
       if (ent.name === '.build' && alwaysIgnore.size > 0) continue;
       if (ent.name === 'target' && hasCargoToml && alwaysIgnore.size > 0) continue;
+      // Keep top-level tracked `build/` visible (Tonus #3090: e.g. build/HugeStore.swift) during non-git fallback walk.
       if (depth === 0 && topLevelIgnore.has(ent.name) && ent.name !== 'build') continue;
       const full = path.join(cur, ent.name);
       if (ent.isSymbolicLink()) {

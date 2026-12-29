@@ -11,14 +11,15 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import {
   ALL_PLATFORMS,
   DEFAULT_PATHS,
   TUI_EXEMPT_TOKEN_GROUPS,
   resolvePaths,
 } from './constants.mjs';
+import { gitCatFileBatch, resolveCommit } from './git.mjs';
 import { cmpCodeUnit } from './hash.mjs';
+import { loadTs } from './js-ast.mjs';
 import { langForPath, stripComments } from './lexer.mjs';
 import { cleanGitEnv } from './lifecycle.mjs';
 import {
@@ -31,13 +32,6 @@ import {
 } from './ownership.mjs';
 import { isPixelOnlyTuiExempt } from './ui-bookkeeping.mjs';
 import { isPlainObject } from './utils.mjs';
-
-const require = createRequire(import.meta.url);
-let cachedTs = null;
-function loadTs() {
-  if (!cachedTs) cachedTs = require('./vendor/typescript.cjs');
-  return cachedTs;
-}
 
 const JS_TS_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const ETS_EXT_RE = /\.ets$/i;
@@ -52,40 +46,41 @@ function normPosix(rel) {
   return path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
 }
 
-function resolveCommit(repoRoot, ref, label, env) {
-  if (typeof ref !== 'string' || ref.trim() === '' || ref.startsWith('-')) {
-    return { ok: false, error: `Invalid ${label} ref: ${JSON.stringify(ref)}` };
-  }
+/** Batch-read regular-file blobs from `ref` via 1 `git ls-tree` + 1 `git cat-file --batch`. */
+function batchReadGitBlobs(repoRoot, ref, relPaths, env) {
+  const result = new Map();
+  const unique = [...new Set(relPaths.filter(Boolean))];
+  if (unique.length === 0) return result;
+  const specsToRead = [];
+  const specToRel = new Map();
   try {
-    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', `${ref}^{commit}`], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-    return { ok: Boolean(sha), sha, error: sha ? null : `Could not resolve ${label} ref: ${ref}` };
-  } catch (err) {
-    return { ok: false, error: `Invalid ${label} ref "${ref}": ${(err.stderr || err.message).toString().trim()}` };
-  }
-}
-
-function readGitBlob(repoRoot, ref, rel, env) {
-  try {
-    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', ref, '--', rel], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const rec = out.split('\0').find(Boolean);
-    if (!rec) return { exists: false, text: null };
-    const tabIdx = rec.indexOf('\t');
-    if (tabIdx === -1) return { exists: false, text: null };
-    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
-    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
-      return { exists: true, text: null, nonRegular: true };
-    }
-    const text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], {
+    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', ref, '--', ...unique], {
       env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return { exists: true, text };
-  } catch {
-    return { exists: false, text: null };
-  }
+    for (const rec of out.split('\0')) {
+      if (!rec) continue;
+      const tabIdx = rec.indexOf('\t');
+      if (tabIdx === -1) continue;
+      const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
+      const rel = normPosix(rec.slice(tabIdx + 1));
+      if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+        result.set(rel, { exists: true, text: null, nonRegular: true });
+        continue;
+      }
+      const spec = `${ref}:./${rel}`;
+      specsToRead.push(spec);
+      specToRel.set(spec, rel);
+    }
+    if (specsToRead.length > 0) {
+      const batch = gitCatFileBatch(repoRoot, specsToRead, { env });
+      for (const [spec, entry] of batch.entries()) {
+        const rel = specToRel.get(spec);
+        if (!rel) continue;
+        result.set(rel, entry.exists && entry.type === 'blob' ? { exists: true, text: entry.text } : { exists: false, text: null });
+      }
+    }
+  } catch {}
+  return result;
 }
 
 function readWorkingTreeFile(repoRoot, rel) {
@@ -182,15 +177,40 @@ export function canonicalJsonString(val) {
   return JSON.stringify(val);
 }
 
+const FALLBACK_REGEX_PREV_KW = new Set(['return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await', 'in', 'of', 'new', 'else', 'do']);
+const FALLBACK_CTRL_KW = new Set(['if', 'for', 'while', 'with']);
+
 /** String-preserving whitespace normalizer over comment-stripped source text. */
 export function collapseWhitespacePreservingStrings(src, { lang = 'c' } = {}) {
   const tokens = [];
   const n = src.length;
   let i = 0;
+  let prevSig = '';
+  let prevWord = '';
+  let lastWordBeforeParen = '';
+  const parenStack = [];
+  let afterCtrlParen = false;
   while (i < n) {
     const ch = src[i];
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v') {
       i++;
+      continue;
+    }
+    // JS regex literal guard (prevents `/'/g` from corrupting the fallback tokenizer).
+    if (lang === 'js' && ch === '/' && src[i + 1] !== '/' && src[i + 1] !== '*'
+      && (prevSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(prevSig) || FALLBACK_REGEX_PREV_KW.has(prevWord) || afterCtrlParen)) {
+      const start = i++;
+      let inCls = false;
+      while (i < n && src[i] !== '\n' && src[i] !== '\r') {
+        if (src[i] === '\\' && i + 1 < n) { i += 2; continue; }
+        const rc = src[i++];
+        if (rc === '[') inCls = true;
+        else if (rc === ']') inCls = false;
+        else if (rc === '/' && !inCls) break;
+      }
+      while (i < n && /[a-z]/i.test(src[i])) i++;
+      tokens.push(src.slice(start, i));
+      prevSig = '/'; prevWord = ''; afterCtrlParen = false;
       continue;
     }
     // Rust raw strings `r#"..."#` / `br#"..."#`
@@ -257,9 +277,20 @@ export function collapseWhitespacePreservingStrings(src, { lang = 'c' } = {}) {
     if (/[A-Za-z0-9_$]/.test(ch)) {
       const start = i;
       while (i < n && /[A-Za-z0-9_$]/.test(src[i])) i++;
-      tokens.push(src.slice(start, i));
+      const word = src.slice(start, i);
+      tokens.push(word);
+      prevWord = word;
+      lastWordBeforeParen = word;
+      prevSig = word[word.length - 1];
+      afterCtrlParen = false;
       continue;
     }
+    if (lang === 'js') {
+      if (ch === '(') { parenStack.push(FALLBACK_CTRL_KW.has(lastWordBeforeParen)); lastWordBeforeParen = ''; afterCtrlParen = false; }
+      else if (ch === ')') { afterCtrlParen = Boolean(parenStack.pop()); }
+      else { lastWordBeforeParen = ''; afterCtrlParen = false; }
+    }
+    prevSig = ch; prevWord = '';
     tokens.push(ch);
     i++;
   }
@@ -547,8 +578,16 @@ export function normalizeJsTs(rel, src) {
     } else if (hasModifier(node, ts.SyntaxKind.ExportKeyword)) {
       if (hasModifier(node, ts.SyntaxKind.DefaultKeyword)) runtimeExports.add('default');
       if (ts.isVariableStatement(node)) {
+        const collectBindingNames = (nameNode) => {
+          if (ts.isIdentifier(nameNode)) runtimeExports.add(nameNode.text);
+          else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+            for (const el of nameNode.elements) {
+              if (ts.isBindingElement(el)) collectBindingNames(el.name);
+            }
+          }
+        };
         for (const d of node.declarationList.declarations) {
-          if (ts.isIdentifier(d.name)) runtimeExports.add(d.name.text);
+          collectBindingNames(d.name);
         }
       } else if (node.name && ts.isIdentifier(node.name)) {
         runtimeExports.add(node.name.text);
@@ -768,9 +807,11 @@ function loadBaseDirectFileCaps(repoRoot, baseSha, capDirRel, env) {
     const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', '--name-only', baseSha, '--', capDirRel], {
       env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     });
-    for (const rel of out.split('\0').filter((s) => s.endsWith('.json'))) {
-      const blob = readGitBlob(repoRoot, baseSha, rel, env);
-      if (!blob.exists || !blob.text) continue;
+    const capPaths = out.split('\0').filter((s) => s.endsWith('.json'));
+    const blobs = batchReadGitBlobs(repoRoot, baseSha, capPaths, env);
+    for (const rel of capPaths) {
+      const blob = blobs.get(normPosix(rel));
+      if (!blob?.exists || !blob.text) continue;
       const doc = JSON.parse(blob.text);
       if (!isPlainObject(doc) || typeof doc.id !== 'string' || !isPlainObject(doc.files)) continue;
       for (const flist of Object.values(doc.files)) {
@@ -812,6 +853,11 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
   const baseDirectCaps = entries.some((e) => e.status === 'D')
     ? loadBaseDirectFileCaps(repoRoot, baseRes.sha, capDirRel, env)
     : new Map();
+  // Pre-batch git blob reads (2 ls-tree + 1 cat-file per ref) instead of O(N) git show spawns.
+  const baseBlobCache = batchReadGitBlobs(repoRoot, baseRes.sha, entries.filter((e) => e.status !== 'A').map((e) => e.path), env);
+  const headBlobCache = includeWorkingTree
+    ? new Map()
+    : batchReadGitBlobs(repoRoot, headRes.sha, entries.filter((e) => e.status !== 'D').map((e) => e.path), env);
 
   const errors = [];
   for (const ge of graph.errors ?? []) {
@@ -899,12 +945,12 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
     }
 
     // Stage 3: Language-aware state-machine normalization.
-    const beforeBlob = status === 'A' ? { exists: false, text: null } : readGitBlob(repoRoot, baseRes.sha, rel, env);
+    const beforeBlob = status === 'A' ? { exists: false, text: null } : (baseBlobCache.get(rel) ?? { exists: false, text: null });
     const afterBlob = status === 'D'
       ? { exists: false, text: null }
       : includeWorkingTree
         ? readWorkingTreeFile(repoRoot, rel)
-        : readGitBlob(repoRoot, headRes.sha, rel, env);
+        : (headBlobCache.get(rel) ?? { exists: false, text: null });
 
     const beforeNorm = normalizeSourceForDiff(rel, beforeBlob.text);
     const afterNorm = normalizeSourceForDiff(rel, afterBlob.text);

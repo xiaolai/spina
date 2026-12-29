@@ -279,7 +279,7 @@ const GROUP_ALIASES = Object.freeze({
   border: 'border',
   borders: 'border',
   shadow: 'shadow',
-  shadows: 'shadows',
+  shadows: 'shadow',
   elevation: 'shadow',
   elevations: 'shadow',
   motion: 'motion',
@@ -453,22 +453,24 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
  * Reports `NOT_APPLICABLE` when the repo has not opted into `dtcg-extended` or `[ui_spec]`
  * AND no competing token files or undeclared generator forks exist.
  */
-export function checkSingleTokenSot(repoRoot, config, { inventory = null, existingLock = null } = {}) {
+export function checkSingleTokenSot(repoRoot, config, { inventory = null, existingLock = null, precomputedCompCheck = null } = {}) {
   const errors = [];
   const duplicates = [];
   const undeclaredForks = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
   const declaredEntries = getDeclaredCompilerEntries(config);
 
-  let lockObj = existingLock;
-  if (!lockObj && Object.keys(getDeclaredCompilers(config)).length > 0) {
-    const loaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
-    if (!loaded.ok) errors.push(`INV_SINGLE_TOKEN_SOT: ${loaded.error}`);
-    else lockObj = loaded.value;
+  let compCheck = precomputedCompCheck;
+  if (!compCheck) {
+    let lockObj = existingLock;
+    if (!lockObj && Object.keys(getDeclaredCompilers(config)).length > 0) {
+      const loaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+      if (!loaded.ok) errors.push(`INV_SINGLE_TOKEN_SOT: ${loaded.error}`);
+      else lockObj = loaded.value;
+    }
+    // 1. Validate registered [ui_spec.compilers.<id>] entries, inputs, and outputs against spina.lock.
+    compCheck = verifyUiSpecCompilersAgainstLock(repoRoot, config, lockObj);
   }
-
-  // 1. Validate registered [ui_spec.compilers.<id>] entries, inputs, and outputs against spina.lock.
-  const compCheck = verifyUiSpecCompilersAgainstLock(repoRoot, config, lockObj);
   errors.push(...compCheck.errors);
   const verifiedCompilerOutputs = compCheck.verifiedOutputs;
 

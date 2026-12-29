@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Spina v0.5.0 CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
+ * Spina CLI — Day-1 Contract, Codegen, Lifecycle & Guard Kit (Decision #398).
  * Declarative noun-verb command table. Zero runtime dependencies in shipped apps;
  * bundles pure-JS TypeScript 5.9.3 parser (Apache-2.0) for static AST consumption checks. Zero `--skip-*` flags.
  */
@@ -76,7 +76,7 @@ const COMMANDS = {
   },
   gate: {
     sub: {
-      run: { flags: { '--run-renderers': 'runRenderers', '--run-evidence': 'runEvidence', '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode', '--receipt': 'receipt', '--renderer-receipts': 'rendererReceipts', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
+      run: { flags: { '--run-renderers': 'runRenderers', '--run-evidence': 'runEvidence', '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode', '--base': 'base', '--head': 'head', '--receipt': 'receipt', '--renderer-receipts': 'rendererReceipts', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
       diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head', '--mode': 'mode' }, positional: 'none' },
       'install-hooks': { flags: { '--pre-commit': 'preCommit', '--pre-push': 'prePush', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
       'init-ci': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--provider': 'provider' }, positional: 'none' },
@@ -85,7 +85,7 @@ const COMMANDS = {
   abi: {
     sub: {
       build: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--platforms': 'platforms' }, positional: 'none' },
-      verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--require': 'require' }, positional: 'none' },
     },
   },
   evidence: {
@@ -126,10 +126,10 @@ Usage:
   spina upgrade [--check] [--dry-run] [--pin] [--dir <p>] [--json]
   spina doctor [--dir <p>] [--json]
   spina status [--dir <p>] [--json]
-  spina gate run [--mode dev|release] [--run-renderers] [--run-evidence] [--renderer-receipts <file>] [--evidence-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
+  spina gate run [--mode dev|release] [--base <ref>] [--head <ref>] [--run-renderers] [--run-evidence] [--renderer-receipts <file>] [--evidence-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
   spina ledger [--limit <N>] [--dir <p>] [--json]
   spina evidence status [--evidence-receipts <file>] [--dir <p>] [--json]
-  spina abi build [--platforms <csv>] | verify [--dir <p>] [--json]
+  spina abi build [--platforms <csv>] | verify [--require <csv>] [--dir <p>] [--json]
   spina review-snapshot [--mode dev|release] [--dir <p>] [--out <file>] [--open] [--json]
   spina --version | -v  |  spina --help | -h`);
 }
@@ -270,16 +270,17 @@ function main() {
     if (mode === 'release' && opts.changedOnly) { failUsage('--changed-only is forbidden in --mode release (release checks stay full-repo fail-closed)', opts.json); return; }
     if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
     if (opts.changedOnly && opts.receipt) { failUsage('--receipt cannot be combined with --changed-only (scoped checks cannot emit full-repo receipts)', opts.json); return; }
+    const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     const res = runCheck(dir, {
       mode,
       changedOnly: Boolean(opts.changedOnly),
       base: opts.base ?? null,
       head: opts.head ?? 'HEAD',
+      only: onlySet,
       evidenceReceiptsPath: opts.evidenceReceipts ?? null,
       receiptsPath: opts.receipts ?? null,
       faberEvidencePath: opts.faberEvidence ?? null,
     });
-    const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     if (onlySet) {
       for (const [k, v] of Object.entries(res.invariants)) {
         if (!onlySet.has(k)) res.invariants[k] = { ...v, display_status: 'NOT_REQUESTED' };
@@ -452,7 +453,7 @@ function main() {
   if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin) }); emit(fullCmd, opts, res, () => console.log(`OK upgrade (${res.mode})`)); return; }
   if (fullCmd === 'doctor') { const res = runDoctor(dir); emit(fullCmd, opts, res, () => console.log(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
   if (fullCmd === 'status') { const res = runStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status} coverage=${res.coverage.mode}(strict=${res.coverage.strict_coverage})`)); return; }
-  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', receiptPath: opts.receipt ?? null, runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: opts.rendererReceipts ?? null, runEvidence: Boolean(opts.runEvidence), evidenceReceiptsPath: opts.evidenceReceipts ?? null }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
+  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', base: opts.base ?? null, head: opts.head ?? 'HEAD', receiptPath: opts.receipt ?? null, runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: opts.rendererReceipts ?? null, runEvidence: Boolean(opts.runEvidence), evidenceReceiptsPath: opts.evidenceReceipts ?? null }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
   if (fullCmd === 'gate diff') {
     if (!opts.base) { failUsage('spina gate diff requires --base <ref>', opts.json); return; }
     const res = runGateDiff(dir, { base: opts.base, head: opts.head ?? 'HEAD', mode: opts.mode ?? 'dev' });
@@ -491,7 +492,8 @@ function main() {
     return;
   }
   if (fullCmd === 'abi verify') {
-    const res = verifyAbi(dir);
+    const requirePlatforms = opts.require ? opts.require.split(',').map((s) => s.trim()).filter(Boolean) : null;
+    const res = verifyAbi(dir, { requirePlatforms });
     emit(fullCmd, opts, res, () => console.log(`OK abi verify [${res.verified.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}]`));
     return;
   }

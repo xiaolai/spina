@@ -40,10 +40,12 @@ export function runCheck(repoRoot, {
   changedOnly = false,
   base = null,
   head = 'HEAD',
+  only = null,
   evidenceReceiptsPath = null,
   receiptsPath = null,
   faberEvidencePath = null,
   skipEvidence = false,
+  _ctx = null,
 } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
     return {
@@ -74,7 +76,7 @@ export function runCheck(repoRoot, {
     };
   }
 
-  const cfgResult = loadSpinaConfig(repoRoot);
+  const cfgResult = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot);
   if (!cfgResult.ok) {
     return {
       ok: false,
@@ -92,7 +94,7 @@ export function runCheck(repoRoot, {
   let impact = null;
   let requiredSet = null;
   if (changedOnly) {
-    impact = runImpact(repoRoot, { base, head: 'HEAD', includeWorkingTree: true });
+    impact = runImpact(repoRoot, { base, head, includeWorkingTree: head === 'HEAD' });
     if (!impact.ok) {
       return {
         ok: false,
@@ -108,21 +110,33 @@ export function runCheck(repoRoot, {
     }
     requiredSet = new Set(impact.required_invariants);
   }
+  const onlySet = only instanceof Set && only.size > 0
+    ? only
+    : (Array.isArray(only) && only.length > 0 ? new Set(only) : null);
+  if (onlySet) {
+    requiredSet = requiredSet
+      ? new Set([...requiredSet].filter((inv) => onlySet.has(inv)))
+      : new Set(onlySet);
+  }
 
   const need = (inv) => !requiredSet || requiredSet.has(inv);
-  const skipResult = (inv) => ({
+  const skipResult = (inv, reason = 'outside changed-only impact scope') => ({
     invariant: inv,
     ok: true,
     verdict: 'NOT_APPLICABLE',
-    skipped_reason: 'outside changed-only impact scope',
+    skipped_reason: onlySet && !onlySet.has(inv) ? 'not requested by --only' : reason,
     errors: [],
   });
 
   // Single repository inventory shared across all active guards.
   const anyActive = ALL_INVARIANT_IDS.some(need);
-  const inventory = anyActive ? inventoryRepo(repoRoot) : null;
-  const cleanGen = need('INV_SPINA_CLEAN_GEN') ? checkCleanGen(repoRoot, config, null, inventory) : null;
-  const singleTokenSot = need('INV_SINGLE_TOKEN_SOT') ? checkSingleTokenSot(repoRoot, config, { inventory }) : skipResult('INV_SINGLE_TOKEN_SOT');
+  const inventory = anyActive ? (_ctx?.inventory ?? inventoryRepo(repoRoot)) : null;
+  if (_ctx && inventory && !_ctx.inventory) _ctx.inventory = inventory;
+  const cleanGen = need('INV_SPINA_CLEAN_GEN') ? checkCleanGen(repoRoot, config, _ctx?.bundle ?? null, inventory) : null;
+  if (_ctx && cleanGen?.bundle && !_ctx.bundle) _ctx.bundle = cleanGen.bundle;
+  const singleTokenSot = need('INV_SINGLE_TOKEN_SOT')
+    ? checkSingleTokenSot(repoRoot, config, { inventory, precomputedCompCheck: cleanGen?.compCheck ?? null })
+    : skipResult('INV_SINGLE_TOKEN_SOT');
   const oneOwner = need('INV_ONE_OWNER_RATCHET') ? checkOneOwnerRatchet(repoRoot, config, { mode, inventory }) : skipResult('INV_ONE_OWNER_RATCHET');
   const rtWiring = need('INV_RT_AND_WIRING_ISOLATION') ? checkRtAndWiringIsolation(repoRoot, config, { inventory }) : skipResult('INV_RT_AND_WIRING_ISOLATION');
   const boundary = need('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP') ? checkPlatformBoundary(repoRoot, config, { mode, inventory }) : skipResult('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
@@ -131,53 +145,66 @@ export function runCheck(repoRoot, {
   const consumption = need('INV_CONTRACT_CONSUMPTION') ? checkConsumption(repoRoot, config, { mode, inventory }) : skipResult('INV_CONTRACT_CONSUMPTION');
 
   // Phase 1 UI/UX bookkeeping invariants (strictly opt-in via [ownership] / [journal]).
-  const needOwn = need('INV_UI_OWNERSHIP_COMPLETE') || (Boolean(config.journal?.enabled && base) && need('INV_UI_CHANGE_ACCOUNTED'));
+  const needOwnInv = need('INV_UI_OWNERSHIP_COMPLETE');
+  const needJournalInv = need('INV_JOURNAL_APPEND_ONLY');
+  const needAccountedInv = need('INV_UI_CHANGE_ACCOUNTED');
+  const needWaiverInv = need('INV_NO_FAKE_WAIVER');
+  const needOwn = needOwnInv || (Boolean(config.journal?.enabled && base) && (needAccountedInv || needWaiverInv));
   const ownershipGraph = (needOwn && (config.ownership?.enabled || config.journal?.enabled))
     ? buildOwnershipGraph(repoRoot, config, { mode, inventory })
     : null;
-  const ownershipRes = config.ownership?.enabled && ownershipGraph
-    ? {
-        invariant: 'INV_UI_OWNERSHIP_COMPLETE',
-        ok: ownershipGraph.ok,
-        verdict: ownershipGraph.ok ? 'PASS' : 'FAIL',
-        surface_roots: ownershipGraph.surface_roots,
-        shared_ui_roots: ownershipGraph.shared_ui_roots,
-        fanout_cap: ownershipGraph.fanout_cap,
-        counts: ownershipGraph.counts,
-        unmapped_files: ownershipGraph.unmapped_files,
-        orphan_ui_files: ownershipGraph.orphan_ui_files,
-        unmapped_tokens: ownershipGraph.unmapped_tokens,
-        unmapped_i18n_keys: ownershipGraph.unmapped_i18n_keys,
-        unmapped_routes: ownershipGraph.unmapped_routes,
-        warnings: ownershipGraph.warnings,
-        errors: ownershipGraph.errors,
-      }
-    : checkOwnership(repoRoot, config, { mode, inventory });
-  const journalAppendRes = checkJournalAppendOnly(repoRoot, config, { base, head, includeWorkingTree: mode === 'dev' });
-  const classifyRes = (config.journal?.enabled && base)
+  const ownershipRes = !needOwnInv
+    ? skipResult('INV_UI_OWNERSHIP_COMPLETE')
+    : (config.ownership?.enabled && ownershipGraph
+        ? {
+            invariant: 'INV_UI_OWNERSHIP_COMPLETE',
+            ok: ownershipGraph.ok,
+            verdict: ownershipGraph.ok ? 'PASS' : 'FAIL',
+            surface_roots: ownershipGraph.surface_roots,
+            shared_ui_roots: ownershipGraph.shared_ui_roots,
+            fanout_cap: ownershipGraph.fanout_cap,
+            counts: ownershipGraph.counts,
+            unmapped_files: ownershipGraph.unmapped_files,
+            orphan_ui_files: ownershipGraph.orphan_ui_files,
+            unmapped_tokens: ownershipGraph.unmapped_tokens,
+            unmapped_i18n_keys: ownershipGraph.unmapped_i18n_keys,
+            unmapped_routes: ownershipGraph.unmapped_routes,
+            warnings: ownershipGraph.warnings,
+            errors: ownershipGraph.errors,
+          }
+        : checkOwnership(repoRoot, config, { mode, inventory }));
+  const journalAppendLoaded = (needJournalInv || (config.journal?.enabled && (needAccountedInv || needWaiverInv)))
+    ? checkJournalAppendOnly(repoRoot, config, { base, head, mode, includeWorkingTree: mode === 'dev' })
+    : null;
+  const journalAppendRes = needJournalInv ? journalAppendLoaded : skipResult('INV_JOURNAL_APPEND_ONLY');
+  const classifyRes = (config.journal?.enabled && base && (needAccountedInv || needWaiverInv))
     ? runClassify(repoRoot, config, { base, head, includeWorkingTree: mode === 'dev', ownershipGraph, inventory })
     : null;
-  const uiAccountedRes = checkUiChangeAccounted(repoRoot, config, {
-    base,
-    head,
-    includeWorkingTree: mode === 'dev',
-    mode,
-    classification: classifyRes,
-    addedJournalPaths: journalAppendRes.added,
-    journalEvents: journalAppendRes.events,
-    receiptsPath: receiptsPath ?? evidenceReceiptsPath,
-    faberEvidencePath,
-    ownershipGraph,
-  });
-  const noFakeWaiverRes = checkNoFakeWaiver(repoRoot, config, {
-    base,
-    head,
-    journalEvents: journalAppendRes.events,
-    addedJournalPaths: journalAppendRes.added,
-    diffFacts: classifyRes?.diff_facts ?? null,
-    ownershipGraph,
-    mode,
-  });
+  const uiAccountedRes = needAccountedInv
+    ? checkUiChangeAccounted(repoRoot, config, {
+        base,
+        head,
+        includeWorkingTree: mode === 'dev',
+        mode,
+        classification: classifyRes,
+        addedJournalPaths: journalAppendLoaded?.added ?? null,
+        journalEvents: journalAppendLoaded?.events ?? null,
+        receiptsPath: receiptsPath ?? evidenceReceiptsPath,
+        faberEvidencePath,
+        ownershipGraph,
+      })
+    : skipResult('INV_UI_CHANGE_ACCOUNTED');
+  const noFakeWaiverRes = needWaiverInv
+    ? checkNoFakeWaiver(repoRoot, config, {
+        base,
+        head,
+        journalEvents: journalAppendLoaded?.events ?? null,
+        addedJournalPaths: journalAppendLoaded?.added ?? null,
+        diffFacts: classifyRes?.diff_facts ?? null,
+        ownershipGraph,
+        mode,
+      })
+    : skipResult('INV_NO_FAKE_WAIVER');
 
   const invariantResults = {
     INV_SPINA_CLEAN_GEN: cleanGen
@@ -198,7 +225,7 @@ export function runCheck(repoRoot, {
 
   let evidenceRes = null;
   if (!skipEvidence) {
-    if (!changedOnly || Boolean(evidenceReceiptsPath) || requiredSet.has('INV_EVIDENCE_COVERAGE')) {
+    if (need('INV_EVIDENCE_COVERAGE') && (!changedOnly || Boolean(evidenceReceiptsPath) || requiredSet.has('INV_EVIDENCE_COVERAGE'))) {
       evidenceRes = runEvidence(repoRoot, config, {
         mode,
         execute: false,
@@ -220,10 +247,12 @@ export function runCheck(repoRoot, {
     }
   }
 
-  const matrix = changedOnly && requiredSet.size === 0 && !evidenceRes
+  const skipMatrix = (changedOnly && requiredSet.size === 0 && !evidenceRes)
+    || Boolean(onlySet && !onlySet.has('INV_NO_SILENT_SKIP'));
+  const matrix = skipMatrix
     ? {
         ok: true,
-        verdict: 'PASS',
+        verdict: onlySet && !onlySet.has('INV_NO_SILENT_SKIP') ? 'NOT_APPLICABLE' : 'PASS',
         verdictCode: 0,
         mode,
         toolchains_override_active: false,
@@ -239,14 +268,16 @@ export function runCheck(repoRoot, {
         platformsOverride: changedOnly ? impact.affected_platforms : null,
         includeCabi: changedOnly ? impact.abi_classification !== 'ABI_UNCHANGED' : true,
       });
-  invariantResults.INV_NO_SILENT_SKIP = {
-    invariant: 'INV_NO_SILENT_SKIP',
-    ok: matrix.ok,
-    verdict: matrix.verdict,
-    errors: matrix.errors,
-    warnings: matrix.warnings,
-    counts: matrix.counts,
-  };
+  invariantResults.INV_NO_SILENT_SKIP = (onlySet && !onlySet.has('INV_NO_SILENT_SKIP'))
+    ? skipResult('INV_NO_SILENT_SKIP')
+    : {
+        invariant: 'INV_NO_SILENT_SKIP',
+        ok: matrix.ok,
+        verdict: matrix.verdict,
+        errors: matrix.errors,
+        warnings: matrix.warnings,
+        counts: matrix.counts,
+      };
 
   const allErrors = Object.values(invariantResults).flatMap((r) => r.errors ?? []);
   const ok = Object.values(invariantResults).every((r) => r.ok);

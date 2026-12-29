@@ -13,7 +13,7 @@ const ETS_EXT_RE = /\.ets$/i;
 
 let cachedTs = null;
 
-function loadTs() {
+export function loadTs() {
   if (!cachedTs) cachedTs = require('./vendor/typescript.cjs');
   return cachedTs;
 }

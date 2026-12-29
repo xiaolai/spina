@@ -456,7 +456,7 @@ function collectJournalMutations(repoRoot, dirRel, { base, head = 'HEAD', includ
 }
 
 /** Check INV_JOURNAL_APPEND_ONLY (immutable history + valid schema + unique idempotency keys). */
-export function checkJournalAppendOnly(repoRoot, config, { base = null, head = 'HEAD', includeWorkingTree = false, today = new Date().toISOString().slice(0, 10) } = {}) {
+export function checkJournalAppendOnly(repoRoot, config, { base = null, head = 'HEAD', includeWorkingTree = false, mode = 'dev', today = new Date().toISOString().slice(0, 10) } = {}) {
   if (!config?.journal?.enabled) {
     return {
       invariant: 'INV_JOURNAL_APPEND_ONLY',
@@ -471,9 +471,12 @@ export function checkJournalAppendOnly(repoRoot, config, { base = null, head = '
     };
   }
   const dirRel = journalRelDir(config);
+  const errors = [];
+  if (!base && (mode === 'release' || Boolean(config.journal.strict))) {
+    errors.push('INV_JOURNAL_APPEND_ONLY: --base <ref> is required when [journal] is enabled in release or strict mode');
+  }
   const mut = collectJournalMutations(repoRoot, dirRel, { base, head, includeWorkingTree });
   const loaded = loadJournalEvents(repoRoot, config, { today });
-  const errors = [];
   if (!mut.ok) errors.push(`INV_JOURNAL_APPEND_ONLY: ${mut.error}`);
   for (const f of mut.modified) {
     errors.push(`INV_JOURNAL_APPEND_ONLY: historical journal event modified: "${f}" (events are immutable)`);
@@ -543,6 +546,9 @@ export function checkNoFakeWaiver(repoRoot, config, {
   }
   const errors = [];
   const violations = [];
+  if (config?.journal?.enabled && !base && commitMessages === null && (mode === 'release' || Boolean(config.journal.strict))) {
+    errors.push('INV_NO_FAKE_WAIVER: --base <ref> is required when [journal] is enabled in release or strict mode (commit trailer check cannot be skipped)');
+  }
   const msgs = commitMessages !== null ? { ok: true, messages: commitMessages } : collectCommitMessages(repoRoot, base, head);
   let hasTrailer = 0;
   if (!msgs.ok) {
@@ -622,6 +628,7 @@ export function projectJournal(repoRoot, config, {
   events = null,
   receiptsPath = null,
   faberEvidencePath = null,
+  strict = null,
   now = new Date(),
   writeCache = false,
 } = {}) {
@@ -632,15 +639,16 @@ export function projectJournal(repoRoot, config, {
   const sorted = [...evList].sort((a, b) => cmpCodeUnit(a.event_id ?? '', b.event_id ?? ''));
   const evidenceIdx = loadExternalEvidenceDigests({ receiptsPath, faberEvidencePath });
   const errors = [...loaded.errors, ...evidenceIdx.errors];
+  const strictProofs = strict === null ? Boolean(config?.journal?.strict) : Boolean(strict);
 
   const uiChanges = sorted.filter((e) => e.kind === 'ui_change');
   const closures = sorted.filter((e) => e.kind === 'platform_closure');
   const variances = sorted.filter((e) => e.kind === 'platform_variance');
   const refactors = sorted.filter((e) => e.kind === 'refactor_verified');
 
-  // Verify every refactor_verified event against external receipts/evidence if supplied.
+  // Verify every refactor_verified event against external receipts/evidence (fails closed when strict or supplied).
   for (const rf of refactors) {
-    const check = verifyRefactorEventProofs(rf, evidenceIdx, { strict: false });
+    const check = verifyRefactorEventProofs(rf, evidenceIdx, { strict: strictProofs });
     if (!check.ok) errors.push(`${rf.event_id}: ${check.error}`);
   }
 
@@ -649,7 +657,6 @@ export function projectJournal(repoRoot, config, {
   );
   const openObligations = [];
   const closedObligations = [];
-  const missingViewEvidence = [];
   const missingVisualProofs = [];
 
   for (const ev of uiChanges) {
@@ -751,9 +758,8 @@ export function projectJournal(repoRoot, config, {
 
   const eventsStatus = Object.fromEntries(
     uiChanges.map((ev) => {
-      const req = Array.isArray(ev.required_platforms) ? ev.required_platforms : [];
-      const openPlats = openObligations.filter((o) => o.event_id === ev.event_id).map((o) => o.platform);
-      return [ev.event_id, { status: req.length === 0 || openPlats.length === 0 ? 'CLOSED' : 'OPEN', open_platforms: openPlats }];
+      const openPlats = [...new Set(openObligations.filter((o) => o.event_id === ev.event_id).map((o) => o.platform))].sort(cmpCodeUnit);
+      return [ev.event_id, { status: openPlats.length === 0 ? 'CLOSED' : 'OPEN', open_platforms: openPlats }];
     }),
   );
 
@@ -771,7 +777,6 @@ export function projectJournal(repoRoot, config, {
       overdue_obligations: openObligations.filter((o) => o.overdue).length,
       expiring_variances: expiringVariances.length,
       expired_variances: expiredVariances.length,
-      missing_view_evidence: missingViewEvidence.length,
       missing_visual_proofs: missingVisualProofs.length,
     },
     events_status: eventsStatus,
@@ -780,7 +785,6 @@ export function projectJournal(repoRoot, config, {
     by_platform: byPlatform,
     expiring_variances: expiringVariances,
     expired_variances: expiredVariances,
-    missing_view_evidence: missingViewEvidence,
     missing_visual_proofs: missingVisualProofs,
     errors,
   };
@@ -822,6 +826,15 @@ export function checkUiChangeAccounted(repoRoot, config, {
     };
   }
   if (!base) {
+    if (mode === 'release' || Boolean(config.journal.strict)) {
+      return {
+        invariant: 'INV_UI_CHANGE_ACCOUNTED',
+        ok: false,
+        verdict: 'FAIL',
+        unaccounted: [],
+        errors: ['INV_UI_CHANGE_ACCOUNTED: --base <ref> is required when [journal] is enabled in release or strict mode'],
+      };
+    }
     return {
       invariant: 'INV_UI_CHANGE_ACCOUNTED',
       ok: true,
@@ -849,7 +862,10 @@ export function checkUiChangeAccounted(repoRoot, config, {
     const hasUiChange = newEvents.some((ev) => {
       if (ev.kind !== 'ui_change') return false;
       if (!ev.capability_ids.includes(obl.capability_id)) return false;
-      const covered = new Set(Array.isArray(ev.required_platforms) ? ev.required_platforms : []);
+      const capPlats = isPlainObject(ev.required_by_capability)
+        ? ev.required_by_capability[obl.capability_id]
+        : ev.required_platforms;
+      const covered = new Set(Array.isArray(capPlats) ? capPlats : []);
       return obl.required_platforms.every((p) => covered.has(p));
     }) ? 1 : 0;
     const hasValidVariance = newEvents.some((ev) => {
@@ -910,7 +926,17 @@ export function recordJournalEvent(repoRoot, config, {
   const cls = runClassify(repoRoot, config, { base, head, includeWorkingTree });
   if (!cls.ok) return { ok: false, errors: cls.errors };
 
+  const SLA_TIER_RANK = { 'P0-MVP': 0, 'P1-Consumer': 1, 'P2-Polish': 2 };
   const primary = cls.obligations[0] ?? null;
+  const strictestTier = cls.obligations.length > 0
+    ? cls.obligations.reduce((best, o) => {
+        const t = o.tier ?? 'P1-Consumer';
+        return (SLA_TIER_RANK[t] ?? 1) < (SLA_TIER_RANK[best] ?? 1) ? t : best;
+      }, cls.obligations[0].tier ?? 'P1-Consumer')
+    : 'P1-Consumer';
+  const unionTax = cls.obligations.length > 0
+    ? [...new Set(cls.obligations.flatMap((o) => o.taxonomy ?? []))].sort(cmpCodeUnit)
+    : ['flow_interaction'];
   const resolvedCaps = capabilityIds?.length
     ? [...new Set(capabilityIds)].sort(cmpCodeUnit)
     : (cls.obligations.length > 0 ? [...new Set(cls.obligations.map((o) => o.capability_id))].sort(cmpCodeUnit) : ['DESIGN_SYSTEM']);
@@ -918,8 +944,8 @@ export function recordJournalEvent(repoRoot, config, {
     ? [...new Set(originPlatforms)].sort(cmpCodeUnit)
     : (cls.changed_platforms.length > 0 ? cls.changed_platforms : [config.platforms[0]]);
   const resolvedTax = kind === 'platform_variance'
-    ? [...new Set([...(primary?.taxonomy ?? ['visual_tokens']), 'platform_variance'])].sort(cmpCodeUnit)
-    : (primary?.taxonomy ?? ['flow_interaction']);
+    ? [...new Set([...(cls.obligations.length > 0 ? unionTax : ['visual_tokens']), 'platform_variance'])].sort(cmpCodeUnit)
+    : unionTax;
   const inputFiles = cls.diff_facts?.changed_files ?? [];
   const inputBlobs = hashInputBlobs(repoRoot, inputFiles);
   const nowDate = now instanceof Date ? now : new Date(now);
@@ -939,7 +965,7 @@ export function recordJournalEvent(repoRoot, config, {
     return { ok: true, idempotent_skip: true, event: dup, path: dup._path, errors: [] };
   }
 
-  const tier = primary?.tier ?? 'P1-Consumer';
+  const tier = strictestTier;
   const dueAt = new Date(nowDate.getTime() + resolveSlaDays(tier, config) * 86400000).toISOString();
   const reqPlats = [...new Set(cls.obligations.flatMap((o) => o.required_platforms))].sort(cmpCodeUnit);
   const autoExempt = Object.assign({}, ...cls.obligations.map((o) => o.auto_exempt_platforms ?? {}));
@@ -1033,12 +1059,22 @@ export function runDrift(repoRoot, config, {
 
   const wipBreaches = [];
   for (const [plat, info] of Object.entries(proj.by_platform)) {
-    const maxOpen = resolveMaxOpen('P1-Consumer', config);
-    if (info.wip_count > maxOpen) {
-      wipBreaches.push({ platform: plat, wip_count: info.wip_count, max_open: maxOpen });
+    const countsByTier = new Map();
+    for (const o of info.open_obligations) {
+      const t = o.sla_tier ?? 'P1-Consumer';
+      countsByTier.set(t, (countsByTier.get(t) ?? 0) + 1);
+    }
+    for (const [tier, count] of [...countsByTier.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+      const maxOpen = resolveMaxOpen(tier, config);
+      if (count > maxOpen) {
+        wipBreaches.push({ platform: plat, sla_tier: tier, wip_count: count, max_open: maxOpen });
+      }
     }
   }
   if (mode === 'release') {
+    for (const b of wipBreaches) {
+      errors.push(`INV_WIP_BREACH: ${b.sla_tier} open obligations on "${b.platform}" (${b.wip_count} > ${b.max_open})`);
+    }
     for (const o of proj.open_obligations) {
       if (o.overdue && (o.sla_tier === 'P0-MVP' || o.sla_tier === 'P1-Consumer')) {
         errors.push(`INV_SLA_OVERDUE: overdue ${o.sla_tier} obligation "${o.event_id}" on "${o.platform}" (${o.capability_id})`);
@@ -1057,7 +1093,6 @@ export function runDrift(repoRoot, config, {
     wip_breaches: wipBreaches,
     expiring_variances: proj.expiring_variances,
     expired_variances: proj.expired_variances,
-    missing_view_evidence: proj.missing_view_evidence,
     missing_visual_proofs: proj.missing_visual_proofs,
   };
 

@@ -226,6 +226,22 @@ export function resolvePaths(config) {
   return { ...DEFAULT_PATHS, ...(config?.paths ?? {}) };
 }
 
+export function managedOutputDirs(config) {
+  const p = resolvePaths(config);
+  return [
+    `${p.web}/generated/`,
+    `${p.apple}/Generated/`,
+    `${p.android}/generated/`,
+    `${p.harmony}/generated/`,
+    `${p.windows}/Generated/`,
+    `${p.linux}/generated/`,
+    `${p.tui}/generated/`,
+    `${p.core}/generated/`,
+    `${p.core}/include/`,
+    `${p.daemon}/internal/generated/`,
+  ];
+}
+
 export function isManagedOutputPath(normRel, config = null) {
   if (normRel.startsWith('generated/') && MANAGED_OUTPUT_RE.test(normRel)) return true;
   const p = resolvePaths(config);

@@ -22,7 +22,7 @@ import {
   resolvePaths,
 } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo } from './hash.mjs';
-import { extractJsAstFacts, isDeclarationFile, isJsAstPath } from './js-ast.mjs';
+import { extractJsAstFacts, isDeclarationFile, isJsAstPath, loadTs } from './js-ast.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
 const CAP_ID_RE = /^[A-Z][A-Z0-9_-]{1,63}$/;
@@ -141,7 +141,7 @@ function flattenI18nLeafKeys(doc, prefix = '', out = []) {
   return out;
 }
 
-function validateCapabilityManifest(doc, rel, config, errors) {
+export function validateCapabilityManifest(doc, rel, config, errors) {
   const push = (msg) => errors.push(`INV_UI_OWNERSHIP_COMPLETE (${rel}): ${msg}`);
   if (!isPlainObject(doc)) { push('manifest must be a JSON object'); return null; }
   if (doc.schema_version !== 1) push(`schema_version must be 1 (got ${JSON.stringify(doc.schema_version)})`);
@@ -389,7 +389,7 @@ export function tokenOwnedByGroup(tokenKey, groupSpec) {
 function buildWorkspacePackageMap(repoRoot, relFileSet) {
   const pkgMap = new Map();
   for (const rel of relFileSet) {
-    if (!rel.endsWith('/package.json') || rel.includes('/node_modules/')) continue;
+    if ((rel !== 'package.json' && !rel.endsWith('/package.json')) || rel.includes('/node_modules/')) continue;
     const abs = path.join(repoRoot, rel);
     const loaded = readJsonSafe(abs, rel);
     if (!loaded.ok || typeof loaded.value.name !== 'string') continue;
@@ -397,6 +397,88 @@ function buildWorkspacePackageMap(repoRoot, relFileSet) {
     pkgMap.set(loaded.value.name, { dir, pkg: loaded.value });
   }
   return pkgMap;
+}
+
+/** Load `compilerOptions.paths` / `baseUrl` from tsconfig.json files (supports JSONC & single-hop relative extends). */
+function buildTsconfigAliasList(repoRoot, relFileSet) {
+  const tsconfigRels = [...relFileSet]
+    .filter((rel) => (rel === 'tsconfig.json' || rel.endsWith('/tsconfig.json')) && !rel.includes('/node_modules/'))
+    .sort((a, b) => b.length - a.length || cmpCodeUnit(a, b));
+  if (tsconfigRels.length === 0) return [];
+  const ts = loadTs();
+  const readCfg = (rel, depth = 0) => {
+    if (depth > 3) return null;
+    try {
+      const raw = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+      const parsed = ts.parseConfigFileTextToJson(rel, raw);
+      if (parsed.error || !isPlainObject(parsed.config)) return null;
+      const cfg = parsed.config;
+      const dir = path.posix.dirname(rel);
+      const co = isPlainObject(cfg.compilerOptions) ? cfg.compilerOptions : {};
+      let baseUrl = typeof co.baseUrl === 'string' ? co.baseUrl : null;
+      let paths = isPlainObject(co.paths) ? co.paths : null;
+      if ((!paths || baseUrl === null) && typeof cfg.extends === 'string' && cfg.extends.startsWith('.')) {
+        let extRel = normPosix(path.posix.join(dir, cfg.extends));
+        if (!extRel.endsWith('.json') && relFileSet.has(`${extRel}.json`)) extRel = `${extRel}.json`;
+        if (relFileSet.has(extRel)) {
+          const parent = readCfg(extRel, depth + 1);
+          if (parent) {
+            if (!paths && parent.paths) paths = parent.paths;
+            if (baseUrl === null && parent.baseUrl !== null) {
+              const pDir = path.posix.dirname(extRel);
+              baseUrl = path.posix.relative(dir === '.' ? '.' : dir, path.posix.join(pDir, parent.baseUrl)) || '.';
+            }
+          }
+        }
+      }
+      return { dir, baseUrl, paths };
+    } catch {
+      return null;
+    }
+  };
+  const out = [];
+  for (const rel of tsconfigRels) {
+    const info = readCfg(rel, 0);
+    if (info && (info.paths || info.baseUrl !== null)) out.push(info);
+  }
+  return out;
+}
+
+function resolveTsconfigAlias(fromRel, spec, relFileSet, tsConfigs) {
+  if (!tsConfigs || tsConfigs.length === 0) return null;
+  for (const cfg of tsConfigs) {
+    const prefix = cfg.dir === '.' ? '' : `${cfg.dir}/`;
+    if (prefix && !fromRel.startsWith(prefix)) continue;
+    const baseDir = cfg.baseUrl !== null ? normPosix(path.posix.join(cfg.dir, cfg.baseUrl)) : cfg.dir;
+    if (cfg.paths) {
+      for (const [pat, targets] of Object.entries(cfg.paths)) {
+        if (!Array.isArray(targets)) continue;
+        let matchedMid = null;
+        if (pat === spec) {
+          matchedMid = '';
+        } else if (pat.includes('*')) {
+          const star = pat.indexOf('*');
+          const pre = pat.slice(0, star);
+          const suf = pat.slice(star + 1);
+          if (spec.startsWith(pre) && spec.endsWith(suf) && spec.length >= pre.length + suf.length) {
+            matchedMid = spec.slice(pre.length, suf ? spec.length - suf.length : spec.length);
+          }
+        }
+        if (matchedMid === null) continue;
+        for (const t of targets) {
+          if (typeof t !== 'string') continue;
+          const mapped = t.includes('*') ? t.replace('*', matchedMid) : t;
+          const hit = tryResolveCandidate(path.posix.join(baseDir, mapped), relFileSet);
+          if (hit) return hit;
+        }
+      }
+    }
+    if (cfg.baseUrl !== null) {
+      const hit = tryResolveCandidate(path.posix.join(baseDir, spec), relFileSet);
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
 function tryResolveCandidate(baseRel, relFileSet) {
@@ -428,13 +510,15 @@ function tryResolveExportTarget(dir, targetRel, relFileSet) {
   return null;
 }
 
-function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap) {
+function resolveImportSpecifier(fromRel, spec, relFileSet, pkgMap, tsConfigs = []) {
   if (typeof spec !== 'string' || !spec) return null;
   if (spec.startsWith('./') || spec.startsWith('../')) {
     const target = path.posix.join(path.posix.dirname(fromRel), spec);
     return tryResolveCandidate(target, relFileSet);
   }
   if (spec.startsWith('/') || spec.startsWith('node:')) return null;
+  const aliasHit = resolveTsconfigAlias(fromRel, spec, relFileSet, tsConfigs);
+  if (aliasHit) return aliasHit;
   // Workspace package lookup (handles `@scope/name` and `@scope/name/subpath`).
   const parts = spec.split('/');
   const pkgName = spec.startsWith('@') && parts.length >= 2 ? `${parts[0]}/${parts[1]}` : parts[0];
@@ -556,7 +640,9 @@ function extractCssImports(raw) {
  */
 export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], directCapMap = new Map(), allRepoFiles = null } = {}) {
   const relFileSet = new Set(relFiles);
-  const pkgMap = buildWorkspacePackageMap(repoRoot, allRepoFiles ? new Set(allRepoFiles) : relFileSet);
+  const allFileSet = allRepoFiles ? new Set(allRepoFiles) : relFileSet;
+  const pkgMap = buildWorkspacePackageMap(repoRoot, allFileSet);
+  const tsConfigs = buildTsconfigAliasList(repoRoot, allFileSet);
   const reverseDeps = new Map();
   const forwardDeps = new Map();
   const importedByProd = new Set();
@@ -587,7 +673,7 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
     let targets = forwardDeps.get(rel);
     if (!targets) { targets = new Set(); forwardDeps.set(rel, targets); }
     for (const spec of specifiers) {
-      const resolved = resolveImportSpecifier(rel, spec, relFileSet, pkgMap);
+      const resolved = resolveImportSpecifier(rel, spec, relFileSet, pkgMap, tsConfigs);
       if (!resolved || resolved === rel) continue;
       targets.add(resolved);
       let rev = reverseDeps.get(resolved);

@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_PLATFORMS } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit } from './hash.mjs';
-import { computeIdempotencyKey, generateEventId } from './journal.mjs';
+import { computeIdempotencyKey, generateEventId, loadJournalEvents } from './journal.mjs';
+import { validateCapabilityManifest } from './ownership.mjs';
 import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 const INAPPLICABLE_STATUSES = new Set(['na', 'not_applicable', 'n/a', 'unsupported', 'inapplicable', 'excluded', 'none']);
@@ -64,6 +65,7 @@ function extractMochieCapabilities(doc) {
   if (!rawCaps) return { ok: false, error: 'Unrecognized mochie ledger format (expected capabilities array/object)' };
 
   const manifests = [];
+  const skippedInapplicable = [];
   const openDrifts = [];
   let sourceCells = 0;
   let emittedCells = 0;
@@ -113,7 +115,16 @@ function extractMochieCapabilities(doc) {
         openDrifts.push({ capability_id: id, platform: targetKey, status: st });
       }
     }
-    const finalPlats = applicable.length > 0 ? [...new Set(applicable)] : [];
+    const finalPlats = [...new Set(applicable)];
+    if (finalPlats.length === 0) {
+      skippedInapplicable.push({
+        id,
+        title: title.length >= 4 ? title : `${title} capability`,
+        inapplicable_platforms: inapplicablePlatforms,
+        auxiliary_surfaces: auxiliarySurfaces,
+      });
+      continue;
+    }
     manifests.push({
       schema_version: 1,
       id,
@@ -136,6 +147,7 @@ function extractMochieCapabilities(doc) {
     ok: true,
     source_caps: rawCaps.length,
     emitted_caps: manifests.length,
+    skipped_inapplicable: skippedInapplicable,
     source_cells: sourceCells,
     emitted_cells: emittedCells,
     shipped_cells: shippedCells,
@@ -187,14 +199,18 @@ export function runMigrate(repoRoot, {
   // Strict reconciliation invariant: zero dropped capabilities or cells.
   const seen = new Set();
   const dedupErrors = [];
+  const manifestErrors = [];
   for (const m of res.manifests) {
     if (seen.has(m.id)) dedupErrors.push(`Reconciliation failed: duplicate normalized capability id "${m.id}"`);
     seen.add(m.id);
+    validateCapabilityManifest(m, `${outDir}/${m.id}.json`, null, manifestErrors);
   }
+  const skippedCount = res.skipped_inapplicable.length;
   const reconciled = (
-    res.source_caps === res.emitted_caps
+    res.source_caps === res.emitted_caps + skippedCount
     && res.source_cells === res.emitted_cells
     && dedupErrors.length === 0
+    && manifestErrors.length === 0
   );
   if (!reconciled) {
     return {
@@ -202,18 +218,29 @@ export function runMigrate(repoRoot, {
       reconciled: false,
       source_caps: res.source_caps,
       emitted_caps: res.emitted_caps,
+      skipped_inapplicable: res.skipped_inapplicable,
       source_cells: res.source_cells,
       emitted_cells: res.emitted_cells,
       errors: [
         ...dedupErrors,
-        `Reconciliation mismatch: caps ${res.emitted_caps}/${res.source_caps}, cells ${res.emitted_cells}/${res.source_cells}`,
+        ...manifestErrors,
+        `Reconciliation mismatch: caps ${res.emitted_caps}+${skippedCount}/${res.source_caps}, cells ${res.emitted_cells}/${res.source_cells}`,
       ],
     };
   }
 
   const written = [];
   const baselineEvents = [];
+  let skippedExistingEvents = 0;
   const nowDate = now instanceof Date ? now : new Date(now);
+  const sourceName = fromMochieLedger ? 'mochie-ledger' : 'capability-ledger';
+  const existingKeys = new Set();
+  if (emitBaselineJournal) {
+    const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } });
+    for (const ev of existing.events) {
+      if (typeof ev.idempotency_key === 'string') existingKeys.add(ev.idempotency_key);
+    }
+  }
   // Build deterministic baseline ui_change events per capability with open drifts (preserving exact platform obligations).
   const driftsByCap = new Map();
   for (const d of res.open_drifts) {
@@ -224,31 +251,39 @@ export function runMigrate(repoRoot, {
   if (emitBaselineJournal) {
     for (const [capId, platSet] of [...driftsByCap.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
       const reqPlats = [...platSet].sort(cmpCodeUnit);
+      const originPlats = [reqPlats[0]];
+      const inputBlobs = { 'migration:source': sourceName };
+      const idempKey = computeIdempotencyKey({
+        kind: 'ui_change',
+        capability_ids: [capId],
+        origin_platforms: originPlats,
+        taxonomy: ['structure_layout'],
+        input_blobs: inputBlobs,
+      });
+      if (existingKeys.has(idempKey)) {
+        skippedExistingEvents++;
+        continue;
+      }
       const evId = generateEventId(nowDate);
       const ev = {
         schema_version: 1,
         event_id: evId,
-        idempotency_key: computeIdempotencyKey({
-          kind: 'ui_change',
-          capability_ids: [capId],
-          origin_platforms: ['web'],
-          taxonomy: ['structure_layout'],
-          input_blobs: { 'migration:source': fromMochieLedger ? 'mochie-ledger' : 'capability-ledger' },
-        }),
+        idempotency_key: idempKey,
         kind: 'ui_change',
         created_at: nowDate.toISOString(),
         origin_tree_sha: '0'.repeat(40),
-        origin_platforms: [reqPlats[0]],
+        origin_platforms: originPlats,
         capability_ids: [capId],
         taxonomy: ['structure_layout'],
         spec_refs: [],
         required_platforms: reqPlats,
         required_by_capability: { [capId]: reqPlats },
         auto_exempt_platforms: {},
-        input_blobs: {},
+        input_blobs: inputBlobs,
         summary: `Baseline open drift migrated for ${capId} (${reqPlats.join(', ')})`,
         sla_tier: 'P1-Consumer',
       };
+      existingKeys.add(idempKey);
       baselineEvents.push(ev);
     }
   }
@@ -260,7 +295,9 @@ export function runMigrate(repoRoot, {
     fs.mkdirSync(outAbs, { recursive: true });
     for (const m of res.manifests) {
       const target = path.join(outAbs, `${m.id}.json`);
-      writeFileAtomicExcl(target, JSON.stringify(m, null, 2) + '\n');
+      const nextContent = JSON.stringify(m, null, 2) + '\n';
+      if (fs.existsSync(target) && fs.readFileSync(target, 'utf8') === nextContent) continue;
+      writeFileAtomicExcl(target, nextContent);
       written.push(path.relative(repoRoot, target).split(path.sep).join('/'));
     }
     if (emitBaselineJournal && baselineEvents.length > 0) {
@@ -281,16 +318,18 @@ export function runMigrate(repoRoot, {
   return {
     ok: true,
     dry_run: !write,
-    source: fromMochieLedger ? 'mochie-ledger' : 'capability-ledger',
+    source: sourceName,
     reconciled: true,
     source_caps: res.source_caps,
     emitted_caps: res.emitted_caps,
+    skipped_inapplicable: res.skipped_inapplicable,
     source_cells: res.source_cells,
     emitted_cells: res.emitted_cells,
     shipped_cells: res.shipped_cells,
     open_drifts_count: res.open_drifts.length,
     open_drifts: res.open_drifts,
     baseline_events_count: baselineEvents.length,
+    skipped_existing_events: skippedExistingEvents,
     written_count: written.length,
     written,
     manifests_preview: write ? undefined : res.manifests.slice(0, 5),

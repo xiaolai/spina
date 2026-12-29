@@ -14,10 +14,12 @@ import {
   DEFAULT_PATHS,
   FORBIDDEN_LOCAL_GENERATORS,
   isManagedOutputPath,
+  managedOutputDirs,
   resolvePaths,
 } from './constants.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
 import { buildAllArtifacts } from './gen.mjs';
+import { readGitBlob, resolveCommit } from './git.mjs';
 import {
   classifyContractDomain,
   cmpCodeUnit,
@@ -32,46 +34,10 @@ const STORE_OR_GO_FILE_RE = /(?:(?:Store|_store)(?:Helper|Manager|Ext|Impl|Servi
 const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm)$/;
 const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm|css|html|rs)$/;
 
-function resolveCommit(repoRoot, ref, label, env) {
-  if (typeof ref !== 'string' || ref.trim() === '' || ref.startsWith('-')) {
-    return { ok: false, error: `Invalid ${label} ref: ${JSON.stringify(ref)}` };
-  }
-  try {
-    const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', `${ref}^{commit}`], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-    return { ok: Boolean(sha), sha, error: sha ? null : `Could not resolve ${label} ref: ${ref}` };
-  } catch (err) {
-    return { ok: false, error: `Invalid ${label} ref "${ref}": ${(err.stderr || err.message).toString().trim()}` };
-  }
-}
-
 function stripGitPrefix(repoRel, gitPrefix) {
   if (!gitPrefix) return repoRel;
   if (repoRel.startsWith(gitPrefix)) return repoRel.slice(gitPrefix.length);
   return null;
-}
-
-function readGitBlob(repoRoot, ref, rel, env) {
-  try {
-    const out = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', ref, '--', rel], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const rec = out.split('\0').find(Boolean);
-    if (!rec) return { exists: false, text: null, error: null };
-    const tabIdx = rec.indexOf('\t');
-    if (tabIdx === -1) return { exists: false, text: null, error: null };
-    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
-    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
-      return { exists: true, text: null, error: `${rel} at ${ref.slice(0, 12)} is not a regular file blob` };
-    }
-    const text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], {
-      env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { exists: true, text, error: null };
-  } catch (err) {
-    return { exists: true, text: null, error: `failed reading ${rel} at ${ref.slice(0, 12)}: ${err.message}` };
-  }
 }
 
 function loadConfigForImpact(repoRoot, headSha, includeWorkingTree, env) {
@@ -229,22 +195,6 @@ function isAbiOutputPath(rel, config) {
   if (rel === `${p.core}/include/spina_kernel.h`) return true;
   const base = path.posix.basename(rel);
   return base.startsWith('SpinaKernelBridge') || base === 'spina-kernel-bridge.generated.ts';
-}
-
-function managedOutputDirs(config) {
-  const p = resolvePaths(config);
-  return [
-    `${p.web}/generated/`,
-    `${p.apple}/Generated/`,
-    `${p.android}/generated/`,
-    `${p.harmony}/generated/`,
-    `${p.windows}/Generated/`,
-    `${p.linux}/generated/`,
-    `${p.tui}/generated/`,
-    `${p.core}/generated/`,
-    `${p.core}/include/`,
-    `${p.daemon}/internal/generated/`,
-  ];
 }
 
 function matchPlatformRoots(rel, config) {
@@ -410,6 +360,25 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
   }
 
+  const normDir = (d, fallback) => path.posix.normalize(String(d ?? fallback).replace(/\\/g, '/')).replace(/\/+$/, '');
+  const capDir = normDir(config.ownership?.capabilities_dir, 'contracts/capabilities');
+  const infraFile = normDir(config.ownership?.infra_allowlist, 'contracts/ownership-infra.json');
+  const routesFile = normDir(config.ownership?.routes_file, 'contracts/routes.json');
+  const journalDir = normDir(config.journal?.dir, '.spina/journal');
+  const surfaceRoots = Array.isArray(config.ownership?.surface_roots) && config.ownership.surface_roots.length > 0
+    ? config.ownership.surface_roots.map((r) => normDir(r, '')).filter(Boolean)
+    : [];
+  const addPhase1Ownership = () => {
+    if (config.ownership?.enabled) requiredInvariants.add('INV_UI_OWNERSHIP_COMPLETE');
+  };
+  const addPhase1Journal = () => {
+    if (config.journal?.enabled) {
+      requiredInvariants.add('INV_JOURNAL_APPEND_ONLY');
+      requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
+      requiredInvariants.add('INV_NO_FAKE_WAIVER');
+    }
+  };
+
   for (const rel of changedFiles) {
     if (varianceRef.files.has(rel)) {
       requiredInvariants.add('INV_VARIANCE_HONESTY');
@@ -419,6 +388,27 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     }
     if (STORE_OR_GO_FILE_RE.test(path.posix.basename(rel))) {
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
+    }
+    if (rel === journalDir || rel.startsWith(`${journalDir}/`)) {
+      changedDomains.add('journal');
+      addPhase1Journal();
+      continue;
+    }
+    if (rel === capDir || rel.startsWith(`${capDir}/`) || rel === infraFile || rel === routesFile) {
+      changedDomains.add('ownership');
+      addPhase1Ownership();
+      if (config.journal?.enabled) {
+        requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
+        requiredInvariants.add('INV_NO_FAKE_WAIVER');
+      }
+      continue;
+    }
+    if (surfaceRoots.some((sr) => rel === sr || rel.startsWith(`${sr}/`))) {
+      addPhase1Ownership();
+      if (config.journal?.enabled) {
+        requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
+        requiredInvariants.add('INV_NO_FAKE_WAIVER');
+      }
     }
 
     if (rel === 'spina.toml') {
@@ -432,6 +422,8 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (config.adaptive?.enabled) requiredInvariants.add('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
       requiredInvariants.add('INV_VARIANCE_HONESTY');
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
+      addPhase1Ownership();
+      addPhase1Journal();
       requiredInvariants.add('INV_EVIDENCE_COVERAGE');
       abiContractChanged = true;
       continue;
@@ -519,6 +511,17 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
           addAllPlatforms();
           if (domain === 'tokens') {
             requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
+            addPhase1Ownership();
+            if (config.journal?.enabled) {
+              requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
+              requiredInvariants.add('INV_NO_FAKE_WAIVER');
+            }
+          } else if (domain === 'i18n') {
+            addPhase1Ownership();
+            if (config.journal?.enabled) {
+              requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
+              requiredInvariants.add('INV_NO_FAKE_WAIVER');
+            }
           } else if (domain === 'schema') {
             requiredInvariants.add('INV_ONE_OWNER_RATCHET');
             abiContractChanged = true;
@@ -537,6 +540,11 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         addAllPlatforms();
         requiredInvariants.add('INV_SINGLE_TOKEN_SOT');
         requiredInvariants.add('INV_SPINA_CLEAN_GEN');
+        addPhase1Ownership();
+        if (config.journal?.enabled) {
+          requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
+          requiredInvariants.add('INV_NO_FAKE_WAIVER');
+        }
       }
       // cat === 0 (*.md) and unowned non-ui-spec/non-token cat === 7 (e.g., proofs PNGs, ledgers) intentionally do not add domains or invariants.
       continue;

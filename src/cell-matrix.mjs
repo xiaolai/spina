@@ -475,7 +475,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
           continue;
         }
         if (platform === 'tui') {
-          cells.push(makeCell('cabi_x_platform', sym, platform, false, 'tui modality has no generated C-ABI bridge stub in 0.6.0-alpha', true, true));
+          cells.push(makeCell('cabi_x_platform', sym, platform, false, 'tui modality has no generated C-ABI bridge stub', true, true));
           continue;
         }
         const rel = bridgeFiles[platform];

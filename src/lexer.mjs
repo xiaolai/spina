@@ -293,20 +293,138 @@ export function maskStrings(s, { lang = 'c' } = {}) {
   const scanInterp = (closeChar, startIdx) => {
     let j = startIdx;
     let d = 1;
+    let pSig = '';
+    let pWord = '';
+    let lastWordBeforeP = '';
+    const pStack = [];
+    let afterCtrlP = false;
     while (j < n && d > 0) {
       const c = s[j];
-      if (c === '"' || c === "'") {
+      const c1 = s[j + 1];
+      if (c === '/' && c1 === '/') { while (j < n && s[j] !== '\n') j++; continue; }
+      if (c === '/' && c1 === '*') { j += 2; while (j < n && !(s[j] === '*' && s[j + 1] === '/')) j++; j += 2; continue; }
+      // JS regex literal inside `${ ... }` interpolation.
+      if (lang === 'js' && c === '/' && c1 !== '/' && c1 !== '*'
+        && (pSig === '' || '=(,[{:!&|?};+-*%^~<>'.includes(pSig) || REGEX_PREV_KW.has(pWord) || afterCtrlP)) {
+        afterCtrlP = false;
         j++;
-        while (j < n) { if (s[j] === '\\') j += 2; else if (s[j++] === c) break; }
+        let inCls = false;
+        while (j < n && !isJsTerm(s[j])) {
+          if (s[j] === '\\' && j + 1 < n) { j += 2; continue; }
+          const rc = s[j++];
+          if (rc === '[') inCls = true;
+          else if (rc === ']') inCls = false;
+          else if (rc === '/' && !inCls) break;
+        }
+        pSig = '/'; pWord = '';
+        continue;
+      }
+      // Rust raw strings `r#"..."#` / `br#"..."#` inside interpolation.
+      if (lang === 'rust' && (c === 'r' || (c === 'b' && c1 === 'r'))) {
+        let k = c === 'b' ? j + 2 : j + 1;
+        let hashes = 0;
+        while (k < n && s[k] === '#') { hashes++; k++; }
+        if (s[k] === '"') {
+          const close = '"' + '#'.repeat(hashes);
+          const end = s.indexOf(close, k + 1);
+          j = end === -1 ? n : end + close.length;
+          pSig = '"'; pWord = ''; afterCtrlP = false;
+          continue;
+        }
+      }
+      // Swift raw strings `#"..."#` and `#"""..."""#` inside interpolation (supports nested `\#(...)`).
+      if (lang === 'swift' && c === '#') {
+        let k = j;
+        while (k < n && s[k] === '#') k++;
+        if (s[k] === '"') {
+          const hashes = k - j;
+          const isMulti = s.startsWith('"""', k) && (s[k + 3] === '\n' || s[k + 3] === '\r');
+          const openLen = isMulti ? 3 : 1;
+          const close = '"'.repeat(openLen) + '#'.repeat(hashes);
+          const interpOpen = '\\' + '#'.repeat(hashes) + '(';
+          j = k + openLen;
+          while (j < n) {
+            if (s.startsWith(interpOpen, j)) {
+              const r = scanInterp(')', j + interpOpen.length);
+              j = r.next;
+              continue;
+            }
+            if (s.startsWith(close, j)) { j += close.length; break; }
+            j++;
+          }
+          pSig = '"'; pWord = ''; afterCtrlP = false;
+          continue;
+        }
+      }
+      if (c === '"') {
+        const prev1 = j > 0 ? s[j - 1] : '';
+        const prev2 = j > 1 ? s[j - 2] : '';
+        const isCsharpInterp = lang === 'c' && (prev1 === '$' || (prev1 === '@' && prev2 === '$'));
+        const isCsharpVerbatim = lang === 'c' && (prev1 === '@' || (prev1 === '$' && prev2 === '@'));
+        j++;
+        while (j < n) {
+          if (isCsharpVerbatim && s[j] === '"' && s[j + 1] === '"') { j += 2; continue; }
+          if (!isCsharpVerbatim && s[j] === '\\') {
+            if (lang === 'swift' && s[j + 1] === '(') {
+              const r = scanInterp(')', j + 2);
+              j = r.next;
+              continue;
+            }
+            j += 2;
+            continue;
+          }
+          if (lang === 'kotlin' && s[j] === '$' && s[j + 1] === '{') {
+            const r = scanInterp('}', j + 2);
+            j = r.next;
+            continue;
+          }
+          if (isCsharpInterp && s[j] === '{') {
+            if (s[j + 1] === '{') { j += 2; continue; }
+            const r = scanInterp('}', j + 1);
+            j = r.next;
+            continue;
+          }
+          if (s[j++] === '"') break;
+        }
+        pSig = '"'; pWord = ''; afterCtrlP = false;
+        continue;
+      }
+      if (c === "'") {
+        j++;
+        while (j < n) { if (s[j] === '\\') j += 2; else if (s[j++] === "'") break; }
+        pSig = "'"; pWord = ''; afterCtrlP = false;
         continue;
       }
       if (c === '`') {
         j++;
-        while (j < n) { if (s[j] === '\\') j += 2; else if (s[j++] === '`') break; }
+        while (j < n) {
+          if (s[j] === '\\') { j += 2; continue; }
+          if (s[j] === '$' && s[j + 1] === '{') {
+            const r = scanInterp('}', j + 2);
+            j = r.next;
+            continue;
+          }
+          if (s[j++] === '`') break;
+        }
+        pSig = '`'; pWord = ''; afterCtrlP = false;
         continue;
       }
-      if (c === '/' && s[j + 1] === '/') { while (j < n && s[j] !== '\n') j++; continue; }
-      if (c === '/' && s[j + 1] === '*') { j += 2; while (j < n && !(s[j] === '*' && s[j + 1] === '/')) j++; j += 2; continue; }
+      if (isIdentCh(c)) {
+        let k = j;
+        while (k < n && isIdentCh(s[k])) k++;
+        pWord = s.slice(j, k);
+        lastWordBeforeP = pWord;
+        pSig = pWord[pWord.length - 1];
+        afterCtrlP = false;
+        j = k;
+        continue;
+      }
+      if (lang === 'js') {
+        if (c === '(') { pStack.push(CTRL_COND_KW.has(lastWordBeforeP)); lastWordBeforeP = ''; afterCtrlP = false; }
+        else if (c === ')') { afterCtrlP = Boolean(pStack.pop()); }
+        else if (!isWsCh(c)) { lastWordBeforeP = ''; afterCtrlP = false; }
+      }
+      if (!isWsCh(c)) { pSig = c; pWord = ''; }
       if (c === (closeChar === ')' ? '(' : '{')) d++;
       else if (c === closeChar) d--;
       j++;
@@ -555,7 +673,7 @@ export function foldStrConcat(s, { lang = 'c' } = {}) {
           if (cur[w] !== '"' && cur[w] !== "'") break;
           const next = readLit(cur, w);
           if (!next) break;
-          const normNext = qStyle === '"' ? next.val.replace(/(?<!\\)"/g, '\\"') : next.val.replace(/(?<!\\)'/g, "\\'");
+          const normNext = next.val.replace(/(\\*)(["'])/g, (m, bs, ch) => (ch === qStyle && bs.length % 2 === 0 ? `${bs}\\${ch}` : m));
           if (!accChunks) accChunks = [first.val];
           accChunks.push(normNext);
           end = next.end;

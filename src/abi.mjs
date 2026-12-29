@@ -289,7 +289,7 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
 }
 
 /** Strictly read-only verification of `generated/abi-verified.json`. */
-export function verifyAbi(repoRoot) {
+export function verifyAbi(repoRoot, { requirePlatforms = null } = {}) {
   const cfgRes = loadSpinaConfig(repoRoot);
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
@@ -315,6 +315,17 @@ export function verifyAbi(repoRoot) {
   const unprovisioned = config.platforms
     .filter((pl) => !Object.hasOwn(doc.platforms, pl) && !(pl === 'linux' && (config.targets?.linux ?? 'rust') === 'none'))
     .map((pl) => ({ platform: pl, reason: 'no verified artifact recorded in generated/abi-verified.json' }));
+  const requiredList = Array.isArray(requirePlatforms)
+    ? [...new Set(requirePlatforms.map((s) => String(s).trim()).filter(Boolean))].sort(cmpCodeUnit)
+    : [];
+  if (requiredList.length > 0) {
+    const verifiedSet = new Set(verified);
+    for (const pl of requiredList) {
+      if (!verifiedSet.has(pl)) {
+        errors.push(`Required platform "${pl}" is not ABI-verified (missing or unprovisioned in generated/abi-verified.json)`);
+      }
+    }
+  }
   return {
     ok: errors.length === 0,
     manifest_version: fresh.version,
@@ -324,6 +335,7 @@ export function verifyAbi(repoRoot) {
       : { contract_sha256: fresh.contract_sha256, core_sha256: fresh.core_sha256 }),
     verified,
     unprovisioned,
+    ...(requiredList.length > 0 ? { required: requiredList } : {}),
     errors,
   };
 }

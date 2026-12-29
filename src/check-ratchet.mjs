@@ -12,6 +12,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ALLOWED_RATCHET_KEYS, BUDGET_CODES, LIMITS, resolvePaths } from './constants.mjs';
 import { validateSchemaDoc } from './gen-defaults.mjs';
+import { gitCatFileBatch } from './git.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { extractGoImports } from './lexer.mjs';
 import { parseToml } from './toml.mjs';
@@ -44,9 +45,9 @@ function countLoc(absPath) {
 
 function storeBaseName(filePath) {
   const base = path.basename(filePath);
-  const m = base.match(/^([\p{L}\p{N}_]*(?:Store|_store))(?:Helper|Manager|Ext|Impl|Service|Actions|Logic|ViewModel|[+._-][^/\\]*)?\.(swift|kt|ets|cs|ts|tsx|js|java|go|rs)$/u);
+  const m = base.match(/^([\p{L}\p{N}_]*(?:Store|_store))(?:Helper|Manager|Ext|Impl|Service|Actions|Logic|ViewModel|[+._-][^/\\]*)?\.(swift|kt|ets|cs|ts|tsx|js|mjs|cjs|mts|cts|java|go|rs)$/u);
   if (!m) return null;
-  if (/\.(test|spec)\.(ts|tsx|js|kt|swift)$/.test(base) || /(?:Tests\.swift|Test\.kt|Test\.java|_test\.rs|_test\.go)$/.test(base)) return null;
+  if (/\.(test|spec)\.(ts|tsx|js|mjs|cjs|mts|cts|kt|swift|ets)$/.test(base) || /(?:Tests?\.swift|Tests?\.kt|Tests?\.java|Tests?\.cs|Tests?\.ets|_tests?\.rs|_test\.go)$/.test(base)) return null;
   return m[1];
 }
 
@@ -169,14 +170,21 @@ function readGitRatchetHistory(repoRoot, relPosix) {
   } catch (err) {
     return { history: [], error: `INV_ONE_OWNER_RATCHET: git log failed for ${relPosix}: ${err.message}` };
   }
+  const shas = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (shas.length === 0) return { history: [], error: null };
+  let batchMap;
+  try {
+    batchMap = gitCatFileBatch(repoRoot, shas.map((sha) => `${sha}:./${relPosix}`), { maxBuffer: 64 * 1024 * 1024 });
+  } catch (err) {
+    return { history: [], error: `INV_ONE_OWNER_RATCHET: git cat-file --batch failed for ${relPosix}: ${err.message}` };
+  }
   const history = [];
-  for (const sha of out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
-    try {
-      const text = execFileSync('git', ['-C', repoRoot, 'show', `${sha}:./${relPosix}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-      history.push({ ref: sha.slice(0, 12), text });
-    } catch (err) {
-      return { history: [], error: `INV_ONE_OWNER_RATCHET: git show failed for ${sha.slice(0, 12)}:${relPosix}: ${err.message}` };
+  for (const sha of shas) {
+    const entry = batchMap.get(`${sha}:./${relPosix}`);
+    if (!entry || !entry.exists || entry.type !== 'blob') {
+      return { history: [], error: `INV_ONE_OWNER_RATCHET: git blob missing for ${sha.slice(0, 12)}:${relPosix}` };
     }
+    history.push({ ref: sha.slice(0, 12), text: entry.text });
   }
   return { history, error: null };
 }
