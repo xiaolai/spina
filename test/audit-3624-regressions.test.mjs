@@ -715,9 +715,17 @@ test('P1-2: runUpgrade --check allows same-major.minor patch skew with warning a
     assert.equal(patchOk.ok, true, patchOk.errors.join('; '));
     assert.ok(patchOk.warnings.some((w) => w.includes('0.5.0') && w.includes('0.5.1')));
 
-    // Minor skew under CLI 0.6.0 -> FAIL!
-    const minorFail = runUpgrade(root, { check: true, _cliVersion: '0.6.0' });
-    assert.equal(minorFail.ok, false);
+    // Compatible 0.5.x -> 0.6.0 (no Phase 0 opt-in) returns ok=true with COMPAT_UPGRADE_AVAILABLE!
+    const compatOk = runUpgrade(root, { check: true, _cliVersion: '0.6.0' });
+    assert.equal(compatOk.ok, true, compatOk.errors.join('; '));
+    assert.equal(compatOk.status, 'COMPAT_UPGRADE_AVAILABLE');
+
+    // Incompatible 0.4.x -> 0.6.0 returns ok=false with BREAKING_UPGRADE_REQUIRED!
+    fs.writeFileSync(tomlPath, orig.replace('schema_version = 1', 'schema_version = 1\nspina_version = "0.4.9"'));
+    fs.writeFileSync(lockPath, JSON.stringify({ ...lock, spina_version: '0.4.9' }, null, 2) + '\n');
+    const badMinor = runUpgrade(root, { check: true, _cliVersion: '0.6.0' });
+    assert.equal(badMinor.ok, false);
+    assert.equal(badMinor.status, 'BREAKING_UPGRADE_REQUIRED');
 
     // Exact match passes with zero warnings.
     fs.writeFileSync(tomlPath, orig.replace('schema_version = 1', `schema_version = 1\nspina_version = "${SPINA_VERSION}"`));

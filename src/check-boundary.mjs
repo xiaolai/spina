@@ -137,10 +137,30 @@ function extractAssignmentRhs(ruleName, match) {
   return eq === -1 ? null : match[0].slice(eq + 1);
 }
 
-function isSourceSecretMatch(entry, match, text) {
+const MARKDOWN_EXT_RE = /\.(?:md|markdown)$/i;
+const PROSE_LOWER_WORD_RE = /^[a-z]{1,20}[.,;:!?)]*$/;
+
+function isSourceSecretMatch(entry, match, text, rel = '') {
   if (entry.name === 'bearer_token') {
     const tok = match[0].replace(/^Bearer\s+/i, '');
     return !DESCRIPTIVE_PLACEHOLDER_RE.test(tok) && !ANGLE_OR_MUSTACHE_PLACEHOLDER_RE.test(tok);
+  }
+  if (entry.name === 'cli_secret_flag') {
+    const matched = match[0];
+    // Reject markdown inline-code hyphenated prose compounds where a backtick precedes a single dash.
+    if (MARKDOWN_EXT_RE.test(rel) && matched.startsWith('-') && !matched.startsWith('--') && match.index > 0 && text[match.index - 1] === '`') {
+      return false;
+    }
+    const rhs = extractAssignmentRhs(entry.name, match);
+    if (rhs !== null) {
+      if (MARKDOWN_EXT_RE.test(rel) && /^--?[A-Za-z0-9_-]+\s+/.test(matched) && PROSE_LOWER_WORD_RE.test(rhs.trim())) {
+        return false;
+      }
+      const afterIdx = match.index + matched.length;
+      const restAfterMatch = text.slice(afterIdx, afterIdx + 4096);
+      if (isBenignSecretAssignmentRhs(rhs, restAfterMatch)) return false;
+    }
+    return true;
   }
   if (ASSIGNMENT_RHS_FILTER_RULES.has(entry.name)) {
     const rhs = extractAssignmentRhs(entry.name, match);
@@ -207,12 +227,12 @@ function isBinaryContent(buf) {
   return nulCount >= 2 && (nulCount / sample.length) >= 0.02;
 }
 
-function scanTextForSecrets(text, compiled) {
+function scanTextForSecrets(text, compiled, rel = '') {
   for (const entry of compiled) {
     entry.rx.lastIndex = 0;
     let m;
     while ((m = entry.rx.exec(text)) !== null) {
-      if (isSourceSecretMatch(entry, m, text)) return entry.name;
+      if (isSourceSecretMatch(entry, m, text, rel)) return entry.name;
       if (m[0].length === 0) entry.rx.lastIndex++;
     }
   }
@@ -232,7 +252,7 @@ function readHeaderBytes(abs) {
   }
 }
 
-function scanLargeTextFile(abs, enc, compiled) {
+function scanLargeTextFile(abs, enc, compiled, rel = '') {
   const fd = fs.openSync(abs, 'r');
   try {
     const st = fs.fstatSync(fd);
@@ -248,7 +268,7 @@ function scanLargeTextFile(abs, enc, compiled) {
       const text = enc === 'utf16be'
         ? Buffer.from(slice).swap16().toString('utf16le')
         : slice.toString(enc === 'utf16le' ? 'utf16le' : 'utf8');
-      const hit = scanTextForSecrets(text, compiled);
+      const hit = scanTextForSecrets(text, compiled, rel);
       if (hit !== null) return hit;
       if (offset + n >= st.size) break;
       offset += stepBase;
@@ -531,16 +551,17 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     const enc = detectUtfEncoding(head) ?? 'utf8';
     let matchedRule;
     if (size > MAX_FULL_TEXT_SCAN_BYTES) {
-      try { matchedRule = scanLargeTextFile(abs, enc, compiled); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed scanning ${rel}: ${err.message}`); continue; }
+      try { matchedRule = scanLargeTextFile(abs, enc, compiled, rel); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed scanning ${rel}: ${err.message}`); continue; }
     } else {
       let buf;
       try { buf = size <= head.length ? head : fs.readFileSync(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
-      const digest = crypto.createHash('sha256').update(buf).digest('hex');
-      if (scanCache.has(digest)) {
-        matchedRule = scanCache.get(digest);
+      const isMd = MARKDOWN_EXT_RE.test(rel);
+      const cacheKey = `${isMd ? 'md' : 'src'}:${crypto.createHash('sha256').update(buf).digest('hex')}`;
+      if (scanCache.has(cacheKey)) {
+        matchedRule = scanCache.get(cacheKey);
       } else {
-        matchedRule = scanTextForSecrets(decodeTextBuffer(buf, enc), compiled);
-        scanCache.set(digest, matchedRule);
+        matchedRule = scanTextForSecrets(decodeTextBuffer(buf, enc), compiled, rel);
+        scanCache.set(cacheKey, matchedRule);
       }
     }
     if (matchedRule !== null) {

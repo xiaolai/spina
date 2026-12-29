@@ -800,6 +800,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     orphan_ui_file: 0,
   };
 
+  let scannedSurfaceFiles = 0;
   for (const rel of relFiles) {
     if (rel === 'contracts' || rel.startsWith('contracts/')) {
       fileDisposition.set(rel, { disposition: 'contract_owned', capabilities: [], platforms: [] });
@@ -808,6 +809,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     }
     const inSurface = surfaceRoots.some((r) => isUnderRoot(rel, r));
     if (!inSurface) continue;
+    scannedSurfaceFiles++;
     const inShared = sharedRoots.some((r) => isUnderRoot(rel, r));
 
     if (isGeneratedManagedPath(rel, config, compilerOutputs)) {
@@ -876,6 +878,14 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     unmappedFiles.push(rel);
     counts.unmapped++;
     errors.push(`ERR_UNMAPPED_SURFACE_FILE: unmapped surface file "${rel}" — assign to ${capDirRel}/<ID>.json, shared_ui_roots, or ${infraRel}`);
+  }
+
+  // Fail closed on vacuous ownership scans (e.g., non-root `.spina/` config pointing at missing `apps/Apple`).
+  if (surfaceRoots.length > 0 && scannedSurfaceFiles === 0) {
+    errors.push(
+      `ERR_EMPTY_SURFACE_ROOT: surface_roots [${surfaceRoots.join(', ')}] resolved to 0 files under "${repoRoot}" `
+      + '(check repo root, [paths], or non-root .spina/ layout)',
+    );
   }
 
   // Check token, i18n, and route ownership closure.

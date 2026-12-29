@@ -793,7 +793,6 @@ export function projectJournal(repoRoot, config, {
     const dueIso = typeof ev.due_at === 'string'
       ? ev.due_at
       : new Date(createdMs + hardDays * 86400000).toISOString();
-    const ageHours = Math.max(0, Math.round(((nowDate.getTime() - createdMs) / 3600000) * 10) / 10);
     const overdue = nowDate.getTime() > Date.parse(dueIso);
 
     for (const [plat, capId] of pairs) {
@@ -847,7 +846,6 @@ export function projectJournal(repoRoot, config, {
           spec_refs: ev.spec_refs ?? [],
           summary: ev.summary,
           sla_tier: tier,
-          age_hours: ageHours,
           due_at: dueIso,
           overdue,
         };
@@ -1201,7 +1199,6 @@ export function runDrift(repoRoot, config, {
 
   const worklist = {
     schema_version: 1,
-    generated_at: proj.generated_at,
     counts: proj.counts,
     by_platform: proj.by_platform,
     wip_breaches: wipBreaches,

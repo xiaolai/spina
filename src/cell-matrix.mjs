@@ -397,13 +397,26 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     }
   }
 
-  const verifierNames = [
+  const baseVerifierNames = [
     'INV_SPINA_CLEAN_GEN',
+    'INV_SINGLE_TOKEN_SOT',
     'INV_ONE_OWNER_RATCHET',
     'INV_RT_AND_WIRING_ISOLATION',
     'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',
     'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
+    'INV_VARIANCE_HONESTY',
+    'INV_CONTRACT_CONSUMPTION',
+    'INV_UI_OWNERSHIP_COMPLETE',
+    'INV_JOURNAL_APPEND_ONLY',
+    'INV_UI_CHANGE_ACCOUNTED',
+    'INV_NO_FAKE_WAIVER',
   ];
+  const verifierSet = new Set(baseVerifierNames);
+  if (Object.hasOwn(invariantResults, 'INV_EVIDENCE_COVERAGE')) verifierSet.add('INV_EVIDENCE_COVERAGE');
+  for (const k of Object.keys(invariantResults)) {
+    if (k !== 'INV_NO_SILENT_SKIP') verifierSet.add(k);
+  }
+  const verifierNames = [...verifierSet];
 
   const p = resolvePaths(config);
   const allPlatformPrefixes = ['apple', 'android', 'harmony', 'windows', 'linux', 'web', 'tui'].map((k) => `${p[k]}/`);
@@ -430,6 +443,14 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       const res = Object.hasOwn(invariantResults, v) ? invariantResults[v] : null;
       if (res && typeof res.skipped_reason === 'string' && res.skipped_reason.trim().length > 0) {
         cells.push(makeCell('platform_x_verifier', platform, v, false, res.skipped_reason, true, true));
+        continue;
+      }
+      if (res && res.verdict === 'NOT_APPLICABLE') {
+        cells.push(makeCell('platform_x_verifier', platform, v, false, `${v} not applicable`, true, true));
+        continue;
+      }
+      if (res && res.verdict === 'UNPROVISIONED') {
+        cells.push(makeCell('platform_x_verifier', platform, v, true, `${v}-evidence`, false, false, res.errors?.[0] ?? `${v} is UNPROVISIONED`));
         continue;
       }
       const passed = res ? Boolean(res.ok) : false;

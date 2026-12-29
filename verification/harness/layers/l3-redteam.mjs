@@ -21,7 +21,6 @@ import { hashContractsDir, hashCoreSources, sha256File, sha256String } from '../
 import { runUpgrade, runDiff } from '../../../src/ops.mjs';
 import { ratchetTighten } from '../../../src/ratchet-cli.mjs';
 import { runGate, installHooks } from '../../../src/gate.mjs';
-import { SPINA_VERSION } from '../../../src/constants.mjs';
 import { runAdaptiveAttack, runAdaptiveControl } from './l3-adaptive-cases.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -351,7 +350,7 @@ function runControl(id, root) {
     const d = initTmp(root, id, { platforms: ['web'] });
     const cssRel = 'web/generated/spina-tokens.generated.css';
     const cssAbs = path.join(d, cssRel);
-    const oldCss = fs.readFileSync(cssAbs, 'utf8').replace(`spina ${SPINA_VERSION}`, 'spina 0.1.1');
+    const oldCss = fs.readFileSync(cssAbs, 'utf8').replace(/spina-gen\/\d+|spina \S+/, 'spina 0.1.1');
     fs.writeFileSync(cssAbs, oldCss);
     const lp = path.join(d, 'spina.lock');
     const lk = JSON.parse(fs.readFileSync(lp, 'utf8'));

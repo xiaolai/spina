@@ -166,7 +166,7 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
   }
 });
 
-test('spina review-snapshot reports FAIL verdict when INV_VARIANCE_HONESTY fails even if cell matrix passes', () => {
+test('spina review-snapshot reports FAIL verdict and surfaces INV_VARIANCE_HONESTY inside dynamic cell_matrix', () => {
   const dir = makeTempDir();
   try {
     const repo = path.join(dir, 'var-fail');
@@ -182,8 +182,12 @@ test('spina review-snapshot reports FAIL verdict when INV_VARIANCE_HONESTY fails
     assert.equal(res.ok, true);
     assert.equal(res.snapshot.check.invariants.INV_SPINA_CLEAN_GEN.ok, true);
     assert.equal(res.snapshot.check.invariants.INV_VARIANCE_HONESTY.ok, false);
-    assert.equal(res.snapshot.check.invariants.INV_NO_SILENT_SKIP.ok, true);
-    assert.equal(res.snapshot.check.cell_matrix.ok, true);
+    assert.equal(res.snapshot.check.invariants.INV_NO_SILENT_SKIP.ok, false);
+    assert.equal(res.snapshot.check.cell_matrix.ok, false);
+    assert.equal(
+      res.snapshot.check.cell_matrix.cells.find((c) => c.axis === 'platform_x_verifier' && c.row === 'web' && c.col === 'INV_VARIANCE_HONESTY')?.status,
+      'FAIL',
+    );
     assert.equal(res.snapshot.check.ok, false);
     assert.equal(res.verdict, 'FAIL');
   } finally {

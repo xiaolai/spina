@@ -347,7 +347,7 @@ test('diff 3-way classifier & upgrade (--check, --dry-run, conflict refusal, --p
     // Simulate harmless older banner version 0.1.1 with matching lock hashes
     const cssRel = 'web/generated/spina-tokens.generated.css';
     const cssAbs = path.join(dir, cssRel);
-    const oldCss = fs.readFileSync(cssAbs, 'utf8').replace(`spina ${SPINA_VERSION}`, 'spina 0.1.1');
+    const oldCss = fs.readFileSync(cssAbs, 'utf8').replace(/(?:spina \S+|spina-gen\/\d+)/, 'spina 0.1.1');
     fs.writeFileSync(cssAbs, oldCss);
     const lp = path.join(dir, 'spina.lock');
     const lk = JSON.parse(fs.readFileSync(lp, 'utf8'));
@@ -573,7 +573,7 @@ test('Audit R1 regressions: receipt safety, ratchet alias/strict cap/legacy migr
     const lk = JSON.parse(fs.readFileSync(lp, 'utf8'));
     for (const r of [xmlRel, reswRel]) {
       const p = path.join(dir, r);
-      const oldTxt = fs.readFileSync(p, 'utf8').replace(`spina ${SPINA_VERSION}`, 'spina 0.1.1');
+      const oldTxt = fs.readFileSync(p, 'utf8').replace(/(?:spina \S+|spina-gen\/\d+)/, 'spina 0.1.1');
       fs.writeFileSync(p, oldTxt);
       lk.generated[r] = requireHashSync().sha256String(oldTxt);
     }

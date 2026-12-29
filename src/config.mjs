@@ -41,6 +41,7 @@ const TOP_LEVEL_KEYS = new Set([
   'modality',
   'core',
   'contracts',
+  'i18n',
   'guards',
   'adaptive',
   'viewports',
@@ -72,6 +73,7 @@ const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
 const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
 const TARGET_KEYS = new Set(['linux']);
+const I18N_KEYS = new Set(['go_embed']);
 const EVIDENCE_KEYS = new Set(['strict']);
 const EVIDENCE_TARGET_KEYS = new Set([
   'command',
@@ -204,6 +206,7 @@ function collectUnknownKeys(raw) {
   for (const [sec, allowed] of [
     ['core', CORE_KEYS],
     ['contracts', CONTRACT_KEYS],
+    ['i18n', I18N_KEYS],
     ['guards', GUARD_KEYS],
     ['adaptive', ADAPTIVE_KEYS],
     ['evidence', EVIDENCE_KEYS],
@@ -400,6 +403,16 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const pathsRaw = hasPathsSec ? raw.paths : {};
   const hasTargetsSec = Object.hasOwn(raw, 'targets') && raw.targets && typeof raw.targets === 'object' && !Array.isArray(raw.targets);
   const targetsRaw = hasTargetsSec ? raw.targets : {};
+  const hasI18nSec = Object.hasOwn(raw, 'i18n') && raw.i18n && typeof raw.i18n === 'object' && !Array.isArray(raw.i18n);
+  const i18nRaw = hasI18nSec ? raw.i18n : {};
+  const resolvedI18n = { go_embed: false };
+  if (hasI18nSec && Object.hasOwn(i18nRaw, 'go_embed')) {
+    if (typeof i18nRaw.go_embed !== 'boolean') {
+      errors.push('i18n.go_embed must be a boolean');
+    } else {
+      resolvedI18n.go_embed = i18nRaw.go_embed;
+    }
+  }
   const resolvedTargets = { linux: 'rust' };
   if (hasTargetsSec) {
     if (Object.hasOwn(targetsRaw, 'linux')) {
@@ -1089,6 +1102,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     governance: resolvedGovernance,
     paths: resolvedPaths,
     targets: resolvedTargets,
+    i18n: resolvedI18n,
   };
 
   const rawCode = archCode || shapeCode;
@@ -1104,6 +1118,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_hasGovernanceSec', { value: hasGovernanceSec });
   Object.defineProperty(expanded, '_hasPathsSec', { value: hasPathsSec });
   Object.defineProperty(expanded, '_hasTargetsSec', { value: hasTargetsSec });
+  Object.defineProperty(expanded, '_hasI18nSec', { value: hasI18nSec });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
@@ -1120,6 +1135,7 @@ const CONFIG_FLAG_KEYS = Object.freeze([
   '_hasGovernanceSec',
   '_hasPathsSec',
   '_hasTargetsSec',
+  '_hasI18nSec',
 ]);
 
 /** Copy non-enumerable section-presence flags onto a cloned/updated config object. */

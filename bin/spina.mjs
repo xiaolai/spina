@@ -38,7 +38,7 @@ const COMMANDS = {
   adopt: { flags: { '--dry-run': 'dryRun', '--write': 'write', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
   gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly', '--full': 'full' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence', '--max-errors': 'maxErrors' }, positional: 'none' },
   ownership: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode' }, positional: 'none' },
   classify: { flags: { '--json': 'json', '--working-tree': 'workingTree' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head' }, positional: 'none' },
   record: {
@@ -112,7 +112,7 @@ Usage:
                     [--with-hooks] [--dry-run] [--json]
   spina adopt [--dir <p>] [--dry-run | --write] [--json]
   spina gen [--check] [--dry-run] [--dir <p>] [--json]
-  spina check [--mode dev|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--json]
+  spina check [--mode dev|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--json]
   spina ownership [--mode dev|release] [--dir <p>] [--json]
   spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--json]
   spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--json]
@@ -272,6 +272,13 @@ function main() {
     if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
     if (opts.changedOnly && opts.receipt) { failUsage('--receipt cannot be combined with --changed-only (scoped checks cannot emit full-repo receipts)', opts.json); return; }
     if (opts.only && opts.receipt) { failUsage('--receipt cannot be combined with --only (partial checks cannot emit full-repo receipts)', opts.json); return; }
+    const maxErrors = opts.full
+      ? Infinity
+      : (opts.maxErrors !== undefined ? Number(opts.maxErrors) : 50);
+    if (!opts.full && (!Number.isInteger(maxErrors) || maxErrors < 1)) {
+      failUsage('--max-errors must be a positive integer', opts.json);
+      return;
+    }
     const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     if (onlySet) {
       const validSet = new Set(VALID_ONLY_INVARIANT_IDS);
@@ -358,8 +365,36 @@ function main() {
         }
       }
     }
-    if (opts.json) console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, res), null, 2));
-    else {
+    if (opts.json) {
+      let outRes = res;
+      if (Number.isFinite(maxErrors)) {
+        const totalErrors = res.errors.length;
+        const truncatedInvs = {};
+        for (const [k, v] of Object.entries(res.invariants)) {
+          if (Array.isArray(v.errors) && v.errors.length > maxErrors) {
+            truncatedInvs[k] = {
+              ...v,
+              total_errors: v.errors.length,
+              errors_truncated: true,
+              errors: v.errors.slice(0, maxErrors),
+            };
+          } else {
+            truncatedInvs[k] = v;
+          }
+        }
+        const anyInvTruncated = Object.keys(truncatedInvs).some((k) => truncatedInvs[k].errors_truncated);
+        if (totalErrors > maxErrors || anyInvTruncated) {
+          outRes = {
+            ...res,
+            invariants: truncatedInvs,
+            total_errors: totalErrors,
+            errors_truncated: totalErrors > maxErrors || anyInvTruncated,
+            errors: res.errors.slice(0, maxErrors),
+          };
+        }
+      }
+      console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, outRes), null, 2));
+    } else {
       console.log(`${res.ok ? 'PASS' : 'FAIL'} spina check --mode ${mode}${res.app_name ? ` (${res.app_name})` : ''}`);
       for (const [k, v] of Object.entries(res.invariants)) {
         const tag = v.display_status ?? v.verdict ?? (v.ok ? 'PASS' : 'FAIL');
@@ -368,7 +403,11 @@ function main() {
         if (opts.explain && !v.ok && EXPLAIN[k]) console.log(`    HINT ${EXPLAIN[k]}`);
       }
       for (const w of res.cell_matrix?.warnings ?? []) console.log(`  WARN ${w}`);
-      for (const e of res.errors) console.error(`  ERR ${e}`);
+      const shownErrs = Number.isFinite(maxErrors) ? res.errors.slice(0, maxErrors) : res.errors;
+      for (const e of shownErrs) console.error(`  ERR ${e}`);
+      if (res.errors.length > shownErrs.length) {
+        console.error(`  ... truncated ${res.errors.length - shownErrs.length} additional error(s) (pass --full or --max-errors <N>)`);
+      }
     }
     process.exitCode = res.ok ? 0 : 1;
     return;

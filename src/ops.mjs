@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, resolvePaths } from './constants.mjs';
-import { copyConfigFlags, loadSpinaConfig } from './config.mjs';
+import { copyConfigFlags, hasPhase0OptIn, loadSpinaConfig } from './config.mjs';
 import { loadAdaptiveContract } from './adaptive.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
@@ -17,7 +17,7 @@ import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.m
 import { ratchetStatus } from './ratchet-cli.mjs';
 import { getEvidenceStatus } from './evidence.mjs';
 import { assertNoSymlinkEscape, checkAbiManifestFreshness, formatSpinaToml, inventoryRepo, sha256String } from './hash.mjs';
-import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, isLockPatchCompatible, isPatchBannerEquivalent, isSamePatchLineage, stripGeneratedBanner } from './lifecycle.mjs';
+import { DRIFT_STATUS_NAMES, EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, classifyUpgradeDrift, cleanGitEnv, isCompatLegacy05xBanner, isLockPatchCompatible, isPatchBannerEquivalent, isSamePatchLineage, stripGeneratedBanner } from './lifecycle.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 function hasBinary(cmd) {
@@ -256,19 +256,47 @@ export function runUpgrade(repoRoot, { check = false, dryRun = false, pin = fals
   if (check) {
     const mismatches = [];
     const warnings = [];
+    const allowLegacy05x = !hasPhase0OptIn(config);
+    let status = 'UP_TO_DATE';
     if (lockSchemaVersion !== LOCK_SCHEMA_VERSION) {
+      status = 'BREAKING_UPGRADE_REQUIRED';
       mismatches.push(`spina.lock lock_schema_version (${lockSchemaVersion ?? 'missing'}) !== CLI (${LOCK_SCHEMA_VERSION})`);
-    } else if (lockVersion !== _cliVersion && !isSamePatchLineage(lockVersion, _cliVersion)) {
-      mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${_cliVersion})`);
+    } else if (lockVersion !== _cliVersion) {
+      if (isSamePatchLineage(lockVersion, _cliVersion)) {
+        status = 'PATCH_COMPATIBLE';
+        warnings.push(`spina.lock spina_version (${lockVersion}) differs in patch from CLI (${_cliVersion})`);
+      } else if (allowLegacy05x && isCompatLegacy05xBanner(lockVersion, _cliVersion)) {
+        status = 'COMPAT_UPGRADE_AVAILABLE';
+        warnings.push(`spina.lock spina_version (${lockVersion}) is 0.5.x-compatible with CLI (${_cliVersion}); run "spina upgrade" to adopt version-decoupled banners`);
+      } else {
+        status = 'BREAKING_UPGRADE_REQUIRED';
+        mismatches.push(`spina.lock spina_version (${lockVersion ?? 'missing'}) is not patch-compatible with CLI (${_cliVersion})`);
+      }
     }
     if (pinVersion && pinVersion !== _cliVersion) {
       if (isSamePatchLineage(pinVersion, _cliVersion)) {
+        if (status === 'UP_TO_DATE') status = 'PATCH_COMPATIBLE';
         warnings.push(`spina.toml spina_version pin (${pinVersion}) differs in patch from CLI (${_cliVersion})`);
+      } else if (allowLegacy05x && isCompatLegacy05xBanner(pinVersion, _cliVersion) && status !== 'BREAKING_UPGRADE_REQUIRED') {
+        status = 'COMPAT_UPGRADE_AVAILABLE';
+        warnings.push(`spina.toml spina_version pin (${pinVersion}) is 0.5.x-compatible with CLI (${_cliVersion}); run "spina upgrade --pin" to bump`);
       } else {
+        status = 'BREAKING_UPGRADE_REQUIRED';
         mismatches.push(`spina.toml spina_version pin (${pinVersion}) is not patch-compatible with CLI (${_cliVersion})`);
       }
     }
-    return { ok: mismatches.length === 0, mode: 'check', cli_version: _cliVersion, lock_schema_version: lockSchemaVersion, lock_spina_version: lockVersion, pin_spina_version: pinVersion, warnings, mismatches, errors: mismatches };
+    return {
+      ok: mismatches.length === 0,
+      mode: 'check',
+      status,
+      cli_version: _cliVersion,
+      lock_schema_version: lockSchemaVersion,
+      lock_spina_version: lockVersion,
+      pin_spina_version: pinVersion,
+      warnings,
+      mismatches,
+      errors: mismatches,
+    };
   }
 
   const diff = runDiff(repoRoot);

@@ -22,7 +22,7 @@ import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from '.
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE } from './lifecycle.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
-const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'description', 'license', 'private']);
+const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'summary', 'description', 'license', 'private']);
 const PACKAGE_SKIP_RE = /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]*)?|jsconfig(?:\.[^/]*)?|npm-shrinkwrap)\.json$|\.schema\.json$/i;
 const THEME_FILE_RE = /^contracts\/tokens\/themes\/([^/]+)\.json$/;
 const TOKEN_BASENAME_RE = /token|scale|palette|theme/i;
@@ -367,7 +367,16 @@ function themeBucketForPath(pathSegs) {
   return 'global';
 }
 
+function paletteThemeBucketFromFile(relPath) {
+  const m = /(?:^|\/)(?:palettes|themes)\/(.+)\.json$/i.exec(String(relPath).replace(/\\/g, '/'));
+  if (!m) return null;
+  const stem = m[1].toLowerCase().replace(/[^a-z0-9/_-]+/g, '');
+  if (!stem || stem === 'contrast' || stem.endsWith('.schema')) return null;
+  return `theme:${stem}`;
+}
+
 function collectTokenDefs(doc, relPath) {
+  const fileThemeBucket = paletteThemeBucketFromFile(relPath);
   const defs = [];
   const walk = (node, segs, depth) => {
     for (const key of Object.keys(node).sort(cmpCodeUnit)) {
@@ -375,6 +384,10 @@ function collectTokenDefs(doc, relPath) {
       if (depth === 0 && ROOT_META_KEYS.has(key)) continue;
       const val = node[key];
       const nextSegs = [...segs, key];
+      const rawBucket = themeBucketForPath(segs);
+      const bucket = fileThemeBucket
+        ? (rawBucket === 'global' ? fileThemeBucket : `${fileThemeBucket}:${rawBucket}`)
+        : rawBucket;
       if (isPlainObject(val)) {
         if (Object.hasOwn(val, '$value')) {
           defs.push({
@@ -383,7 +396,7 @@ function collectTokenDefs(doc, relPath) {
             rawKey: key,
             normKey: normalizeTokenKey(key),
             group: canonicalGroupForPath(segs),
-            themeBucket: themeBucketForPath(segs),
+            themeBucket: bucket,
             value: val.$value,
           });
         } else {
@@ -396,7 +409,7 @@ function collectTokenDefs(doc, relPath) {
           rawKey: key,
           normKey: normalizeTokenKey(key),
           group: canonicalGroupForPath(segs),
-          themeBucket: themeBucketForPath(segs),
+          themeBucket: bucket,
           value: val,
         });
       }
@@ -454,6 +467,21 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
  * AND no competing token files or undeclared generator forks exist.
  */
 export function checkSingleTokenSot(repoRoot, config, { inventory = null, existingLock = null, precomputedCompCheck = null } = {}) {
+  // Strict opt-in gate: when contracts.tokens = "none" and [ui_spec] is not configured,
+  // INV_SINGLE_TOKEN_SOT stays NOT_APPLICABLE instead of spraying false errors across legacy token dirs.
+  if (config?.contracts?.tokens === 'none' && !config?._hasUiSpecSec) {
+    return {
+      invariant: 'INV_SINGLE_TOKEN_SOT',
+      ok: true,
+      verdict: 'NOT_APPLICABLE',
+      skipped_reason: 'contracts.tokens = "none" and [ui_spec] not configured',
+      token_files: [],
+      theme_files: [],
+      duplicates: [],
+      undeclared_forks: [],
+      errors: [],
+    };
+  }
   const errors = [];
   const duplicates = [];
   const undeclaredForks = [];
