@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectLocalRustTargets } from '../../../src/cell-matrix.mjs';
+import { detectLocalRustTargets } from '../../../src/invariants/cell-matrix.mjs';
 import { execSafe, firstLine, hasBin } from './proc.mjs';
 
 export function resolveLegionRoot() {

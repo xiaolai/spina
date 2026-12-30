@@ -3,25 +3,26 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { SPINA_VERSION } from '../src/constants.mjs';
-import { initProject } from '../src/scaffold.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runUpgrade } from '../src/ops.mjs';
-import { initCi, readLedger } from '../src/gate.mjs';
-import { runImpact } from '../src/impact.mjs';
-import { verifyAbi } from '../src/abi.mjs';
-import { gitCatFileBatch } from '../src/git.mjs';
-import { inventoryRepo, sha256File, sha256String } from '../src/hash.mjs';
-import { isCompatLegacy05xBanner, isLockPatchCompatible } from '../src/lifecycle.mjs';
-import { foldStrConcat, maskStrings } from '../src/lexer.mjs';
-import { collapseWhitespacePreservingStrings, normalizeJsTs } from '../src/classify.mjs';
-import { checkPlatformBoundary } from '../src/check-boundary.mjs';
-import { checkOneOwnerRatchet } from '../src/check-ratchet.mjs';
-import { buildReverseImportGraph } from '../src/ownership.mjs';
-import { CHECK_EXPLAIN } from '../src/review-snapshot.mjs';
+import { SPINA_VERSION } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runUpgrade } from '../src/cli/ops.mjs';
+import { initCi, readLedger } from '../src/proofs/gate.mjs';
+import { runImpact } from '../src/proofs/impact.mjs';
+import { verifyAbi } from '../src/invariants/abi.mjs';
+import { gitCatFileBatch } from '../src/kernel/git.mjs';
+import { inventoryRepo, sha256File, sha256String } from '../src/kernel/hash.mjs';
+import { isCompatLegacy05xBanner, isLockPatchCompatible } from '../src/kernel/lifecycle.mjs';
+import { foldStrConcat, maskStrings } from '../src/kernel/lexer.mjs';
+import { collapseWhitespacePreservingStrings, normalizeJsTs } from '../src/invariants/classify.mjs';
+import { checkPlatformBoundary } from '../src/invariants/check-boundary.mjs';
+import { checkOneOwnerRatchet } from '../src/invariants/check-ratchet.mjs';
+import { buildReverseImportGraph } from '../src/invariants/ownership.mjs';
+import { CHECK_EXPLAIN } from '../src/proofs/review-snapshot.mjs';
 import {
   checkJournalAppendOnly,
   checkUiChangeAccounted,
@@ -29,11 +30,9 @@ import {
   projectJournal,
   recordJournalEvent,
   runDrift,
-} from '../src/journal.mjs';
-import { runMigrate } from '../src/migrate.mjs';
+} from '../src/proofs/journal.mjs';
+import { runMigrate } from '../src/proofs/migrate.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-3624-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -62,7 +61,7 @@ function commitAll(root, msg) {
 }
 
 function runCli(args, cwd) {
-  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8' });
+  return runCommand(args, { cwd });
 }
 
 test('P0-1: isCompatLegacy05xBanner supports 0.5.x -> stable 0.6.0/0.6.x and prereleases while rejecting 0.7.0 / 0.4.x', () => {

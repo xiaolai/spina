@@ -2,7 +2,7 @@
 """Independent Python oracle for `spina_lifecycle` (INV_ORACLE_BEFORE_FREEZE).
 Modes:
   --binary <path>  Validate compiled Rattle binary BEFORE freezing vectors.json.
-  --impl           Validate REAL Node ESM implementation in src/lifecycle.mjs.
+  --impl           Validate REAL Node ESM implementation in src/kernel/lifecycle.mjs.
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
 ]
 
 IMPL_JS = r"""
-import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from './src/lifecycle.mjs';
+import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from './src/kernel/lifecycle.mjs';
 const cases = JSON.parse(process.argv[1]);
 const out = cases.map(([tag, a]) => {
   switch (tag) {

@@ -18,8 +18,8 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 
 REPLAY_JS = r"""
-import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from './src/adaptive.mjs';
-import { decideAdaptiveGuard } from './src/check-adaptive.mjs';
+import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from './src/invariants/adaptive.mjs';
+import { decideAdaptiveGuard } from './src/invariants/check-adaptive.mjs';
 import fs from 'node:fs';
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));

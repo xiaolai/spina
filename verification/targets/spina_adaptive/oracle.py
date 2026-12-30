@@ -2,7 +2,7 @@
 """Independent Python oracle for `spina_adaptive` (INV_ORACLE_BEFORE_FREEZE).
 Modes:
   --binary <path>  Validate compiled Rattle binary BEFORE freezing vectors.json.
-  --impl           Validate REAL Node ESM implementation in src/adaptive.mjs & src/check-adaptive.mjs.
+  --impl           Validate REAL Node ESM implementation in src/invariants/adaptive.mjs & src/check-adaptive.mjs.
 """
 from __future__ import annotations
 
@@ -147,8 +147,8 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
 ]
 
 IMPL_JS = r"""
-import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from './src/adaptive.mjs';
-import { decideAdaptiveGuard } from './src/check-adaptive.mjs';
+import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from './src/invariants/adaptive.mjs';
+import { decideAdaptiveGuard } from './src/invariants/check-adaptive.mjs';
 const cases = JSON.parse(process.argv[1]);
 const out = cases.map(([tag, a]) => {
   switch (tag) {

@@ -5,16 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SPINA_VERSION } from '../src/constants.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runGate } from '../src/gate.mjs';
-import { formatSpinaToml, hashContractsDir, sha256String } from '../src/hash.mjs';
-import { canonicalJsonDigest } from '../src/lifecycle.mjs';
-import { parseToml } from '../src/toml.mjs';
+import { SPINA_VERSION } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runGate } from '../src/proofs/gate.mjs';
+import { formatSpinaToml, hashContractsDir, sha256String } from '../src/kernel/hash.mjs';
+import { canonicalJsonDigest } from '../src/kernel/lifecycle.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(__dirname, '../bin/spina.mjs');
 
 function mkTmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'spina-evidence-'));
@@ -37,11 +37,7 @@ function git(dir, args) {
 }
 
 function runCli(args, { env = {} } = {}) {
-  return spawnSync(process.execPath, [BIN, ...args], {
-    env: cleanEnv(env),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  return runCommand(args, { env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_COMMON_DIR: undefined, SPINA_TOOLCHAINS_OVERRIDE: undefined, ...env } });
 }
 
 function wf(root, rel, content) {

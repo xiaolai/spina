@@ -26,11 +26,11 @@ import {
   fakeWaiverVerdict,
   changeAccountedVerdict,
   projectJournal,
-} from './src/journal.mjs';
+} from './src/proofs/journal.mjs';
 import {
   proofShardVerdict,
   hermeticGateVerdict,
-} from './src/proof-shards.mjs';
+} from './src/proofs/proof-shards.mjs';
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
 const divergences = [];

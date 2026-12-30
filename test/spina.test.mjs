@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, SPINA_VERSION } from '../src/constants.mjs';
-import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
-import { runCheck } from '../src/check.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, SPINA_VERSION } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { hashContractsDir, hashCoreSources, sha256File } from '../src/kernel/hash.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
 
 function buildValidWasmStub(tagByte, symbols) {
   const uleb = (n) => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
@@ -76,7 +77,6 @@ function writeAbiManifest(appDir, platforms) {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN = path.join(REPO_ROOT, 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -91,17 +91,7 @@ function cleanGitEnv(extra = {}) {
 }
 
 function runCli(args, { cwd = REPO_ROOT, env = {} } = {}) {
-  try {
-    const stdout = execFileSync('node', [BIN, ...args], {
-      cwd,
-      encoding: 'utf8',
-      env: cleanGitEnv(env),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { status: 0, stdout, stderr: '' };
-  } catch (err) {
-    return { status: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
-  }
+  return runCommand(args, { cwd, env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_COMMON_DIR: undefined, ...env } });
 }
 
 test('CLI rejects any --skip-* flag fail-closed', () => {

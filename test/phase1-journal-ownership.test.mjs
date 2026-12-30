@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
-import { stripComments, maskStrings, foldStrConcat } from '../src/lexer.mjs';
-import { buildOwnershipGraph, checkOwnership, resolveSharedPrimitiveOwners } from '../src/ownership.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { loadSpinaConfig } from '../src/kernel/config.mjs';
+import { stripComments, maskStrings, foldStrConcat } from '../src/kernel/lexer.mjs';
+import { buildOwnershipGraph, checkOwnership, resolveSharedPrimitiveOwners } from '../src/invariants/ownership.mjs';
 import {
   normalizeCss,
   normalizeJsTs,
@@ -17,7 +17,7 @@ import {
   normalizeSourceForDiff,
   normalizeXml,
   runClassify,
-} from '../src/classify.mjs';
+} from '../src/invariants/classify.mjs';
 import {
   checkJournalAppendOnly,
   checkNoFakeWaiver,
@@ -26,8 +26,8 @@ import {
   projectJournal,
   recordJournalEvent,
   runDrift,
-} from '../src/journal.mjs';
-import { runMigrate } from '../src/migrate.mjs';
+} from '../src/proofs/journal.mjs';
+import { runMigrate } from '../src/proofs/migrate.mjs';
 
 function mkTmp(prefix = 'spina-p1-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

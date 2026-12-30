@@ -19,8 +19,8 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 
 REPLAY_JS = r"""
-import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/contract-guard.mjs';
-import { classifyContractDomain, hashContractsDir } from './src/hash.mjs';
+import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/invariants/contract-guard.mjs';
+import { classifyContractDomain, hashContractsDir } from './src/kernel/hash.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

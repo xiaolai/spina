@@ -5,15 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { SPINA_VERSION } from '../src/constants.mjs';
-import { hashAbiSurface, hashCoreSources } from '../src/hash.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
-import { detectLocalRustTargets } from '../src/cell-matrix.mjs';
-import { runCheck } from '../src/check.mjs';
+import { SPINA_VERSION } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { hashAbiSurface, hashCoreSources } from '../src/kernel/hash.mjs';
+import { loadSpinaConfig } from '../src/kernel/config.mjs';
+import { detectLocalRustTargets } from '../src/invariants/cell-matrix.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN = path.join(REPO_ROOT, 'bin', 'spina.mjs');
 
 const mkTmp = (prefix = 'spina-lc-') => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 const cleanGitEnv = (extra = {}) => {
@@ -23,12 +23,7 @@ const cleanGitEnv = (extra = {}) => {
 };
 
 function runCli(args, { cwd = REPO_ROOT, env = {} } = {}) {
-  try {
-    const stdout = execFileSync('node', [BIN, ...args], { cwd, encoding: 'utf8', env: cleanGitEnv(env), stdio: ['ignore', 'pipe', 'pipe'] });
-    return { status: 0, stdout, stderr: '' };
-  } catch (err) {
-    return { status: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
-  }
+  return runCommand(args, { cwd, env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_COMMON_DIR: undefined, ...env } });
 }
 
 function git(dir, args) {
@@ -293,7 +288,7 @@ test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. s
     // Verify detectLocalRustTargets directly under completely isolated PATH (no rustup anywhere on PATH).
     const probeOut = execFileSync(
       path.join(fakeBin, 'node'),
-      ['--input-type=module', '-e', `import { probeLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'cell-matrix.mjs'))}; console.log(JSON.stringify(probeLocalRustTargets()));`],
+      ['--input-type=module', '-e', `import { probeLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'invariants', 'cell-matrix.mjs'))}; console.log(JSON.stringify(probeLocalRustTargets()));`],
       { encoding: 'utf8', env: cleanGitEnv({ PATH: minPath }) },
     ).trim();
     const probeJson = JSON.parse(probeOut);
@@ -329,7 +324,7 @@ test('Task #3224: abi build without rustup on PATH probes rustc sysroot (incl. s
       try {
         const permProbe = JSON.parse(execFileSync(
           path.join(fakeBin, 'node'),
-          ['--input-type=module', '-e', `import { probeLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'cell-matrix.mjs'))}; console.log(JSON.stringify(probeLocalRustTargets()));`],
+          ['--input-type=module', '-e', `import { probeLocalRustTargets } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'invariants', 'cell-matrix.mjs'))}; console.log(JSON.stringify(probeLocalRustTargets()));`],
           { encoding: 'utf8', env: cleanGitEnv({ PATH: minPath }) },
         ).trim());
         assert.equal(permProbe.ok, false);

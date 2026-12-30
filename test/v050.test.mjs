@@ -5,18 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, LOCK_SCHEMA_VERSION, SPINA_VERSION } from '../src/constants.mjs';
-import { hashAbiSurface, hashContractsDir, hashCoreSources, isAbiSurfaceIgnored, sha256File, sha256String } from '../src/hash.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runDiff, runDoctor, runUpgrade } from '../src/ops.mjs';
-import { verifyAbi } from '../src/abi.mjs';
-import { runImpact } from '../src/impact.mjs';
-import { runGateDiff } from '../src/contract-guard.mjs';
-import { isLockPatchCompatible, isPatchBannerEquivalent, isSamePatchLineage } from '../src/lifecycle.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, LOCK_SCHEMA_VERSION, SPINA_VERSION } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { hashAbiSurface, hashContractsDir, hashCoreSources, isAbiSurfaceIgnored, sha256File, sha256String } from '../src/kernel/hash.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runDiff, runDoctor, runUpgrade } from '../src/cli/ops.mjs';
+import { verifyAbi } from '../src/invariants/abi.mjs';
+import { runImpact } from '../src/proofs/impact.mjs';
+import { runGateDiff } from '../src/invariants/gate-diff.mjs';
+import { isLockPatchCompatible, isPatchBannerEquivalent, isSamePatchLineage } from '../src/kernel/lifecycle.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = path.join(REPO_ROOT, 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-v050-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -37,17 +37,7 @@ function cleanGitEnv(extra = {}) {
 }
 
 function runCli(args, { cwd = REPO_ROOT, env = {} } = {}) {
-  try {
-    const stdout = execFileSync('node', [BIN, ...args], {
-      cwd,
-      encoding: 'utf8',
-      env: cleanGitEnv(env),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { status: 0, stdout, stderr: '' };
-  } catch (err) {
-    return { status: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
-  }
+  return runCommand(args, { cwd, env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_COMMON_DIR: undefined, ...env } });
 }
 
 function git(dir, args) {

@@ -4,19 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { SPINA_GENERATOR_ABI_REV } from '../src/constants.mjs';
-import { loadSpinaConfig, resolveConfigPath, validateAndExpandConfig } from '../src/config.mjs';
-import { formatSpinaToml, isAllowedBenignRepoSymlink } from '../src/hash.mjs';
-import { parseToml } from '../src/toml.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runDiff, runDoctor, runStatus, runUpgrade } from '../src/ops.mjs';
-import { runImpact } from '../src/impact.mjs';
-import { runGateDiff } from '../src/contract-guard.mjs';
-import { checkPlatformBoundary } from '../src/check-boundary.mjs';
-import { compactLiteralPolicy, formatCompactLiteralPolicy, pruneLiteralPolicy, runLiteralPolicy, validateLiteralPolicy } from '../src/literal-policy.mjs';
+import { SPINA_GENERATOR_ABI_REV } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { loadSpinaConfig, resolveConfigPath, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { formatSpinaToml, isAllowedBenignRepoSymlink } from '../src/kernel/hash.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runDiff, runDoctor, runStatus, runUpgrade } from '../src/cli/ops.mjs';
+import { runImpact } from '../src/proofs/impact.mjs';
+import { runGateDiff } from '../src/invariants/gate-diff.mjs';
+import { checkPlatformBoundary } from '../src/invariants/check-boundary.mjs';
+import { compactLiteralPolicy, formatCompactLiteralPolicy, pruneLiteralPolicy, runLiteralPolicy, validateLiteralPolicy } from '../src/invariants/literal-policy.mjs';
 
-const BIN = path.resolve('bin/spina.mjs');
 
 function mkTmp(prefix = 'spina-w2-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -29,10 +29,7 @@ function wf(root, rel, content) {
 }
 
 function runCli(args, envExtra = {}) {
-  return spawnSync(process.execPath, [BIN, ...args], {
-    encoding: 'utf8',
-    env: { ...process.env, ...envExtra },
-  });
+  return runCommand(args, { env: envExtra });
 }
 
 function seedDotSpinaRepo(root, { contractsDir = 'core/contracts', lockFile = '.spina/spina.lock', configRel = '.spina/spina.toml' } = {}) {

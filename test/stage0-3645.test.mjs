@@ -5,22 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FORBIDDEN_LOCAL_GENERATORS, SPINA_GENERATOR_ABI_REV } from '../src/constants.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
-import { initProject } from '../src/scaffold.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runUpgrade } from '../src/ops.mjs';
-import { checkSingleTokenSot } from '../src/token-sot.mjs';
-import { checkPlatformBoundary } from '../src/check-boundary.mjs';
-import { buildOwnershipGraph } from '../src/ownership.mjs';
-import { recordJournalEvent, runDrift } from '../src/journal.mjs';
-import { evaluateCellMatrix } from '../src/cell-matrix.mjs';
-import { isPatchBannerEquivalent } from '../src/lifecycle.mjs';
-import { sha256String } from '../src/hash.mjs';
+import { FORBIDDEN_LOCAL_GENERATORS, SPINA_GENERATOR_ABI_REV } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { loadSpinaConfig } from '../src/kernel/config.mjs';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runUpgrade } from '../src/cli/ops.mjs';
+import { checkSingleTokenSot } from '../src/invariants/token-sot.mjs';
+import { checkPlatformBoundary } from '../src/invariants/check-boundary.mjs';
+import { buildOwnershipGraph } from '../src/invariants/ownership.mjs';
+import { recordJournalEvent, runDrift } from '../src/proofs/journal.mjs';
+import { evaluateCellMatrix } from '../src/invariants/cell-matrix.mjs';
+import { isPatchBannerEquivalent } from '../src/kernel/lifecycle.mjs';
+import { sha256String } from '../src/kernel/hash.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-3645-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -33,7 +32,7 @@ function wf(root, rel, content) {
 }
 
 function runCli(args, cwd) {
-  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8' });
+  return runCommand(args, { cwd });
 }
 
 test('Stage 0 (1): INV_SINGLE_TOKEN_SOT is strictly NOT_APPLICABLE when tokens="none" without [ui_spec], buckets named palettes/themes, allows summary metadata, and excludes verify-harmonyos.mjs', () => {

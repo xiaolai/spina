@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runGen } from '../src/gen.mjs';
-import { canonicalJsonDigest } from '../src/lifecycle.mjs';
-import { buildReviewSnapshot, runReviewSnapshot } from '../src/review-snapshot.mjs';
-import { initProject } from '../src/scaffold.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { canonicalJsonDigest } from '../src/kernel/lifecycle.mjs';
+import { buildReviewSnapshot, runReviewSnapshot } from '../src/proofs/review-snapshot.mjs';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runCommand } from '../src/cli/main.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(__dirname, '..', 'bin', 'spina.mjs');
 
 function makeTempDir(prefix = 'spina-review-snap-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -69,9 +69,7 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
 
     // --out via CLI writes canonical-digest-consistent snapshot envelope and allows replacing an existing valid snapshot
     const outFile = path.join(dir, 'nested', 'out.spina-review.json');
-    const stdout = execFileSync(process.execPath, [BIN, 'review-snapshot', '--dir', repo, '--out', outFile, '--json'], {
-      encoding: 'utf8',
-    });
+    const stdout = runCommand(['review-snapshot', '--dir', repo, '--out', outFile, '--json']).stdout;
     const summary = JSON.parse(stdout);
     assert.equal(summary.ok, true);
     assert.equal(summary.out_path, path.resolve(outFile));
@@ -93,9 +91,7 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
 
     // CLI --out failure with --json returns failure envelope (never hides errors behind raw snapshot)
-    const cliFail = spawnSync(process.execPath, [BIN, 'review-snapshot', '--dir', repo, '--out', tomlPath, '--json'], {
-      encoding: 'utf8',
-    });
+    const cliFail = runCommand(['review-snapshot', '--dir', repo, '--out', tomlPath, '--json']);
     assert.equal(cliFail.status, 1);
     const parsedFailBody = JSON.parse(cliFail.stdout);
     assert.equal(parsedFailBody.ok, false);
@@ -103,9 +99,7 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
 
     // --json without --out streams the exact snapshot envelope
-    const rawSnapOut = execFileSync(process.execPath, [BIN, 'review-snapshot', '--dir', repo, '--json'], {
-      encoding: 'utf8',
-    });
+    const rawSnapOut = runCommand(['review-snapshot', '--dir', repo, '--json']).stdout;
     const streamed = JSON.parse(rawSnapOut);
     assert.equal(streamed.schema, 'spina.review-snapshot.v1');
     const { digest_sha256: sDigest, ...sBody } = streamed;
@@ -152,14 +146,14 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
     const hdrPath = path.join(badGenDir, 'core', 'include', 'spina_kernel.h');
     fs.rmSync(hdrPath, { force: true });
     fs.mkdirSync(hdrPath, { recursive: true });
-    const badCli = spawnSync(process.execPath, [BIN, 'review-snapshot', '--dir', badGenDir, '--json'], { encoding: 'utf8' });
+    const badCli = runCommand(['review-snapshot', '--dir', badGenDir, '--json']);
     assert.equal(badCli.status, 1);
     const badCliJson = JSON.parse(badCli.stdout);
     assert.equal(badCliJson.ok, false);
     assert.ok(Array.isArray(badCliJson.errors) && badCliJson.errors.length > 0);
 
     // --help advertises review-snapshot
-    const help = execFileSync(process.execPath, [BIN, '--help'], { encoding: 'utf8' });
+    const help = runCommand(['--help']).stdout;
     assert.match(help, /review-snapshot/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -2,7 +2,7 @@
 """Independent Python oracle for `spina_contract_guard` (INV_ORACLE_BEFORE_FREEZE).
 Modes:
   --binary <path>  Validate compiled Rattle binary BEFORE freezing vectors.json.
-  --impl           Validate REAL Node ESM implementation in src/contract-guard.mjs.
+  --impl           Validate REAL Node ESM implementation in src/invariants/contract-guard.mjs.
 """
 from __future__ import annotations
 
@@ -134,8 +134,8 @@ IMPL_JS = r"""
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/contract-guard.mjs';
-import { classifyContractDomain, hashContractsDir } from './src/hash.mjs';
+import { varianceEntryVerdict, contractGateDiffVerdict, consumptionVerdict, domainHashAffected } from './src/invariants/contract-guard.mjs';
+import { classifyContractDomain, hashContractsDir } from './src/kernel/hash.mjs';
 
 const CAT_FILES = [
   'contracts/README.md',

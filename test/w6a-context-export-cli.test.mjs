@@ -13,20 +13,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { initProject } from '../src/scaffold.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { createRepoContext } from '../src/context.mjs';
-import { checkHermeticGate } from '../src/proof-shards.mjs';
-import { exportFaberTokens, FABER_TOKENS_SCHEMA } from '../src/export.mjs';
-import { buildOwnershipGraph } from '../src/ownership.mjs';
-import { canonicalJsonDigest } from '../src/lifecycle.mjs';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { loadSpinaConfig } from '../src/kernel/config.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { createRepoContext } from '../src/kernel/context.mjs';
+import { checkHermeticGate } from '../src/proofs/proof-shards.mjs';
+import { exportFaberTokens, FABER_TOKENS_SCHEMA } from '../src/emitters/export.mjs';
+import { buildOwnershipGraph } from '../src/invariants/ownership.mjs';
+import { canonicalJsonDigest } from '../src/kernel/lifecycle.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-w6a-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -40,11 +39,7 @@ function wf(root, rel, content) {
 }
 
 function runCli(args, cwd, envExtra = {}) {
-  return spawnSync(process.execPath, [BIN, ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, ...envExtra },
-  });
+  return runCommand(args, { cwd, env: envExtra });
 }
 
 function initGit(root) {

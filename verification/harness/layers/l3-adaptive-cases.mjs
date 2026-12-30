@@ -5,10 +5,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultAdaptiveDoc } from '../../../src/adaptive.mjs';
-import { checkAdaptive } from '../../../src/check-adaptive.mjs';
-import { loadSpinaConfig } from '../../../src/config.mjs';
-import { runGen } from '../../../src/gen.mjs';
+import { defaultAdaptiveDoc } from '../../../src/invariants/adaptive.mjs';
+import { checkAdaptive } from '../../../src/invariants/check-adaptive.mjs';
+import { loadSpinaConfig } from '../../../src/kernel/config.mjs';
+import { runGen } from '../../../src/emitters/gen.mjs';
 
 function assertAttackMatches(d, cfg, rel, surface, src) {
   const full = path.join(d, rel);

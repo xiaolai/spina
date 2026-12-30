@@ -14,22 +14,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ALL_PLATFORMS, ALL_SURFACES, CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
-import { hashAbiSurface, hashContractsDir, formatSpinaToml } from '../src/hash.mjs';
-import { initProject, addPlatforms } from '../src/scaffold.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runImpact } from '../src/impact.mjs';
-import { runGate } from '../src/gate.mjs';
-import { buildGateReceipt } from '../src/lifecycle.mjs';
-import { buildAbi, verifyAbi } from '../src/abi.mjs';
-import { compareVersions, checkArchBoundaries, checkDispatchOps, checkRuntimeFloors } from '../src/runtime-guards.mjs';
+import { ALL_PLATFORMS, ALL_SURFACES, CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { loadSpinaConfig } from '../src/kernel/config.mjs';
+import { hashAbiSurface, hashContractsDir, formatSpinaToml } from '../src/kernel/hash.mjs';
+import { initProject, addPlatforms } from '../src/emitters/scaffold.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runImpact } from '../src/proofs/impact.mjs';
+import { runGate } from '../src/proofs/gate.mjs';
+import { buildGateReceipt } from '../src/kernel/lifecycle.mjs';
+import { buildAbi, verifyAbi } from '../src/invariants/abi.mjs';
+import { compareVersions, checkRuntimeFloors } from '../src/invariants/runtime-floors.mjs';
+import { checkArchBoundaries } from '../src/invariants/arch-boundaries.mjs';
+import { checkDispatchOps } from '../src/invariants/dispatch-ops.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-w5-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -43,7 +44,7 @@ function wf(root, rel, content) {
 }
 
 function runCli(args, cwd) {
-  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8' });
+  return runCommand(args, { cwd });
 }
 
 function initGit(root) {
@@ -323,7 +324,7 @@ test('W5 (4): --mode pr fails closed on unexpected UNPROVISIONED cells and honor
     commitAll(root, 'allow unprov in pr');
 
     // Set SPINA_TOOLCHAINS_OVERRIDE in pr -> forbidden!
-    const prEnvBad = spawnSync(process.execPath, [BIN, 'check', '--mode', 'pr', '--dir', root, '--json'], {
+    const prEnvBad = runCommand(['check', '--mode', 'pr', '--dir', root, '--json'], {
       cwd: root, encoding: 'utf8', env: { ...process.env, SPINA_TOOLCHAINS_OVERRIDE: 'web,macos' },
     });
     assert.equal(prEnvBad.status, 1);

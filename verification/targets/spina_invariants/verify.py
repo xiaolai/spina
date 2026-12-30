@@ -18,9 +18,9 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 
 REPLAY_JS = r"""
-import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/config.mjs';
-import { resolveCellStatus, evaluateMatrixGate } from './src/cell-matrix.mjs';
-import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic, checkRatchetV2Metric, checkRatchetV2ClusterSum } from './src/check-ratchet.mjs';
+import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/kernel/config.mjs';
+import { resolveCellStatus, evaluateMatrixGate } from './src/invariants/cell-matrix.mjs';
+import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic, checkRatchetV2Metric, checkRatchetV2ClusterSum } from './src/invariants/check-ratchet.mjs';
 import fs from 'node:fs';
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));

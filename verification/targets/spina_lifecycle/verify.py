@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 
 REPLAY_JS = r"""
-import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from './src/lifecycle.mjs';
+import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from './src/kernel/lifecycle.mjs';
 import fs from 'node:fs';
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));

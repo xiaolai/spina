@@ -14,15 +14,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { initProject } from '../src/scaffold.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { formatSpinaToml } from '../src/hash.mjs';
-import { parseToml } from '../src/toml.mjs';
-import { checkConsumption } from '../src/contract-guard.mjs';
-import { runImpact } from '../src/impact.mjs';
-import { SPINA_GENERATOR_ABI_REV, SPINA_VERSION, isManagedOutputPath, artifactDomainKey } from '../src/constants.mjs';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { formatSpinaToml } from '../src/kernel/hash.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
+import { checkConsumption } from '../src/invariants/consumption.mjs';
+import { runImpact } from '../src/proofs/impact.mjs';
+import { SPINA_GENERATOR_ABI_REV, SPINA_VERSION, isManagedOutputPath, artifactDomainKey } from '../src/kernel/constants.mjs';
 
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'spina-w1a-'));
 const wf = (root, rel, content) => {

@@ -10,14 +10,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FORBIDDEN_LOCAL_GENERATORS } from '../../../src/constants.mjs';
-import { validateSchemaDoc } from '../../../src/gen-defaults.mjs';
-import { loadI18nCatalogs } from '../../../src/gen-i18n.mjs';
-import { extractGroup } from '../../../src/gen-tokens.mjs';
-import { checkOneOwnerRatchet } from '../../../src/check-ratchet.mjs';
-import { checkRtAndWiringIsolation } from '../../../src/check-rt-wiring.mjs';
-import { checkPlatformBoundary } from '../../../src/check-boundary.mjs';
-import { inventoryRepo } from '../../../src/hash.mjs';
+import { FORBIDDEN_LOCAL_GENERATORS } from '../../../src/kernel/constants.mjs';
+import { validateSchemaDoc } from '../../../src/emitters/gen-defaults.mjs';
+import { loadI18nCatalogs } from '../../../src/emitters/gen-i18n.mjs';
+import { extractGroup } from '../../../src/emitters/gen-tokens.mjs';
+import { checkOneOwnerRatchet } from '../../../src/invariants/check-ratchet.mjs';
+import { checkRtAndWiringIsolation } from '../../../src/invariants/check-rt-wiring.mjs';
+import { checkPlatformBoundary } from '../../../src/invariants/check-boundary.mjs';
+import { inventoryRepo } from '../../../src/kernel/hash.mjs';
 import { resolveLegionRoot, resolveShadowRepo } from '../lib/env.mjs';
 import { archiveRepoHead, copyRepoReadOnly, probeGitHead, snapshotGitHead, validateShadowSourceRoot } from '../lib/shadow-copy.mjs';
 

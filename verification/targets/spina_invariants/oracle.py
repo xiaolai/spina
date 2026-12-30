@@ -41,9 +41,9 @@ def make_binary_eval(binary: Path) -> Callable[[int, list[int]], int]:
 
 def make_impl_eval() -> Callable[[int, list[int]], int]:
     bridge_js = r"""
-import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/config.mjs';
-import { resolveCellStatus, evaluateMatrixGate } from './src/cell-matrix.mjs';
-import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic, checkRatchetV2Metric, checkRatchetV2ClusterSum } from './src/check-ratchet.mjs';
+import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/kernel/config.mjs';
+import { resolveCellStatus, evaluateMatrixGate } from './src/invariants/cell-matrix.mjs';
+import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic, checkRatchetV2Metric, checkRatchetV2ClusterSum } from './src/invariants/check-ratchet.mjs';
 import readline from 'node:readline';
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });

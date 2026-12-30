@@ -1,35 +1,31 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseToml } from '../src/toml.mjs';
-import { validateAndExpandConfig } from '../src/config.mjs';
-import { formatSpinaToml, hashContractsDir, sha256String } from '../src/hash.mjs';
-import { checkConsumption, checkVariances, runGateDiff } from '../src/contract-guard.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runDiff, runUpgrade } from '../src/ops.mjs';
-import { runGate } from '../src/gate.mjs';
-import { canonicalJsonDigest, cleanGitEnv } from '../src/lifecycle.mjs';
-import { SPINA_VERSION } from '../src/constants.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { formatSpinaToml, hashContractsDir, sha256String } from '../src/kernel/hash.mjs';
+import { checkConsumption } from '../src/invariants/consumption.mjs';
+import { checkVariances } from '../src/invariants/contract-guard.mjs';
+import { runGateDiff } from '../src/invariants/gate-diff.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runDiff, runUpgrade } from '../src/cli/ops.mjs';
+import { runGate } from '../src/proofs/gate.mjs';
+import { canonicalJsonDigest, cleanGitEnv } from '../src/kernel/lifecycle.mjs';
+import { SPINA_VERSION } from '../src/kernel/constants.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-cg-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 function runCli(args, { cwd = process.cwd(), env = {} } = {}) {
-  return spawnSync(process.execPath, [BIN, ...args], {
-    cwd,
-    env: { ...process.env, ...env },
-    encoding: 'utf8',
-    timeout: 30000,
-  });
+  return runCommand(args, { cwd, env });
 }
 
 function git(repo, args) {

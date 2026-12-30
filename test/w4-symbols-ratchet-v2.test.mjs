@@ -5,30 +5,30 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { runCheck } from '../src/check.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
 import {
   checkOneOwnerRatchet,
   checkRatchetV2ClusterSum,
   checkRatchetV2Metric,
   scanStoreClustersV2,
   validateRatchetObject,
-} from '../src/check-ratchet.mjs';
-import { runClassify } from '../src/classify.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { RATCHET_V2_DEFAULTS } from '../src/constants.mjs';
-import { formatSpinaToml } from '../src/hash.mjs';
+} from '../src/invariants/check-ratchet.mjs';
+import { runClassify } from '../src/invariants/classify.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { RATCHET_V2_DEFAULTS } from '../src/kernel/constants.mjs';
+import { formatSpinaToml } from '../src/kernel/hash.mjs';
 import {
   diffLangSymbols,
   extractLangImports,
   extractLangSymbols,
   symbolLangForPath,
-} from '../src/lang-symbols.mjs';
+} from '../src/invariants/lang-symbols.mjs';
 import {
   buildOwnershipGraph,
   isPlatformScaffoldingPath,
   parseFileSymbolRef,
-} from '../src/ownership.mjs';
-import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/ratchet-cli.mjs';
+} from '../src/invariants/ownership.mjs';
+import { ratchetInit, ratchetStatus, ratchetTighten } from '../src/cli/ratchet-cli.mjs';
 
 function mkTemp(prefix = 'spina-w4-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

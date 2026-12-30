@@ -2,7 +2,7 @@
 """Independent Python oracle for `spina_journal` (INV_ORACLE_BEFORE_FREEZE).
 Modes:
   --binary <path>  Validate compiled Rattle binary BEFORE freezing vectors.json.
-  --impl           Validate REAL Node ESM implementation in src/journal.mjs.
+  --impl           Validate REAL Node ESM implementation in src/proofs/journal.mjs.
 """
 from __future__ import annotations
 
@@ -231,11 +231,11 @@ import {
   obligationClosedByClosure,
   fakeWaiverVerdict,
   changeAccountedVerdict,
-} from './src/journal.mjs';
+} from './src/proofs/journal.mjs';
 import {
   proofShardVerdict,
   hermeticGateVerdict,
-} from './src/proof-shards.mjs';
+} from './src/proofs/proof-shards.mjs';
 
 const cases = JSON.parse(process.argv[1]);
 const out = cases.map(([tag, a]) => {

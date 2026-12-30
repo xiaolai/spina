@@ -12,16 +12,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { initProject } from '../src/scaffold.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { parseToml } from '../src/toml.mjs';
-import { formatSpinaToml } from '../src/hash.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runImpact } from '../src/impact.mjs';
-import { checkJournalAppendOnly, checkNoFakeWaiver, loadJournalEvents, projectJournal } from '../src/journal.mjs';
-import { runMigrate } from '../src/migrate.mjs';
+import { execFileSync } from 'node:child_process';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
+import { formatSpinaToml } from '../src/kernel/hash.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runImpact } from '../src/proofs/impact.mjs';
+import { checkJournalAppendOnly, checkNoFakeWaiver, loadJournalEvents, projectJournal } from '../src/proofs/journal.mjs';
+import { runMigrate } from '../src/proofs/migrate.mjs';
 import {
   appendReceipt,
   checkHermeticGate,
@@ -34,9 +35,8 @@ import {
   proofShardVerdict,
   validateProofShard,
   writeProofShard,
-} from '../src/proof-shards.mjs';
+} from '../src/proofs/proof-shards.mjs';
 
-const BIN = path.resolve('bin/spina.mjs');
 
 function mkTmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'spina-w3-'));
@@ -70,7 +70,7 @@ function initGitRepo(root) {
 }
 
 function runCli(args, cwd) {
-  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8' });
+  return runCommand(args, { cwd });
 }
 
 test('W3 (1): per-capability proof shards (<4 KB), banned keys, closed schema, and INV_PROOF_DIFF_BOUNDED', () => {

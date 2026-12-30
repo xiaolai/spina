@@ -7,9 +7,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { initProject } from '../../../src/scaffold.mjs';
-import { buildAbi, verifyAbi } from '../../../src/abi.mjs';
-import { findDuplicateJsonKey } from '../../../src/utils.mjs';
+import { initProject } from '../../../src/emitters/scaffold.mjs';
+import { buildAbi, verifyAbi } from '../../../src/invariants/abi.mjs';
+import { findDuplicateJsonKey } from '../../../src/kernel/utils.mjs';
 import { sha256Text } from '../lib/schema.mjs';
 import { resolveRemoteHost } from '../lib/env.mjs';
 import { cleanGitEnv, execSafe } from '../lib/proc.mjs';

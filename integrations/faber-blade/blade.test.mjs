@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildGateReceipt, canonicalJsonDigest } from '../../src/lifecycle.mjs';
-import { buildReviewSnapshot } from '../../src/review-snapshot.mjs';
+import { buildGateReceipt, canonicalJsonDigest } from '../../src/kernel/lifecycle.mjs';
+import { buildReviewSnapshot } from '../../src/proofs/review-snapshot.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BLADE_PATH = path.join(__dirname, 'blade.mjs');

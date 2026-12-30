@@ -4,85 +4,85 @@
   "mutations": [
     {
       "id": "m01_journal_allow_modified",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (modifiedCount > 0) return 1;",
       "new": "if (modifiedCount > 1) return 1;"
     },
     {
       "id": "m02_journal_allow_deleted",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (deletedCount > 0) return 2;",
       "new": "if (deletedCount > 1) return 2;"
     },
     {
       "id": "m03_journal_allow_dup_idemp",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (dupIdempotency > 0) return 4;",
       "new": "if (dupIdempotency > 1) return 4;"
     },
     {
       "id": "m04_dag_ignore_cites",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "&& closureCitesEvent === 1\n    && evidenceValid === 1",
       "new": "&& evidenceValid === 1"
     },
     {
       "id": "m05_dag_ignore_evidence",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "&& closureCitesEvent === 1\n    && evidenceValid === 1",
       "new": "&& closureCitesEvent === 1"
     },
     {
       "id": "m06_waiver_allow_trailer",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (hasTrailer > 0) return 1;",
       "new": "if (hasTrailer > 1) return 1;"
     },
     {
       "id": "m07_waiver_allow_add_remove",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (isAddRemove > 0) return 3;",
       "new": "if (isAddRemove > 1) return 3;"
     },
     {
       "id": "m08_waiver_allow_contract_edit",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (isContractEdit > 0) return 4;",
       "new": "if (isContractEdit > 1) return 4;"
     },
     {
       "id": "m09_waiver_allow_budget",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "if (withinBudget !== 1) return 8;",
       "new": "if (withinBudget === 99) return 8;"
     },
     {
       "id": "m10_accounted_silent_pass",
-      "file": "src/journal.mjs",
+      "file": "src/proofs/journal.mjs",
       "old": "  return 1;\n}\n\n// ---------------------------------------------------------------------------\n// Helpers",
       "new": "  return 0;\n}\n\n// ---------------------------------------------------------------------------\n// Helpers"
     },
     {
       "id": "m11_shard_allow_oversize",
-      "file": "src/proof-shards.mjs",
+      "file": "src/proofs/proof-shards.mjs",
       "old": "  if (maxBytes === 0 || byteSize > maxBytes) return 1;",
       "new": "  if (maxBytes === 0) return 1;"
     },
     {
       "id": "m12_shard_allow_banned_key",
-      "file": "src/proof-shards.mjs",
+      "file": "src/proofs/proof-shards.mjs",
       "old": "  if (hasBannedKey > 0) return 2;",
       "new": "  if (hasBannedKey > 1) return 2;"
     },
     {
       "id": "m13_hermetic_allow_gitignored",
-      "file": "src/proof-shards.mjs",
+      "file": "src/proofs/proof-shards.mjs",
       "old": "  if (isGitignored > 0) return 2;",
       "new": "  if (isGitignored > 1) return 2;"
     },
     {
       "id": "m14_hermetic_allow_symlink_escape",
-      "file": "src/proof-shards.mjs",
+      "file": "src/proofs/proof-shards.mjs",
       "old": "  if (isSymlinkEscape > 0) return 1;",
       "new": "  if (isSymlinkEscape > 1) return 1;"
     }

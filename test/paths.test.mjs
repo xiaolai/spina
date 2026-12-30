@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultAdaptiveDoc } from '../src/adaptive.mjs';
-import { checkAdaptive } from '../src/check-adaptive.mjs';
-import { checkRtAndWiringIsolation } from '../src/check-rt-wiring.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { isManagedOutputPath } from '../src/constants.mjs';
-import { formatSpinaToml, hashCoreSources } from '../src/hash.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { parseToml } from '../src/toml.mjs';
+import { defaultAdaptiveDoc } from '../src/invariants/adaptive.mjs';
+import { checkAdaptive } from '../src/invariants/check-adaptive.mjs';
+import { checkRtAndWiringIsolation } from '../src/invariants/check-rt-wiring.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { isManagedOutputPath } from '../src/kernel/constants.mjs';
+import { formatSpinaToml, hashCoreSources } from '../src/kernel/hash.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
 
 function mkTmp(prefix = 'spina-paths-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

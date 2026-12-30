@@ -3,12 +3,12 @@
  * and adaptive.json fuzz case generator for Layer 2.
  */
 
-import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from '../../../src/config.mjs';
-import { resolveCellStatus, evaluateMatrixGate } from '../../../src/cell-matrix.mjs';
-import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from '../../../src/check-ratchet.mjs';
-import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from '../../../src/adaptive.mjs';
-import { decideAdaptiveGuard } from '../../../src/check-adaptive.mjs';
-import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from '../../../src/lifecycle.mjs';
+import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from '../../../src/kernel/config.mjs';
+import { resolveCellStatus, evaluateMatrixGate } from '../../../src/invariants/cell-matrix.mjs';
+import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from '../../../src/invariants/check-ratchet.mjs';
+import { adaptiveValidateBreakpoints, adaptiveClassifyTier, adaptiveValidateTierSpec, adaptiveEffectivePanes, adaptiveHingeAvoidance } from '../../../src/invariants/adaptive.mjs';
+import { decideAdaptiveGuard } from '../../../src/invariants/check-adaptive.mjs';
+import { classifyUpgradeDrift, tightenRatchetCap, computeGateReceiptVerdict, canRemovePlatform } from '../../../src/kernel/lifecycle.mjs';
 import { execSafe } from '../lib/proc.mjs';
 
 const TIER_IDS = ['cover', 'compact', 'medium_fold', 'expanded', 'wide'];

@@ -5,29 +5,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
-import { adaptiveEffectivePanes, defaultAdaptiveDoc, validateAdaptiveContract } from '../src/adaptive.mjs';
-import { hashContractsDir, hashCoreSources, sha256File } from '../src/hash.mjs';
-import { runCheck } from '../src/check.mjs';
-import { runGen } from '../src/gen.mjs';
-import { detectLocalRustTargets, wasmExportsMatch } from '../src/cell-matrix.mjs';
+import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { adaptiveEffectivePanes, defaultAdaptiveDoc, validateAdaptiveContract } from '../src/invariants/adaptive.mjs';
+import { hashContractsDir, hashCoreSources, sha256File } from '../src/kernel/hash.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { detectLocalRustTargets, wasmExportsMatch } from '../src/invariants/cell-matrix.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN = path.join(REPO_ROOT, 'bin', 'spina.mjs');
 
 function mkTmp(prefix = 'spina-adaptive-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 function runCli(args, env = {}) {
-  const cleanEnv = { ...process.env, ...env };
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete cleanEnv[k];
-  try {
-    return { status: 0, stdout: execFileSync('node', [BIN, ...args], { encoding: 'utf8', env: cleanEnv, stdio: ['ignore', 'pipe', 'pipe'] }), stderr: '' };
-  } catch (err) {
-    return { status: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
-  }
+  return runCommand(args, { env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_COMMON_DIR: undefined, ...env } });
 }
 
 test('CLI --help and --version document adaptive & flags accurately', () => {

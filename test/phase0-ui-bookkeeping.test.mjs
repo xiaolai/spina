@@ -11,21 +11,21 @@ import {
   OS_BOUNDARY_ENUM,
   SPINA_VERSION,
   UI_TAXONOMY_CATEGORIES,
-} from '../src/constants.mjs';
-import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
-import { formatSpinaToml, sha256File } from '../src/hash.mjs';
-import { parseToml } from '../src/toml.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { addPlatforms, initProject, removePlatforms } from '../src/scaffold.mjs';
-import { runUpgrade } from '../src/ops.mjs';
-import { checkSingleTokenSot } from '../src/token-sot.mjs';
+} from '../src/kernel/constants.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { formatSpinaToml, sha256File } from '../src/kernel/hash.mjs';
+import { parseToml } from '../src/kernel/toml.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { addPlatforms, initProject, removePlatforms } from '../src/emitters/scaffold.mjs';
+import { runUpgrade } from '../src/cli/ops.mjs';
+import { checkSingleTokenSot } from '../src/invariants/token-sot.mjs';
 import {
   isPixelOnlyTuiExempt,
   rejectBannedCommitTrailers,
   validateJournalEventSchema,
   validatePlatformVariance,
-} from '../src/ui-bookkeeping.mjs';
+} from '../src/invariants/ui-bookkeeping.mjs';
 
 function mkTmp(prefix = 'spina-phase0-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

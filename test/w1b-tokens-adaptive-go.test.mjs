@@ -24,14 +24,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { initProject } from '../src/scaffold.mjs';
-import { runGen } from '../src/gen.mjs';
-import { runCheck } from '../src/check.mjs';
-import { checkConsumption } from '../src/contract-guard.mjs';
-import { computeContrastRatio, relativeLuminance, validateContrastPairs } from '../src/gen-tokens.mjs';
-import { adaptiveClassifyTier, adaptiveEffectivePanes, adaptiveHingeAvoidance, defaultAdaptiveDoc, validateAdaptiveContract } from '../src/adaptive.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
-import { SPINA_GENERATOR_ABI_REV, SPINA_VERSION, artifactDomainKey, isManagedOutputPath } from '../src/constants.mjs';
+import { initProject } from '../src/emitters/scaffold.mjs';
+import { runGen } from '../src/emitters/gen.mjs';
+import { runCheck } from '../src/invariants/check.mjs';
+import { checkConsumption } from '../src/invariants/consumption.mjs';
+import { computeContrastRatio, relativeLuminance, validateContrastPairs } from '../src/emitters/gen-tokens.mjs';
+import { adaptiveClassifyTier, adaptiveEffectivePanes, adaptiveHingeAvoidance, defaultAdaptiveDoc, validateAdaptiveContract } from '../src/invariants/adaptive.mjs';
+import { loadSpinaConfig } from '../src/kernel/config.mjs';
+import { SPINA_GENERATOR_ABI_REV, SPINA_VERSION, artifactDomainKey, isManagedOutputPath } from '../src/kernel/constants.mjs';
 
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'spina-w1b-'));
 const wf = (root, rel, content) => {

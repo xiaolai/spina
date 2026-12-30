@@ -5,26 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { stripComments, extractGoImports } from '../src/lexer.mjs';
-import { validateAndExpandConfig } from '../src/config.mjs';
-import { ERROR_CODES } from '../src/constants.mjs';
+import { stripComments, extractGoImports } from '../src/kernel/lexer.mjs';
+import { runCommand } from '../src/cli/main.mjs';
+import { validateAndExpandConfig } from '../src/kernel/config.mjs';
+import { ERROR_CODES } from '../src/kernel/constants.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const BIN = path.join(REPO_ROOT, 'bin', 'spina.mjs');
 
 const mkTmp = (p = 'spina-h-') => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
 function runCli(args, env = {}) {
-  const cleanEnv = { ...process.env, ...env };
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) {
-    delete cleanEnv[k];
-  }
-  try {
-    return { status: 0, stdout: execFileSync('node', [BIN, ...args], { encoding: 'utf8', env: cleanEnv, stdio: ['ignore', 'pipe', 'pipe'] }), stderr: '' };
-  } catch (err) {
-    return { status: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
-  }
+  return runCommand(args, { env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_COMMON_DIR: undefined, ...env } });
 }
 
 test('Task #3095 P0 — ownership preflight, obsolete edit conflict, and release SPINA_TOOLCHAINS_OVERRIDE ban', () => {
