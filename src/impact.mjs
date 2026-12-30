@@ -426,6 +426,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (config.adaptive?.enabled) requiredInvariants.add('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
       requiredInvariants.add('INV_VARIANCE_HONESTY');
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
+      if (config.contracts?.i18n !== 'none') requiredInvariants.add('INV_I18N_PARITY');
       addPhase1Ownership();
       addPhase1Journal();
       requiredInvariants.add('INV_EVIDENCE_COVERAGE');
@@ -521,6 +522,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
               requiredInvariants.add('INV_NO_FAKE_WAIVER');
             }
           } else if (domain === 'i18n') {
+            requiredInvariants.add('INV_I18N_PARITY');
             addPhase1Ownership();
             if (config.journal?.enabled) {
               requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');

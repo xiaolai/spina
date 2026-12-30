@@ -13,6 +13,7 @@ import {
   ALLOWED_I18N,
   ALLOWED_LINUX_TARGETS,
   ALLOWED_MODALITIES,
+  ALLOWED_PLACEHOLDER_STYLES,
   ALLOWED_SCHEMAS,
   ALLOWED_TIMELINE_DIFFS,
   ALLOWED_TOKENS,
@@ -73,7 +74,7 @@ const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
 const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd', 'i18n_helpers']);
 const TARGET_KEYS = new Set(['linux']);
-const I18N_KEYS = new Set(['go_embed']);
+const I18N_KEYS = new Set(['go_embed', 'placeholder_style', 'win_helper', 'untranslated_allowlist', 'bundle_check']);
 const EVIDENCE_KEYS = new Set(['strict']);
 const EVIDENCE_TARGET_KEYS = new Set([
   'command',
@@ -406,12 +407,50 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const targetsRaw = hasTargetsSec ? raw.targets : {};
   const hasI18nSec = Object.hasOwn(raw, 'i18n') && raw.i18n && typeof raw.i18n === 'object' && !Array.isArray(raw.i18n);
   const i18nRaw = hasI18nSec ? raw.i18n : {};
-  const resolvedI18n = { go_embed: false };
-  if (hasI18nSec && Object.hasOwn(i18nRaw, 'go_embed')) {
-    if (typeof i18nRaw.go_embed !== 'boolean') {
-      errors.push('i18n.go_embed must be a boolean');
-    } else {
-      resolvedI18n.go_embed = i18nRaw.go_embed;
+  const resolvedI18n = {
+    go_embed: false,
+    placeholder_style: 'printf',
+    win_helper: false,
+    untranslated_allowlist: [],
+    bundle_check: false,
+  };
+  if (hasI18nSec) {
+    if (Object.hasOwn(i18nRaw, 'go_embed')) {
+      if (typeof i18nRaw.go_embed !== 'boolean') {
+        errors.push('i18n.go_embed must be a boolean');
+      } else {
+        resolvedI18n.go_embed = i18nRaw.go_embed;
+      }
+    }
+    if (Object.hasOwn(i18nRaw, 'placeholder_style')) {
+      const ps = i18nRaw.placeholder_style;
+      if (typeof ps !== 'string' || !ALLOWED_PLACEHOLDER_STYLES.includes(ps)) {
+        errors.push(`Invalid i18n.placeholder_style: ${JSON.stringify(ps)} (allowed: ${ALLOWED_PLACEHOLDER_STYLES.join(', ')})`);
+      } else {
+        resolvedI18n.placeholder_style = ps;
+      }
+    }
+    if (Object.hasOwn(i18nRaw, 'win_helper')) {
+      if (typeof i18nRaw.win_helper !== 'boolean') {
+        errors.push('i18n.win_helper must be a boolean');
+      } else {
+        resolvedI18n.win_helper = i18nRaw.win_helper;
+      }
+    }
+    if (Object.hasOwn(i18nRaw, 'untranslated_allowlist')) {
+      const al = i18nRaw.untranslated_allowlist;
+      if (!Array.isArray(al) || !al.every((x) => typeof x === 'string' && x.trim() !== '' && x === x.trim())) {
+        errors.push('i18n.untranslated_allowlist must be an array of non-empty key strings');
+      } else {
+        resolvedI18n.untranslated_allowlist = [...new Set(al)];
+      }
+    }
+    if (Object.hasOwn(i18nRaw, 'bundle_check')) {
+      if (typeof i18nRaw.bundle_check !== 'boolean') {
+        errors.push('i18n.bundle_check must be a boolean');
+      } else {
+        resolvedI18n.bundle_check = i18nRaw.bundle_check;
+      }
     }
   }
   const resolvedTargets = { linux: 'rust' };

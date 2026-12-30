@@ -1113,7 +1113,10 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
       return c;
     }
     if (rel.endsWith('.cs')) {
-      const winHelpers = config?.renderers?.[platform ?? 'windows']?.i18n_helpers ?? [];
+      const configuredHelpers = config?.renderers?.[platform ?? 'windows']?.i18n_helpers ?? [];
+      const winHelpers = config?.i18n?.win_helper === true
+        ? [...configuredHelpers, 'LocalizedStrings.Get', 'LocalizedStrings.Format']
+        : configuredHelpers;
       const helperRx = buildI18nHelperRegex(winHelpers);
       return lits.filter((h) => (
         (
@@ -1143,6 +1146,9 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
       return embedHit + litHit + pkgHit + fnHit;
     }
     return 0;
+  }
+  if (base === 'LocalizedStrings.g.cs') {
+    return codeOnly && rel.endsWith('.cs') ? countRegex(codeOnly, /\bLocalizedStrings\b/) : 0;
   }
   if (base === 'embed.go') {
     if (!rel.endsWith('.go') || !codeOnly) return 0;

@@ -13,6 +13,7 @@ import { checkPlatformBoundary } from './check-boundary.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { checkConsumption, checkVariances } from './contract-guard.mjs';
 import { checkSingleTokenSot } from './token-sot.mjs';
+import { checkI18nParity } from './gen-i18n.mjs';
 import { runImpact } from './impact.mjs';
 import { runEvidence } from './evidence.mjs';
 import { buildOwnershipGraph, checkOwnership } from './ownership.mjs';
@@ -28,6 +29,7 @@ export const ALL_INVARIANT_IDS = Object.freeze([
   'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
   'INV_VARIANCE_HONESTY',
   'INV_CONTRACT_CONSUMPTION',
+  'INV_I18N_PARITY',
   'INV_UI_OWNERSHIP_COMPLETE',
   'INV_JOURNAL_APPEND_ONLY',
   'INV_UI_CHANGE_ACCOUNTED',
@@ -163,6 +165,7 @@ export function runCheck(repoRoot, {
   const adaptive = need('INV_ADAPTIVE_NO_DEVICE_HARDCODE') ? checkAdaptive(repoRoot, config, { inventory }) : skipResult('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
   const variances = need('INV_VARIANCE_HONESTY') ? checkVariances(repoRoot, config) : skipResult('INV_VARIANCE_HONESTY');
   const consumption = need('INV_CONTRACT_CONSUMPTION') ? checkConsumption(repoRoot, config, { mode, inventory }) : skipResult('INV_CONTRACT_CONSUMPTION');
+  const i18nParity = need('INV_I18N_PARITY') ? checkI18nParity(repoRoot, config, { mode, inventory }) : skipResult('INV_I18N_PARITY');
 
   // Phase 1 UI/UX bookkeeping invariants (strictly opt-in via [ownership] / [journal]).
   const needOwnInv = need('INV_UI_OWNERSHIP_COMPLETE');
@@ -242,6 +245,7 @@ export function runCheck(repoRoot, {
     INV_ADAPTIVE_NO_DEVICE_HARDCODE: adaptive,
     INV_VARIANCE_HONESTY: variances,
     INV_CONTRACT_CONSUMPTION: consumption,
+    INV_I18N_PARITY: i18nParity,
   };
 
   let evidenceRes = null;

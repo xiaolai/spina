@@ -408,6 +408,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
     'INV_VARIANCE_HONESTY',
     'INV_CONTRACT_CONSUMPTION',
+    'INV_I18N_PARITY',
     'INV_UI_OWNERSHIP_COMPLETE',
     'INV_JOURNAL_APPEND_ONLY',
     'INV_UI_CHANGE_ACCOUNTED',

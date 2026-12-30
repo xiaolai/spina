@@ -87,6 +87,7 @@ test('Stage 0 (2): dynamic cell_matrix covers all invariants including INV_SINGL
       'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
       'INV_VARIANCE_HONESTY',
       'INV_CONTRACT_CONSUMPTION',
+      'INV_I18N_PARITY',
       'INV_UI_OWNERSHIP_COMPLETE',
       'INV_JOURNAL_APPEND_ONLY',
       'INV_UI_CHANGE_ACCOUNTED',
@@ -112,7 +113,7 @@ test('Stage 0 (2): dynamic cell_matrix covers all invariants including INV_SINGL
     assert.ok(evCell, 'INV_EVIDENCE_COVERAGE column missing from dynamic cell_matrix');
     assert.equal(evCell.status, 'UNPROVISIONED');
     const evCols = new Set(cmEv.cells.filter((c) => c.axis === 'platform_x_verifier').map((c) => c.col));
-    assert.equal(evCols.size, 13);
+    assert.equal(evCols.size, 14);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

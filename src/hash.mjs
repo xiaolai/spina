@@ -894,10 +894,27 @@ export function formatSpinaToml(config) {
   if (Array.isArray(config.contracts.include) && config.contracts.include.length > 0) {
     lines.push(`include = [${config.contracts.include.map((s) => JSON.stringify(s)).join(', ')}]`);
   }
-  if (config._hasI18nSec || config.i18n?.go_embed === true) {
+  const hasNonDefaultI18n = config.i18n?.go_embed === true
+    || (config.i18n?.placeholder_style && config.i18n.placeholder_style !== 'printf')
+    || config.i18n?.win_helper === true
+    || (Array.isArray(config.i18n?.untranslated_allowlist) && config.i18n.untranslated_allowlist.length > 0)
+    || config.i18n?.bundle_check === true;
+  if (config._hasI18nSec || hasNonDefaultI18n) {
     lines.push('');
     lines.push('[i18n]');
     lines.push(`go_embed = ${config.i18n?.go_embed === true ? 'true' : 'false'}`);
+    if (config.i18n?.placeholder_style && config.i18n.placeholder_style !== 'printf') {
+      lines.push(`placeholder_style = ${JSON.stringify(config.i18n.placeholder_style)}`);
+    }
+    if (config.i18n?.win_helper === true) {
+      lines.push('win_helper = true');
+    }
+    if (Array.isArray(config.i18n?.untranslated_allowlist) && config.i18n.untranslated_allowlist.length > 0) {
+      lines.push(`untranslated_allowlist = [${config.i18n.untranslated_allowlist.map((s) => JSON.stringify(s)).join(', ')}]`);
+    }
+    if (config.i18n?.bundle_check === true) {
+      lines.push('bundle_check = true');
+    }
   }
   lines.push('');
   lines.push('[guards]');
