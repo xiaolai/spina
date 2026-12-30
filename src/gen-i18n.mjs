@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { SPINA_GENERATOR_ABI_REV, resolvePaths } from './constants.mjs';
 import { cmpCodeUnit, generatedBanner, inventoryRepo } from './hash.mjs';
+import { stripComments } from './lexer.mjs';
 import { IDENT_KEYWORDS, isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
 
 const SOURCE_LOCALE = 'en';
@@ -105,6 +106,9 @@ function compileNamedString(str, argSpec, target, { positional = false, goPositi
       continue;
     }
     const idx = argSpec.indexMap.get(tok.name);
+    if (idx === undefined) {
+      throw new Error(`Named placeholder "{${tok.name}}" is missing from argument specification`);
+    }
     if (target === 'plain') {
       out += `{${tok.name}}`;
     } else if (target === 'dotnet') {
@@ -237,7 +241,8 @@ function androidEscape(s) {
   return out;
 }
 
-const hasUnformattedPercent = (s) => /%(?!(?:\d+\$)?[-+# 0,(]*\d*(?:\.\d+)?[sSdDfFxX])/.test(s.replace(/%%/g, ''));
+const hasUnformattedPercent = (s) => /%(?!(?:\d+\$)?[-+# 0,(]*\d*(?:\.\d+)?[sSdDfFxX%])/.test(s);
+const hasUnformattedPercentNamed = (s) => /%(?!(?:\d+\$)?[-+# 0,(]*\d*(?:\.\d+)?[sSdDfFxX])/.test(s.replace(/%%/g, ''));
 
 const poEscape = (s) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
 
@@ -366,11 +371,27 @@ function buildKeyArgSpecs(locales, keys, dicts, namedMode) {
     let pluralSpec = null;
     let pluralReordered = false;
     if (dicts[SOURCE_LOCALE][k].plural) {
-      const pBase = dicts[SOURCE_LOCALE][k].plural.other;
-      pluralSpec = buildNamedArgSpec(pBase);
-      const pTokCount = tokenizeNamed(pBase).filter((t) => t.kind === 'ph').length;
-      pluralReordered = pTokCount !== pluralSpec.order.length || locales.some((loc) => (
-        Object.values(dicts[loc][k].plural ?? {}).some((pv) => isNamedOrderReordered(pv, pluralSpec.indexMap))
+      const bPl = dicts[SOURCE_LOCALE][k].plural;
+      const orderedCats = ['other', ...Object.keys(bPl).filter((c) => c !== 'other').sort(cmpCodeUnit)];
+      const order = [];
+      const indexMap = new Map();
+      const typeMap = new Map();
+      for (const cat of orderedCats) {
+        for (const tok of tokenizeNamed(bPl[cat])) {
+          if (tok.kind !== 'ph' || indexMap.has(tok.name)) continue;
+          order.push(tok.name);
+          indexMap.set(tok.name, order.length);
+          typeMap.set(tok.name, tok.type);
+        }
+      }
+      pluralSpec = { order, indexMap, typeMap };
+      const hasDupOrReordered = (pv) => {
+        const toks = tokenizeNamed(pv).filter((t) => t.kind === 'ph');
+        const names = toks.map((t) => t.name);
+        return names.length !== new Set(names).size || isNamedOrderReordered(pv, pluralSpec.indexMap);
+      };
+      pluralReordered = locales.some((loc) => (
+        Object.values(dicts[loc][k].plural ?? {}).some(hasDupOrReordered)
       ));
     }
     specs[k] = { valSpec, valReordered, pluralSpec, pluralReordered };
@@ -426,7 +447,7 @@ function renderAndroidStringsXml(dict, keys, banner, { argSpecs = null } = {}) {
     const id = normalizeResourceId(k, { lower: true });
     const spec = argSpecs?.[k] ?? null;
     const rawVal = spec ? compileNamedString(dict[k].value, spec.valSpec, 'android', { positional: true }) : dict[k].value;
-    const fmtAttr = hasUnformattedPercent(rawVal) ? ' formatted="false"' : '';
+    const fmtAttr = (spec ? hasUnformattedPercentNamed(rawVal) : hasUnformattedPercent(rawVal)) ? ' formatted="false"' : '';
     rows.push(`    <string name="${id}"${fmtAttr}>${androidEscape(rawVal)}</string>`);
     if (dict[k].plural) {
       rows.push(`    <plurals name="${id}_plural">`);
@@ -491,7 +512,9 @@ function gettextPluralRule(loc) {
   if (base === 'pl') return { n: 3, expr: '(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2)', cats: ['one', 'few', 'many'] };
   if (base === 'cs' || base === 'sk') return { n: 3, expr: '(n==1 ? 0 : (n>=2 && n<=4) ? 1 : 2)', cats: ['one', 'few', 'other'] };
   if (base === 'ar') return { n: 6, expr: '(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5)', cats: ['zero', 'one', 'two', 'few', 'many', 'other'] };
-  if (/^(?:en|de|nl|es|it|pt|sv|da|nb|nn|no|fi|el|hu|tr|ca|et|he|fa|ur)$/.test(base)) return { n: 2, expr: '(n != 1)', cats: ['one', 'other'] };
+  if (base === 'he') return { n: 3, expr: '(n==1 ? 0 : n==2 ? 1 : 2)', cats: ['one', 'two', 'other'], legacyHeaderOnPluralOnly: true };
+  if (base === 'fa' || base === 'ur') return { n: 2, expr: '(n != 1)', cats: ['one', 'other'], legacyHeaderOnPluralOnly: true };
+  if (/^(?:en|de|nl|es|it|pt|sv|da|nb|nn|no|fi|el|hu|tr|ca|et)$/.test(base)) return { n: 2, expr: '(n != 1)', cats: ['one', 'other'] };
   return null;
 }
 
@@ -513,7 +536,7 @@ function renderGettextPo(loc, baseDict, dict, keys, banner, { argSpecs = null, l
     '"MIME-Version: 1.0\\n"',
     '"Content-Type: text/plain; charset=UTF-8\\n"',
     '"Content-Transfer-Encoding: 8bit\\n"',
-    ...(rule ? [`"Plural-Forms: ${pf}\\n"`] : []),
+    ...(rule && (!rule.legacyHeaderOnPluralOnly || hasPlural) ? [`"Plural-Forms: ${pf}\\n"`] : []),
     '',
   ];
   const isGo = linuxTarget === 'go';
@@ -596,17 +619,32 @@ function renderWinLocalizedStringsHelper(i18nSha256) {
     '',
     'public static class LocalizedStrings',
     '{',
+    '    private static readonly object s_loaderLock = new();',
     '    private static Func<string, string?>? s_overrideResolver;',
-    '    private static readonly Lazy<Func<string, string?>?> s_loader = new(CreateResourceLoader, LazyThreadSafetyMode.ExecutionAndPublication);',
+    '    private static Func<string, string?>? s_loader;',
     '',
     '    /// <summary>Optional host/test resolver override (pass null to restore cached ResourceLoader).</summary>',
     '    public static void SetResolver(Func<string, string?>? resolver) => Volatile.Write(ref s_overrideResolver, resolver);',
+    '',
+    '    private static Func<string, string?>? GetOrCreateLoader()',
+    '    {',
+    '        var cached = Volatile.Read(ref s_loader);',
+    '        if (cached is not null) return cached;',
+    '        lock (s_loaderLock)',
+    '        {',
+    '            if (s_loader is not null) return s_loader;',
+    '            s_loader = CreateResourceLoader();',
+    '            return s_loader;',
+    '        }',
+    '    }',
     '',
     '    private static Func<string, string?>? CreateResourceLoader()',
     '    {',
     '        try',
     '        {',
-    '            Type? loaderType = Type.GetType("Microsoft.Windows.ApplicationModel.Resources.ResourceLoader, Microsoft.Windows.SDK.NET");',
+    '            Type? loaderType =',
+    '                Type.GetType("Microsoft.Windows.ApplicationModel.Resources.ResourceLoader, Microsoft.Windows.ApplicationModel.Resources.Projection")',
+    '                ?? Type.GetType("Microsoft.Windows.ApplicationModel.Resources.ResourceLoader, Microsoft.Windows.SDK.NET");',
     '            if (loaderType is null)',
     '            {',
     '                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())',
@@ -630,7 +668,7 @@ function renderWinLocalizedStringsHelper(i18nSha256) {
     '    public static string Get(string key)',
     '    {',
     '        if (string.IsNullOrEmpty(key)) return key ?? string.Empty;',
-    '        var resolver = Volatile.Read(ref s_overrideResolver) ?? s_loader.Value;',
+    '        var resolver = Volatile.Read(ref s_overrideResolver) ?? GetOrCreateLoader();',
     '        if (resolver is null) return key;',
     '        try',
     '        {',
@@ -747,6 +785,17 @@ function hasBinaryUtil(cmd) {
   try { execFileSync('which', [cmd], { stdio: 'ignore' }); return true; } catch { return false; }
 }
 
+function stripBundleFileComments(rel, raw) {
+  if (/\.(?:xml|csproj|wapproj|props|targets|html)$/.test(rel)) {
+    return raw.replace(/<!--[\s\S]*?-->/g, ' ');
+  }
+  if (/(?:CMakeLists\.txt|Makefile|meson\.build|\.sh|project\.yml|\.xcconfig)$/.test(rel)) {
+    return raw.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s+#.*$/, '')).join('\n');
+  }
+  if (rel.endsWith('package.json') || rel.endsWith('.json')) return raw;
+  return stripComments(raw, { lang: rel.endsWith('.go') ? 'go' : 'c' });
+}
+
 function checkBundleWiring(repoRoot, config, inventory) {
   const errors = [];
   const p = resolvePaths(config);
@@ -755,7 +804,7 @@ function checkBundleWiring(repoRoot, config, inventory) {
   const rels = inv.files.map((abs) => ({ abs, rel: path.relative(repoRoot, abs).split(path.sep).join('/') }));
   const readMatches = (filePred, needleRe) => rels.some(({ abs, rel }) => {
     if (!filePred(rel)) return false;
-    try { return needleRe.test(fs.readFileSync(abs, 'utf8')); } catch { return false; }
+    try { return needleRe.test(stripBundleFileComments(rel, fs.readFileSync(abs, 'utf8'))); } catch { return false; }
   });
   if (platforms.has('macos') || platforms.has('ios')) {
     const ok = readMatches((r) => r.startsWith(`${p.apple}/`) && (r.endsWith('Package.swift') || r.endsWith('.pbxproj') || r.endsWith('project.yml') || r.endsWith('.xcconfig') || r.endsWith('.sh')), /Localizable\.xcstrings/);
@@ -884,7 +933,9 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
       expectedFolders.add(folder);
     }
     const resDir = path.join(repoRoot, p.android, 'generated', 'res');
-    if (fs.existsSync(resDir)) {
+    if (!fs.existsSync(resDir)) {
+      errors.push(`INV_I18N_PARITY: missing Android locale resource directory ${p.android}/generated/res`);
+    } else {
       for (const folder of [...expectedFolders].sort(cmpCodeUnit)) {
         if (!fs.existsSync(path.join(resDir, folder, 'strings.xml'))) {
           errors.push(`INV_I18N_PARITY: missing Android strings.xml at ${p.android}/generated/res/${folder}/strings.xml`);
@@ -906,7 +957,9 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
       expectedWin.add(folder);
     }
     const strDir = path.join(repoRoot, p.windows, 'Generated', 'Strings');
-    if (fs.existsSync(strDir)) {
+    if (!fs.existsSync(strDir)) {
+      errors.push(`INV_I18N_PARITY: missing Windows locale resource directory ${p.windows}/Generated/Strings`);
+    } else {
       for (const folder of [...expectedWin].sort(cmpCodeUnit)) {
         if (!fs.existsSync(path.join(strDir, folder, 'Resources.resw'))) {
           errors.push(`INV_I18N_PARITY: missing Windows Resources.resw at ${p.windows}/Generated/Strings/${folder}/Resources.resw`);

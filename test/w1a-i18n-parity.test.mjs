@@ -17,7 +17,9 @@ import { execFileSync } from 'node:child_process';
 import { initProject } from '../src/scaffold.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
+import { formatSpinaToml } from '../src/hash.mjs';
+import { parseToml } from '../src/toml.mjs';
 import { checkConsumption } from '../src/contract-guard.mjs';
 import { runImpact } from '../src/impact.mjs';
 import { SPINA_GENERATOR_ABI_REV, SPINA_VERSION, isManagedOutputPath, artifactDomainKey } from '../src/constants.mjs';
@@ -80,6 +82,17 @@ test('W1A (1): stable xcstrings drops fallback i18n_sha256 comment (1-key edit i
     assert.equal(after.includes('i18n_sha256'), false);
     assert.equal(SPINA_GENERATOR_ABI_REV, '1');
     assert.equal(SPINA_VERSION, '0.6.0');
+
+    // Single-locale (en.json only) 200-key catalog adding 1 key must be <= 15 diff lines.
+    fs.rmSync(path.join(root, 'contracts/i18n/zh-Hans.json'), { force: true });
+    assert.equal(runGen(root).ok, true);
+    const beforeSingle = fs.readFileSync(xcsPath, 'utf8');
+    en['item.k201'] = 'Another Entry';
+    wf(root, 'contracts/i18n/en.json', JSON.stringify(en, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+    const afterSingle = fs.readFileSync(xcsPath, 'utf8');
+    const changedSingle = lineDiffCount(beforeSingle, afterSingle);
+    assert.ok(changedSingle > 0 && changedSingle <= 15, `expected <= 15 diff lines for 1-locale added key, got ${changedSingle}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -177,6 +190,18 @@ test('W1A (2): opt-in placeholder_style="named" compiles neutral IR cleanly acro
     assert.equal(poZhPosix.includes('%@'), false);
     assert.match(poZhPosix, /msgstr "%3\$f 比率下 %2\$d 个文件已为 %1\$s 准备就绪"/);
 
+    // Round 1 P1 #2: plural variant with placeholder present in `one` but absent from `other` must never emit %undefined$.
+    const enExtraOne = { ...en, extraOne: { $leaf: true, plural: { one: '{count} file: {name}', other: '{count} files' }, value: '{count} files' } };
+    const zhExtraOne = { ...zh, extraOne: { $leaf: true, plural: { other: '{count} 个文件' }, value: '{count} 个文件' } };
+    wf(root, 'contracts/i18n/en.json', JSON.stringify(enExtraOne, null, 2) + '\n');
+    wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(zhExtraOne, null, 2) + '\n');
+    const extraGen = runGen(root);
+    assert.equal(extraGen.ok, true, extraGen.errors.join('\n'));
+    const extraXml = fs.readFileSync(path.join(root, 'android/generated/res/values/strings.xml'), 'utf8');
+    assert.equal(extraXml.includes('undefined'), false);
+    assert.match(extraXml, /<item quantity="one">%1\$d file: %2\$s<\/item>/);
+    assert.match(extraXml, /<item quantity="other">%1\$d files<\/item>/);
+
     // Negative control: raw %@ in named mode fails closed!
     const badEn = { ...en, bad: 'Hello %@' };
     const badZh = { ...zh, bad: '你好 %@' };
@@ -218,13 +243,31 @@ test('W1A (3): opt-in win_helper=true emits LocalizedStrings.g.cs (default false
     assert.equal(runGen(root).ok, true);
     assert.equal(fs.existsSync(helperAbs), true);
     const cs = fs.readFileSync(helperAbs, 'utf8');
-    assert.match(cs, /Lazy<Func<string, string\?>\?>/);
+    assert.match(cs, /Microsoft\.Windows\.ApplicationModel\.Resources\.Projection/);
+    assert.match(cs, /Microsoft\.Windows\.SDK\.NET/);
+    assert.match(cs, /s_loaderLock/);
+    assert.equal(cs.includes('Lazy<'), false, 'must not permanently cache null resolver via Lazy<>');
     assert.match(cs, /ResourceLoader/);
     assert.match(cs, /public static string Get\(string key\)/);
     assert.match(cs, /public static string Format\(string key, params object\?\[\] args\)/);
     assert.match(cs, /catch \(FormatException\)/);
 
-    // Consumption guard recognizes LocalizedStrings.Get/Format automatically when win_helper=true.
+    // Round 1 P1 #4: handwritten unrelated LocalizedStrings class must NOT satisfy consumption guard.
+    wf(root, 'windows/Services/LocalizedStrings.cs', [
+      'namespace Scena.Windows.Services;',
+      'public static class LocalizedStrings {',
+      '  public static string Get(string k) => k;',
+      '  public static string Format(string k, params object[] a) => k;',
+      '}',
+      'public class Consumer { public string X => LocalizedStrings.Get("app_title"); }',
+    ].join('\n'));
+    const cfgHand = loadSpinaConfig(root).config;
+    const consHand = checkConsumption(root, cfgHand, { mode: 'release' });
+    assert.equal(consHand.checks.find((c) => c.artifact === helperRel)?.ref_count, 0);
+    assert.equal(consHand.checks.find((c) => c.artifact === 'windows/Generated/Strings/en-US/Resources.resw')?.ref_count, 0);
+
+    // Real Spina.Generated.LocalizedStrings consumer passes cleanly.
+    fs.rmSync(path.join(root, 'windows/Services/LocalizedStrings.cs'), { force: true });
     wf(root, 'windows/MainPage.cs', [
       'using Spina.Generated;',
       'public class MainPage {',
@@ -392,7 +435,19 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
     fs.rmSync(path.join(app, 'android/generated/res/values-zh-Hans'), { recursive: true, force: true });
     fs.rmSync(path.join(app, 'windows/Generated/Strings/en'), { recursive: true, force: true });
 
-    // Optional bundle_check fails when build files lack references, passes when wired.
+    // Round 1 P1 #9: deleting entire Android/Windows locale dirs must fail closed (never silently bypass).
+    const androidResAbs = path.join(app, 'android/generated/res');
+    const winStrAbs = path.join(app, 'windows/Generated/Strings');
+    fs.renameSync(androidResAbs, `${androidResAbs}.bak`);
+    fs.renameSync(winStrAbs, `${winStrAbs}.bak`);
+    const missingDirFail = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(missingDirFail.invariants.INV_I18N_PARITY.ok, false);
+    assert.match(missingDirFail.invariants.INV_I18N_PARITY.errors.join('\n'), /missing Android locale resource directory/);
+    assert.match(missingDirFail.invariants.INV_I18N_PARITY.errors.join('\n'), /missing Windows locale resource directory/);
+    fs.renameSync(`${androidResAbs}.bak`, androidResAbs);
+    fs.renameSync(`${winStrAbs}.bak`, winStrAbs);
+
+    // Optional bundle_check fails on missing AND comment-only build files, passes on executable declarations.
     const tomlBundle = fs.readFileSync(path.join(app, 'spina.toml'), 'utf8').replace('untranslated_allowlist = ["status.brand"]', 'untranslated_allowlist = ["status.brand"]\nbundle_check = true');
     wf(app, 'spina.toml', tomlBundle);
     const bFail = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
@@ -401,10 +456,37 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
 
     wf(app, 'apple/Package.swift', '// resources: [.process("Generated/Localizable.xcstrings")]\n');
     wf(app, 'android/build.gradle.kts', '// resDirs += "generated/res"\n');
-    wf(app, 'windows/App.csproj', '<ItemGroup><PRIResource Include="Generated\\Strings\\**\\Resources.resw" /></ItemGroup>\n');
+    wf(app, 'windows/App.csproj', '<!-- <PRIResource Include="Generated\\Strings\\**\\Resources.resw" /> -->\n');
     wf(app, 'linux/CMakeLists.txt', '# installs generated/po/*.po\n');
+    const bCommentFail = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(bCommentFail.invariants.INV_I18N_PARITY.ok, false);
+    assert.match(bCommentFail.invariants.INV_I18N_PARITY.errors.join('\n'), /apple build\/bundle/);
+    assert.match(bCommentFail.invariants.INV_I18N_PARITY.errors.join('\n'), /android build/);
+    assert.match(bCommentFail.invariants.INV_I18N_PARITY.errors.join('\n'), /windows project/);
+    assert.match(bCommentFail.invariants.INV_I18N_PARITY.errors.join('\n'), /linux build/);
+
+    wf(app, 'apple/Package.swift', 'resources: [.process("Generated/Localizable.xcstrings")]\n');
+    wf(app, 'android/build.gradle.kts', 'android { sourceSets { getByName("main").res.srcDir("generated/res") } }\n');
+    wf(app, 'windows/App.csproj', '<ItemGroup><PRIResource Include="Generated\\Strings\\**\\Resources.resw" /></ItemGroup>\n');
+    wf(app, 'linux/CMakeLists.txt', 'install(DIRECTORY generated/po DESTINATION share/locale)\n');
     const bPass = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
     assert.equal(bPass.invariants.INV_I18N_PARITY.ok, true, bPass.invariants.INV_I18N_PARITY.errors.join('\n'));
+
+    // Round 1 P1 #8: Hebrew CLDR plurals require one/two/other and accept valid two without gettext rejection.
+    const heApp = path.join(root, 'he-i18n');
+    assert.equal(initProject(heApp, { name: 'hei18n', platforms: ['linux'] }).ok, true);
+    wf(heApp, 'contracts/i18n/en.json', JSON.stringify({ items: { $leaf: true, plural: { one: '{n} item', other: '{n} items' }, value: '{n} items' } }, null, 2) + '\n');
+    wf(heApp, 'contracts/i18n/zh-Hans.json', JSON.stringify({ items: { $leaf: true, plural: { other: '{n} 项' }, value: '{n} 项' } }, null, 2) + '\n');
+    wf(heApp, 'contracts/i18n/he.json', JSON.stringify({ items: { $leaf: true, plural: { one: 'פריט ({n})', other: '{n} פריטים' }, value: '{n} פריטים' } }, null, 2) + '\n');
+    const heMissingTwo = runCheck(heApp, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(heMissingTwo.invariants.INV_I18N_PARITY.ok, false);
+    assert.match(heMissingTwo.invariants.INV_I18N_PARITY.errors.join('\n'), /missing CLDR required category "two"/);
+    wf(heApp, 'contracts/i18n/he.json', JSON.stringify({ items: { $leaf: true, plural: { one: 'פריט ({n})', two: 'שני פריטים ({n})', other: '{n} פריטים' }, value: '{n} פריטים' } }, null, 2) + '\n');
+    assert.equal(runGen(heApp).ok, true);
+    const hePo = fs.readFileSync(path.join(heApp, 'linux/generated/po/he.po'), 'utf8');
+    assert.match(hePo, /"Plural-Forms: nplurals=3; plural=\(n==1 \? 0 : n==2 \? 1 : 2\);\\n"/);
+    assert.match(hePo, /msgstr\[1\] "שני פריטים \(\{n\}\)"/);
+    assert.equal(runCheck(heApp, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true }).invariants.INV_I18N_PARITY.ok, true);
 
     // Darwin plutil catches corrupted Localizable.xcstrings.
     if (process.platform === 'darwin') {
@@ -461,6 +543,17 @@ test('W1A (5): config validation rejects invalid [i18n] fields and preserves bac
 
     wf(root, 'spina.toml', `${baseToml}\n[i18n]\nbundle_check = 1\n`);
     assert.equal(loadSpinaConfig(root).ok, false);
+
+    // Round 1 P1 #5: explicit empty untranslated_allowlist = [] survives formatSpinaToml round-trip.
+    wf(root, 'spina.toml', `${baseToml}\n[i18n]\nuntranslated_allowlist = []\n`);
+    const loadedEmpty = loadSpinaConfig(root);
+    assert.equal(loadedEmpty.ok, true);
+    assert.equal(loadedEmpty.config._hasUntranslatedAllowlist, true);
+    const serialized = formatSpinaToml(loadedEmpty.config);
+    assert.match(serialized, /untranslated_allowlist = \[\]/);
+    const reparsed = validateAndExpandConfig(parseToml(serialized));
+    assert.equal(reparsed.ok, true);
+    assert.equal(reparsed.config._hasUntranslatedAllowlist, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

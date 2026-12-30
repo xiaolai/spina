@@ -1114,8 +1114,12 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
     }
     if (rel.endsWith('.cs')) {
       const configuredHelpers = config?.renderers?.[platform ?? 'windows']?.i18n_helpers ?? [];
+      const hasUsingSpinaGen = /\b(?:using\s+Spina\.Generated\s*;|namespace\s+Spina\.Generated\b)/.test(codeOnly);
+      const declaresOwn = /\b(?:class|struct|interface|record)\s+LocalizedStrings\b/.test(codeOnly);
       const winHelpers = config?.i18n?.win_helper === true
-        ? [...configuredHelpers, 'LocalizedStrings.Get', 'LocalizedStrings.Format']
+        ? (hasUsingSpinaGen && !declaresOwn
+            ? [...configuredHelpers, 'Spina.Generated.LocalizedStrings.Get', 'Spina.Generated.LocalizedStrings.Format', 'LocalizedStrings.Get', 'LocalizedStrings.Format']
+            : [...configuredHelpers, 'Spina.Generated.LocalizedStrings.Get', 'Spina.Generated.LocalizedStrings.Format'])
         : configuredHelpers;
       const helperRx = buildI18nHelperRegex(winHelpers);
       return lits.filter((h) => (
@@ -1148,7 +1152,14 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
     return 0;
   }
   if (base === 'LocalizedStrings.g.cs') {
-    return codeOnly && rel.endsWith('.cs') ? countRegex(codeOnly, /\bLocalizedStrings\b/) : 0;
+    if (!codeOnly || !rel.endsWith('.cs')) return 0;
+    const hasUsingSpinaGen = /\b(?:using\s+Spina\.Generated\s*;|namespace\s+Spina\.Generated\b)/.test(codeOnly);
+    const declaresOwn = /\b(?:class|struct|interface|record)\s+LocalizedStrings\b/.test(codeOnly);
+    const qualHits = countRegex(codeOnly, /\bSpina\.Generated\.LocalizedStrings\s*\.\s*(?:Get|Format|SetResolver)\b/);
+    const unqualHits = (hasUsingSpinaGen && !declaresOwn)
+      ? countRegex(codeOnly, /(?<!\.)\bLocalizedStrings\s*\.\s*(?:Get|Format|SetResolver)\b/)
+      : 0;
+    return qualHits + unqualHits;
   }
   if (base === 'embed.go') {
     if (!rel.endsWith('.go') || !codeOnly) return 0;

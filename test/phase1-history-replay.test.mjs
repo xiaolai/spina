@@ -138,14 +138,6 @@ test('history replay: unmodified tonus stays backward-compatible under Phase 1',
         assert.equal(diskText, genText, `unexpected non-comment body drift on ${rel}`);
         continue;
       }
-      if (/^android\/generated\/res\/values[^/]*\/strings\.xml$/.test(rel)) {
-        // W1A fixes hasUnformattedPercent so escaped %% strings no longer emit bogus formatted="false".
-        diskText = diskText.replace(/(<string name="[^"]+") formatted="false"(>[^<]*%%[^<]*<\/string>)/g, '$1$2');
-      }
-      if (/^linux\/generated\/po\/(?:he|fa|ur)\.po$/.test(rel)) {
-        // W1A registers CLDR Plural-Forms headers for he/fa/ur RTL locales.
-        diskText = diskText.replace(/"Content-Transfer-Encoding: 8bit\\n"\r?\n\r?\n/, '"Content-Transfer-Encoding: 8bit\\n"\n"Plural-Forms: nplurals=2; plural=(n != 1);\\n"\n\n');
-      }
       assert.equal(
         isPatchBannerEquivalent(rel, diskText, genText, lockVersion, SPINA_VERSION, { allowLegacy05x: true }),
         true,
