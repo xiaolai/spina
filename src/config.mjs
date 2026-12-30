@@ -506,16 +506,16 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         hasLockFilePath = true;
       }
     }
-    const cLow = contractsDir.toLowerCase();
+    const cLowInner = contractsDir.toLowerCase();
     const lLow = lockFile.toLowerCase();
-    if (hasLockFilePath && (lLow === cLow || lLow.startsWith(`${cLow}/`) || cLow.startsWith(`${lLow}/`))) {
+    if (hasLockFilePath && (lLow === cLowInner || lLow.startsWith(`${cLowInner}/`) || cLowInner.startsWith(`${lLow}/`))) {
       errors.push(`paths.lock_file (${JSON.stringify(lockFile)}) cannot overlap contracts directory (${JSON.stringify(contractsDir)})`);
     }
     for (const [k, v] of Object.entries(pathsRaw)) {
       if (!PATH_KEYS_SET.has(k) || k === 'contracts' || k === 'lock_file') continue;
       if (!isSafeRelPathStr(v)) {
         errors.push(`paths.${k} must be a safe repo-relative directory path (no traversal/slashes): ${JSON.stringify(v)}`);
-      } else if (v.toLowerCase() === cLow || v.toLowerCase().startsWith(`${cLow}/`) || cLow.startsWith(`${v.toLowerCase()}/`)) {
+      } else if (v.toLowerCase() === cLowInner || v.toLowerCase().startsWith(`${cLowInner}/`) || cLowInner.startsWith(`${v.toLowerCase()}/`)) {
         errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap contracts directory (${JSON.stringify(contractsDir)})`);
       } else if (v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
         errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap reserved generated/ directory`);
@@ -538,6 +538,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       }
     }
   }
+  const cLow = contractsDir.toLowerCase();
   const escapedContractsDir = contractsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const contractIncludeRe = new RegExp(`^${escapedContractsDir}/[a-zA-Z0-9._/-]+$`);
   const adaptiveContractRe = new RegExp(`^${escapedContractsDir}/[a-zA-Z0-9._/-]+\\.json$`);

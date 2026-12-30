@@ -818,18 +818,23 @@ export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
  * 0=DOC_MD, 1=tokens, 2=i18n, 3=adaptive, 4=abi, 5=schema, 6=variances, 7=other.
  */
 export function classifyContractDomain(rel, adaptiveContractRel = DEFAULT_ADAPTIVE_CONTRACT_PATH, contractsDir = DEFAULT_CONTRACTS_DIR) {
-  const norm = String(rel).split(path.sep).join('/');
+  let norm = String(rel).split(path.sep).join('/');
+  let adp = adaptiveContractRel;
+  if (contractsDir !== DEFAULT_CONTRACTS_DIR && norm.startsWith(`${contractsDir}/`)) {
+    norm = `contracts/${norm.slice(contractsDir.length + 1)}`;
+    if (typeof adp === 'string' && adp.startsWith(`${contractsDir}/`)) {
+      adp = `contracts/${adp.slice(contractsDir.length + 1)}`;
+    }
+  }
+  adaptiveContractRel = adp;
   if (norm.toLowerCase().endsWith('.md')) return 0;
   if (norm === adaptiveContractRel) return 3;
-  const cNorm = contractsDir !== DEFAULT_CONTRACTS_DIR && norm.startsWith(`${contractsDir}/`)
-    ? `contracts/${norm.slice(contractsDir.length + 1)}`
-    : norm;
-  if (cNorm === 'contracts/tokens.json' || cNorm.startsWith('contracts/tokens/')) return 1;
-  if (cNorm.startsWith('contracts/i18n/')) return 2;
-  if (cNorm.startsWith('contracts/adaptive/')) return 3;
-  if (cNorm === 'contracts/abi.json' || cNorm.startsWith('contracts/abi/')) return 4;
-  if (cNorm === 'contracts/schema_v1.json' || cNorm.startsWith('contracts/schema/')) return 5;
-  if (cNorm === 'contracts/variances.json' || cNorm.startsWith('contracts/variances/')) return 6;
+  if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;
+  if (norm.startsWith('contracts/i18n/')) return 2;
+  if (norm.startsWith('contracts/adaptive/')) return 3;
+  if (norm === 'contracts/abi.json' || norm.startsWith('contracts/abi/')) return 4;
+  if (norm === 'contracts/schema_v1.json' || norm.startsWith('contracts/schema/')) return 5;
+  if (norm === 'contracts/variances.json' || norm.startsWith('contracts/variances/')) return 6;
   return 7;
 }
 
