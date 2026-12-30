@@ -985,7 +985,7 @@ test('Regression [STAGE0A-GO-CONSUMPTION]: Go consumption checks spina_defaults.
       '  "example.com/go-cons-app/linux/generated"',
       '  "example.com/go-cons-app/linux/generated/po"',
       ')',
-      'func abiOK(v uint32) bool { _, _ = os.ReadFile("generated/spina-adaptive.generated.css"); _ = po.ZhHans; return generated.VerifyABIVersion(v) }',
+      'func abiOK(v uint32) bool { _, _ = os.ReadFile("generated/spina-adaptive.generated.css"); _ = po.ZhHans; _ = generated.SpacePx["md"]; _ = generated.ClassifyAdaptive(840, 900, generated.SpinaPostureFlat); return generated.VerifyABIVersion(v) }',
     ].join('\n'));
     const passRes = checkConsumption(dir, cfg, { mode: 'release' });
     assert.equal(passRes.ok, true, JSON.stringify(passRes.errors));
