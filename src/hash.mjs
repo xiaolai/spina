@@ -936,11 +936,13 @@ export function formatSpinaToml(config) {
       if (!entry || typeof entry !== 'object') continue;
       const hasCc = typeof entry.consumption_check === 'string';
       const hasTc = typeof entry.test_cmd === 'string';
-      if (!hasCc && !hasTc) continue;
+      const hasIh = Array.isArray(entry.i18n_helpers) && entry.i18n_helpers.length > 0;
+      if (!hasCc && !hasTc && !hasIh) continue;
       lines.push('');
       lines.push(`[renderers.${pl}]`);
       if (hasCc) lines.push(`consumption_check = ${JSON.stringify(entry.consumption_check)}`);
       if (hasTc) lines.push(`test_cmd = ${JSON.stringify(entry.test_cmd)}`);
+      if (hasIh) lines.push(`i18n_helpers = [${entry.i18n_helpers.map((s) => JSON.stringify(s)).join(', ')}]`);
     }
   }
   if (config._hasEvidenceSec || (config.evidence && typeof config.evidence.strict === 'boolean')) {

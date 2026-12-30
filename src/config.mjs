@@ -71,7 +71,7 @@ const CORE_KEYS = new Set([
 const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema', 'include']);
 const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
-const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd']);
+const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd', 'i18n_helpers']);
 const TARGET_KEYS = new Set(['linux']);
 const I18N_KEYS = new Set(['go_embed']);
 const EVIDENCE_KEYS = new Set(['strict']);
@@ -131,6 +131,7 @@ const ALLOWED_EVIDENCE_SCOPES = new Set(['fixture', 'native']);
 const ALLOWED_TARGET_OS = new Set(['darwin', 'linux', 'win32']);
 const ALLOWED_RESULT_MODES = new Set(['exit', 'json']);
 const TARGET_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+export const I18N_HELPER_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const TOOL_PROBE_RE = /^[a-zA-Z0-9._+-]{1,32}$/;
 const DOC_ONLY_CMD_RE = /\.(?:md|markdown|rst|txt)$/i;
 const PATH_KEYS_SET = new Set(PATH_KEYS);
@@ -622,6 +623,23 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
           errors.push(`renderers.${plat}.test_cmd must be a non-empty string with no NUL bytes`);
         } else {
           norm.test_cmd = entry.test_cmd.trim();
+        }
+      }
+      if (Object.hasOwn(entry, 'i18n_helpers')) {
+        if (!Array.isArray(entry.i18n_helpers) || entry.i18n_helpers.length === 0) {
+          errors.push(`renderers.${plat}.i18n_helpers must be a non-empty array of dotted identifier strings`);
+        } else {
+          const helpers = [];
+          let validHelpers = true;
+          for (const h of entry.i18n_helpers) {
+            if (typeof h !== 'string' || !I18N_HELPER_RE.test(h)) {
+              errors.push(`Invalid renderers.${plat}.i18n_helpers entry ${JSON.stringify(h)}: must be a non-empty dotted identifier`);
+              validHelpers = false;
+            } else if (!helpers.includes(h)) {
+              helpers.push(h);
+            }
+          }
+          if (validHelpers && helpers.length > 0) norm.i18n_helpers = helpers;
         }
       }
       if (Object.keys(norm).length > 0) renderers[plat] = norm;

@@ -1426,3 +1426,172 @@ test('v0.4.0 AST regression matrix: R4 P0/P1, DEC-435, import/require, ambient/p
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('renderers.<plat>.i18n_helpers validates, round-trips, and supports custom helpers + localizedString(forKey:)', () => {
+  // 1. Config validation: accepts valid dotted identifiers (with dedupe) and round-trips deterministically
+  const baseToml = `
+schema_version = 1
+app_name = "i18n-helper-demo"
+archetype = "daemon"
+platforms = ["macos", "ios", "windows"]
+
+[core]
+transport = "loopback-http"
+macos_unified_tcc = true
+timeline_diff = "none"
+
+[contracts]
+tokens = "dtcg"
+i18n = "json"
+schema = "json-lossless"
+
+[guards]
+leak_patterns_ref = "$LEGION13_ROOT/scripts/secret_patterns.json"
+`;
+  const validToml = `${baseToml}
+[renderers.macos]
+consumption_check = "enforce"
+i18n_helpers = ["ScenaLocalized.string", "ScenaLocalized.string"]
+
+[renderers.windows]
+consumption_check = "enforce"
+i18n_helpers = ["LocalizedStrings.Get", "LocalizedStrings.Format"]
+`;
+  const validRes = validateAndExpandConfig(parseToml(validToml));
+  assert.equal(validRes.ok, true, JSON.stringify(validRes.errors));
+  assert.deepEqual(validRes.config.renderers.macos.i18n_helpers, ['ScenaLocalized.string']);
+  assert.deepEqual(validRes.config.renderers.windows.i18n_helpers, ['LocalizedStrings.Get', 'LocalizedStrings.Format']);
+
+  const rtToml = formatSpinaToml(validRes.config);
+  const rtRes = validateAndExpandConfig(parseToml(rtToml));
+  assert.equal(rtRes.ok, true, JSON.stringify(rtRes.errors));
+  assert.deepEqual(rtRes.config, validRes.config);
+
+  const alteredRes = validateAndExpandConfig(parseToml(validToml.replace('ScenaLocalized.string', 'AppL10n.text')));
+  assert.equal(alteredRes.ok, true);
+  assert.notEqual(sha256String(formatSpinaToml(alteredRes.config)), sha256String(rtToml));
+
+  // Reject invalid i18n_helpers shapes & entries
+  for (const [label, snippet] of [
+    ['empty string', 'i18n_helpers = [""]'],
+    ['whitespace in entry', 'i18n_helpers = ["foo bar"]'],
+    ['double dot', 'i18n_helpers = ["a..b"]'],
+    ['wildcard', 'i18n_helpers = ["ScenaLocalized.*"]'],
+    ['empty array', 'i18n_helpers = []'],
+    ['non-array', 'i18n_helpers = "ScenaLocalized.string"'],
+    ['non-string item', 'i18n_helpers = [123]'],
+  ]) {
+    const bad = validateAndExpandConfig(parseToml(`${baseToml}\n[renderers.macos]\n${snippet}\n`));
+    assert.equal(bad.ok, false, `${label} should fail validation`);
+    assert.match(bad.errors.join('\n'), /renderers\.macos\.i18n_helpers/i);
+  }
+
+  const root = mkTmp();
+  try {
+    // 2. Apple Localizable.xcstrings: Bundle.main.localizedString(forKey:), bare localizedString(forKey:), and configured i18n_helpers
+    const appleDir = initGitApp(root, 'apple-i18n-app', ['--archetype', 'daemon', '--platforms', 'macos,ios']);
+    const appleBaseToml = fs.readFileSync(path.join(appleDir, 'spina.toml'), 'utf8');
+
+    const xcstrings = JSON.parse(fs.readFileSync(path.join(appleDir, 'apple/Generated/Localizable.xcstrings'), 'utf8'));
+    const appleRealKey = Object.keys(xcstrings.strings)[0];
+    assert.ok(appleRealKey, 'expected generated Localizable.xcstrings key');
+
+    const writeAppleCheck = (tomlExtra, swiftBody) => {
+      wf(appleDir, 'spina.toml', `${appleBaseToml}\n${tomlExtra}`);
+      wf(appleDir, 'apple/Sources/App.swift', swiftBody);
+      const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(appleDir, 'spina.toml'), 'utf8'))).config;
+      return checkConsumption(appleDir, cfg, { mode: 'release' });
+    };
+    const xcRefCount = (res, plat) => res.checks.find((c) => c.platform === plat && c.artifact === 'apple/Generated/Localizable.xcstrings')?.ref_count ?? -1;
+
+    // 2a. Bundle.main.localizedString(forKey: "real.key") and bare localizedString(forKey: "real.key") count; fake key returns 0
+    const resFoundationPass = writeAppleCheck(
+      '[renderers.macos]\nconsumption_check = "enforce"\n',
+      [
+        `let a = Bundle.main.localizedString(forKey: ${JSON.stringify(appleRealKey)}, value: nil, table: nil)`,
+        `let b = localizedString(forKey: ${JSON.stringify(appleRealKey)}, value: "", table: nil)`,
+      ].join('\n'),
+    );
+    assert.equal(xcRefCount(resFoundationPass, 'macos'), 2);
+    assert.ok(!resFoundationPass.errors.some((e) => e.includes('Localizable.xcstrings')));
+
+    const resFoundationFake = writeAppleCheck(
+      '[renderers.macos]\nconsumption_check = "enforce"\n',
+      [
+        'let a = Bundle.main.localizedString(forKey: "fake.key", value: nil, table: nil)',
+        'let b = localizedString(forKey: "fake.key", value: "", table: nil)',
+        `let c = my_localizedString(forKey: ${JSON.stringify(appleRealKey)}, value: nil, table: nil)`,
+        `let inert = "Bundle.main.localizedString(forKey: \\"${appleRealKey}\\", value: nil, table: nil)"`,
+      ].join('\n'),
+    );
+    assert.equal(xcRefCount(resFoundationFake, 'macos'), 0);
+    assert.ok(resFoundationFake.errors.some((e) => e.includes('Localizable.xcstrings')));
+
+    // 2b. Configured ScenaLocalized.string("real.key") counts on macos (not on ios unless configured), rejects fake.key & unconfigured wrappers
+    const resHelperPass = writeAppleCheck(
+      '[renderers.macos]\nconsumption_check = "enforce"\ni18n_helpers = ["ScenaLocalized.string"]\n\n[renderers.ios]\nconsumption_check = "enforce"\n',
+      [
+        `let a = ScenaLocalized.string(${JSON.stringify(appleRealKey)})`,
+        `let b = ScenaLocalized . string ( ${JSON.stringify(appleRealKey)}, table: nil )`,
+      ].join('\n'),
+    );
+    assert.equal(xcRefCount(resHelperPass, 'macos'), 2);
+    assert.equal(xcRefCount(resHelperPass, 'ios'), 0);
+    assert.ok(!resHelperPass.errors.some((e) => e.includes('[macos/enforce]') && e.includes('Localizable.xcstrings')));
+    assert.ok(resHelperPass.errors.some((e) => e.includes('[ios/enforce]') && e.includes('Localizable.xcstrings')));
+
+    const resHelperReject = writeAppleCheck(
+      '[renderers.macos]\nconsumption_check = "enforce"\ni18n_helpers = ["ScenaLocalized.string"]\n',
+      [
+        'let a = ScenaLocalized.string("fake.key")',
+        `let b = UnconfiguredWrapper.string(${JSON.stringify(appleRealKey)})`,
+        `let c = FakeScenaLocalized.string(${JSON.stringify(appleRealKey)})`,
+        `// ScenaLocalized.string(${JSON.stringify(appleRealKey)})`,
+        `let inert = "ScenaLocalized.string(\\"${appleRealKey}\\")"`,
+      ].join('\n'),
+    );
+    assert.equal(xcRefCount(resHelperReject, 'macos'), 0);
+    assert.ok(resHelperReject.errors.some((e) => e.includes('Localizable.xcstrings')));
+
+    // 3. Windows Resources.resw: configured LocalizedStrings.Get & LocalizedStrings.Format alongside GetString/x:Uid
+    const winDir = initGitApp(root, 'win-i18n-app', ['--archetype', 'daemon', '--platforms', 'windows']);
+    const winBaseToml = fs.readFileSync(path.join(winDir, 'spina.toml'), 'utf8');
+    const reswXml = fs.readFileSync(path.join(winDir, 'windows/Generated/Strings/en-US/Resources.resw'), 'utf8');
+    const winKeyMatch = /<data\b[^>]*\bname="([^"]+)"/.exec(reswXml);
+    assert.ok(winKeyMatch, 'expected generated Resources.resw key');
+    const winRealKey = winKeyMatch[1];
+
+    const writeWinCheck = (tomlExtra, csBody) => {
+      wf(winDir, 'spina.toml', `${winBaseToml}\n${tomlExtra}`);
+      wf(winDir, 'windows/MainPage.cs', csBody);
+      const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(winDir, 'spina.toml'), 'utf8'))).config;
+      return checkConsumption(winDir, cfg, { mode: 'release' });
+    };
+    const reswRefCount = (res) => res.checks.find((c) => c.platform === 'windows' && c.artifact === 'windows/Generated/Strings/en-US/Resources.resw')?.ref_count ?? -1;
+
+    const winPass = writeWinCheck(
+      '[renderers.windows]\nconsumption_check = "enforce"\ni18n_helpers = ["LocalizedStrings.Get", "LocalizedStrings.Format"]\n',
+      [
+        `var a = LocalizedStrings.Get(${JSON.stringify(winRealKey)});`,
+        `var b = LocalizedStrings . Format ( ${JSON.stringify(winRealKey)}, "arg" );`,
+      ].join('\n'),
+    );
+    assert.equal(reswRefCount(winPass), 2);
+    assert.ok(!winPass.errors.some((e) => e.includes('Resources.resw')));
+
+    const winReject = writeWinCheck(
+      '[renderers.windows]\nconsumption_check = "enforce"\ni18n_helpers = ["LocalizedStrings.Get", "LocalizedStrings.Format"]\n',
+      [
+        'var a = LocalizedStrings.Get("fake_key");',
+        'var b = LocalizedStrings.Format("fake_key", "arg");',
+        `var c = UnconfiguredStrings.Get(${JSON.stringify(winRealKey)});`,
+        `// LocalizedStrings.Get(${JSON.stringify(winRealKey)})`,
+        `var inert = "LocalizedStrings.Get(\\"${winRealKey}\\")";`,
+      ].join('\n'),
+    );
+    assert.equal(reswRefCount(winReject), 0);
+    assert.ok(winReject.errors.some((e) => e.includes('Resources.resw')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

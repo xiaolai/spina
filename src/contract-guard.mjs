@@ -18,7 +18,7 @@ import {
   resolvePaths,
 } from './constants.mjs';
 import { parseToml } from './toml.mjs';
-import { validateAndExpandConfig } from './config.mjs';
+import { I18N_HELPER_RE, validateAndExpandConfig } from './config.mjs';
 import {
   assertNoSymlinkEscape,
   classifyContractDomain,
@@ -904,7 +904,18 @@ function countGoCssRefs(goEmbeds, lits, cssBase) {
   return embedHits + litHits;
 }
 
-function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
+function buildI18nHelperRegex(helpers) {
+  if (!Array.isArray(helpers) || helpers.length === 0) return null;
+  const alts = [];
+  for (const h of helpers) {
+    if (typeof h !== 'string' || !I18N_HELPER_RE.test(h)) continue;
+    alts.push(h.split('.').map(escapeRe).join('\\s*\\.\\s*'));
+  }
+  if (alts.length === 0) return null;
+  return new RegExp(`(?:^|[^A-Za-z0-9_$])(?:${alts.join('|')})\\s*\\(\\s*$`);
+}
+
+function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform = null) {
   const { rel, stripped, codeOnly, lang, lits, ast = null, goEmbeds = [], goImports = [] } = fileRec;
   const base = path.posix.basename(relArtifact);
   const typeName = escapeRe(safeTypeName(config.app_name));
@@ -960,8 +971,18 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
   if (base === 'Localizable.xcstrings') {
     if (!APPLE_CODE_EXT_RE.test(rel) || !artKeys?.keys?.length) return 0;
     const keySet = new Set(artKeys.keys);
+    const appleHelpers = platform
+      ? (config?.renderers?.[platform]?.i18n_helpers ?? [])
+      : [
+          ...(config?.renderers?.macos?.i18n_helpers ?? []),
+          ...(config?.renderers?.ios?.i18n_helpers ?? []),
+        ];
+    const helperRx = buildI18nHelperRegex(appleHelpers);
     return lits.filter((h) => (
-      /(?:^|[^A-Za-z0-9_$])(?:String\s*\(\s*localized:\s*|NSLocalizedString\s*\(\s*@?|LocalizedStringKey\s*\(\s*|LocalizedStringResource\s*\(\s*)$/.test(h.before)
+      (
+        /(?:^|[^A-Za-z0-9_$])(?:String\s*\(\s*localized:\s*|NSLocalizedString\s*\(\s*@?|LocalizedStringKey\s*\(\s*|LocalizedStringResource\s*\(\s*|localizedString\s*\(\s*forKey:\s*)$/.test(h.before)
+        || (helperRx !== null && helperRx.test(h.before))
+      )
       && /^\s*[,)]/.test(h.after)
       && keySet.has(h.value)
     )).length;
@@ -999,8 +1020,13 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
       return c;
     }
     if (rel.endsWith('.cs')) {
+      const winHelpers = config?.renderers?.[platform ?? 'windows']?.i18n_helpers ?? [];
+      const helperRx = buildI18nHelperRegex(winHelpers);
       return lits.filter((h) => (
-        /(?:^|[^A-Za-z0-9_$])GetString\s*\(\s*$/.test(h.before)
+        (
+          /(?:^|[^A-Za-z0-9_$])GetString\s*\(\s*$/.test(h.before)
+          || (helperRx !== null && helperRx.test(h.before))
+        )
         && /^\s*[,)]/.test(h.after)
         && keySet.has(h.value)
       )).length;
@@ -1226,7 +1252,7 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       const records = getPlatformFiles(target.rootKey, pl);
       let refCount = 0;
       for (const rec of records) {
-        refCount += countArtifactRefsInFile(rec, rel, artKeys, config);
+        refCount += countArtifactRefsInFile(rec, rel, artKeys, config, pl);
       }
       const policyName = config.renderers[pl].consumption_check;
       const policyNum = POLICY_MAP[policyName];
