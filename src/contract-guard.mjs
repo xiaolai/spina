@@ -973,11 +973,23 @@ function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe) {
   return total;
 }
 
-function countGoCssRefs(goEmbeds, lits, cssBase) {
+function goEmbedMatchesArtifact(fileRel, pat, relArtifact) {
+  if (!pat || pat.startsWith('/')) return false;
+  if (pat.split('/').includes('..')) return false;
+  const fileDir = path.posix.dirname(fileRel);
+  const artDir = path.posix.dirname(relArtifact);
+  const resolved = path.posix.normalize(path.posix.join(fileDir, pat)).replace(/\/+$/, '');
+  if (resolved === relArtifact) return true;
+  const resDir = path.posix.dirname(resolved);
+  const resBase = path.posix.basename(resolved);
+  if (resDir === artDir && resBase === `*${path.posix.extname(relArtifact)}`) return true;
+  if (relArtifact.endsWith('.po') && resolved === artDir) return true;
+  return false;
+}
+
+function countGoCssRefs(fileRel, goEmbeds, lits, relArtifact, cssBase) {
   const tailRe = new RegExp(`(?:^|\\/)${escapeRe(cssBase)}$`);
-  const embedHits = (goEmbeds ?? []).filter((pat) => (
-    tailRe.test(pat) || pat === '*.css' || /(?:^|\/)generated\/\*\.css$/.test(pat)
-  )).length;
+  const embedHits = (goEmbeds ?? []).filter((pat) => goEmbedMatchesArtifact(fileRel, pat, relArtifact)).length;
   const litHits = lits.filter((h) => (
     tailRe.test(h.value)
     && /(?:ReadFile|Open|OpenFile|LoadFromPath|LoadFromFile|LoadFromResource|LoadFromData|Join|Load\w*|Read\w*)\s*\([^)\n]*$/i.test(h.before)
@@ -1022,7 +1034,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     }
     if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-tokens\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
-    if (rel.endsWith('.go')) return countGoCssRefs(goEmbeds, lits, 'spina-tokens.generated.css');
+    if (rel.endsWith('.go')) return countGoCssRefs(rel, goEmbeds, lits, relArtifact, 'spina-tokens.generated.css');
     return 0;
   }
   if (base === 'spina-adaptive.generated.css') {
@@ -1035,7 +1047,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     }
     if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-adaptive\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
-    if (rel.endsWith('.go')) return countGoCssRefs(goEmbeds, lits, 'spina-adaptive.generated.css');
+    if (rel.endsWith('.go')) return countGoCssRefs(rel, goEmbeds, lits, relArtifact, 'spina-adaptive.generated.css');
     return 0;
   }
   if (base === 'Localizable.xcstrings') {
@@ -1094,10 +1106,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     }
     if (rel.endsWith('.go')) {
       const locIdent = goIdentForLocale(base.slice(0, -3));
-      const embedHit = goEmbeds.filter((pat) => {
-        const pBase = path.posix.basename(pat);
-        return pBase === base || pat === '*.po' || /(?:^|\/)po(?:\/(?:\*\.po)?)?$/.test(pat);
-      }).length;
+      const embedHit = goEmbeds.filter((pat) => goEmbedMatchesArtifact(rel, pat, relArtifact)).length;
       const litHit = lits.filter((h) => (
         /(?:^|\/)[^/]+\.po$/.test(h.value)
         && (path.posix.basename(h.value) === base || h.value.endsWith('*.po'))
