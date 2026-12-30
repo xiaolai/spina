@@ -247,10 +247,12 @@ function matchPlatformRoots(rel, config) {
     if (rel.startsWith('macos/')) { hits.add('macos'); return hits; }
     if (rel.startsWith('ios/')) { hits.add('ios'); return hits; }
   }
+  if (rel.startsWith('browser-mv3/')) { hits.add('browser-mv3'); return hits; }
+  if (rel.startsWith('cli/')) { hits.add('cli'); return hits; }
   if (rel.startsWith('clients/')) {
     const rest = rel.slice('clients/'.length);
     const seg = rest.split('/')[0]?.toLowerCase() ?? '';
-    if (ALL_PLATFORMS.includes(seg)) hits.add(seg);
+    if (ALL_PLATFORMS.includes(seg) || seg === 'browser-mv3' || seg === 'cli') hits.add(seg);
     else {
       for (const pl of config.platforms) hits.add(pl);
     }
@@ -707,6 +709,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
       requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+      if (hasArchBoundaries) requiredInvariants.add('INV_ARCH_BOUNDARIES');
       continue;
     }
     if (rel.startsWith('packaging/macos-tcc/')) {

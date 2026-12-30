@@ -10,10 +10,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, DEFAULT_ABI_INDEX_REL, GATE_VERDICT, contractsDirRel, resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, checkAbiManifestFreshness, sha256File } from './hash.mjs';
+import { loadAndVerifyAbiIndex } from './abi.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
-
-const HEX64_RE = /^[0-9a-f]{64}$/;
 
 export function resolveCellStatus(applicable, hasReason, toolchainAvailable, checkPassed) {
   if (applicable === 0) return hasReason === 1 ? CELL_STATUS.NOT_APPLICABLE : CELL_STATUS.FAIL;
@@ -378,29 +377,10 @@ function loadCompiledAbiManifest(repoRoot, config) {
   const idxRel = (typeof config?.abi?.index_file === 'string' && config.abi.index_file)
     ? config.abi.index_file
     : (cDir === 'contracts' ? DEFAULT_ABI_INDEX_REL : `${cDir}/abi-index.json`);
-  const idxAbs = path.join(repoRoot, idxRel);
-  const idxRes = readJsonSafe(idxAbs, idxRel, { allowMissing: true });
-  if (!idxRes.ok || idxRes.missing || !isPlainObject(idxRes.value) || !isPlainObject(idxRes.value.platforms)) return null;
-  try { assertNoSymlinkEscape(repoRoot, idxAbs); } catch { return null; }
-  const doc = idxRes.value;
-  if (doc.schema_version !== 1 || doc.manifest_version !== 2) return null;
-  const fresh = checkAbiManifestFreshness(doc, repoRoot, config);
-  if (!fresh.ok) return null;
-  const verified = Object.create(null);
-  const seenDigests = new Set();
-  for (const [p, rec] of Object.entries(doc.platforms)) {
-    if (!isPlainObject(rec) || (rec.mode ?? 'cabi-bytes') !== 'cabi-bytes') continue;
-    if (typeof rec.artifact_sha256 !== 'string' || !HEX64_RE.test(rec.artifact_sha256) || seenDigests.has(rec.artifact_sha256)) continue;
-    if (!Array.isArray(rec.symbols) || rec.symbols.length !== CABI_BYTES_SYMBOLS.length || !CABI_BYTES_SYMBOLS.every((s) => rec.symbols.includes(s))) continue;
-    if (rec.artifact_path && fs.existsSync(path.join(repoRoot, rec.artifact_path))) {
-      const syms = verifyPlatformAbiRecord(repoRoot, p, rec, seenDigests);
-      if (syms) verified[p] = syms;
-      continue;
-    }
-    seenDigests.add(rec.artifact_sha256);
-    verified[p] = [...CABI_BYTES_SYMBOLS];
-  }
-  return verified;
+  // Reuse strict abi-index validator so cell-matrix and `spina abi verify` never diverge.
+  const idxRes = loadAndVerifyAbiIndex(repoRoot, config, idxRel);
+  if (!idxRes.ok || idxRes.missing) return null;
+  return idxRes.verifiedMap;
 }
 
 export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantResults = {}, toolchains = null, platformsOverride = null, includeCabi = true } = {}) {
@@ -593,7 +573,11 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     if (c.status === 'FAIL') failCount++;
     else if (c.status === 'UNPROVISIONED') {
       unprovisionedCount++;
-      const cellPlat = c.axis === 'platform_x_verifier' ? c.row : (c.axis === 'cabi_x_platform' ? c.col : null);
+      const cellPlat = c.axis === 'platform_x_verifier'
+        ? c.row
+        : (c.axis === 'cabi_x_platform'
+            ? c.col
+            : (c.axis === 'evidence_target' ? String(c.col ?? '').split(':')[0] : null));
       if (mode === 'pr' && cellPlat && prAllowUnprov.has(cellPlat)) {
         c.expected_unprovisioned = true;
         expectedUnprovisionedCount++;

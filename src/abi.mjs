@@ -471,8 +471,11 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
         throw new Error(`abi index path cannot reside under generated/: ${normIdx}`);
       }
       const cDir = contractsDirRel(config);
-      const domCat = classifyContractDomain(normIdx, config.adaptive?.contract ?? `${cDir}/adaptive.json`, cDir);
-      if ((domCat >= 1 && domCat <= 6) || normIdx === `${cDir}/coverage.json` || normIdx === `${cDir}/capabilities.json`) {
+      const normIdxLow = normIdx.toLowerCase();
+      const cDirLow = cDir.toLowerCase();
+      const adpLow = (config.adaptive?.contract ?? `${cDir}/adaptive.json`).toLowerCase();
+      const domCat = classifyContractDomain(normIdxLow, adpLow, cDirLow);
+      if ((domCat >= 1 && domCat <= 6) || normIdxLow === `${cDirLow}/coverage.json` || normIdxLow === `${cDirLow}/capabilities.json`) {
         throw new Error(`abi index path "${normIdx}" cannot overwrite or enter a hashed contract domain`);
       }
       assertNoSymlinkEscape(rootResolved, idxAbs);

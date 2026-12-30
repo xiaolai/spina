@@ -285,16 +285,27 @@ export function runCheck(repoRoot, {
         execute: false,
         receiptsPath: evidenceReceiptsPath,
       });
+      const evUnprovList = evidenceRes.unprovisioned_checks ?? [];
+      const prAllow = mode === 'pr'
+        ? new Set(Array.isArray(config?.pr?.allow_unprovisioned) ? config.pr.allow_unprovisioned : [])
+        : new Set();
+      const prUnexpectedEv = mode === 'pr'
+        ? evUnprovList.filter((u) => !prAllow.has(String(u.col ?? '').split(':')[0]))
+        : [];
+      const evFailedForScopedPr = mode === 'pr' && Boolean(onlySet && !onlySet.has('INV_NO_SILENT_SKIP')) && prUnexpectedEv.length > 0;
+      const evErrors = evFailedForScopedPr
+        ? [...evidenceRes.errors, `INV_EVIDENCE_COVERAGE (pr mode): ${prUnexpectedEv.length} unexpected UNPROVISIONED evidence target(s) fail closed`]
+        : evidenceRes.errors;
       invariantResults.INV_EVIDENCE_COVERAGE = {
         invariant: 'INV_EVIDENCE_COVERAGE',
-        ok: evidenceRes.ok,
-        verdict: evidenceRes.verdict,
+        ok: evFailedForScopedPr ? false : evidenceRes.ok,
+        verdict: evFailedForScopedPr ? 'FAIL' : evidenceRes.verdict,
         ...(evidenceRes.skipped_reason ? { skipped_reason: evidenceRes.skipped_reason } : {}),
         mode: evidenceRes.mode,
-        strict_coverage: evidenceRes.strict_coverage,
-        unprovisioned_checks: evidenceRes.unprovisioned_checks,
+        strict_coverage: evFailedForScopedPr ? false : evidenceRes.strict_coverage,
+        unprovisioned_checks: evUnprovList,
         warnings: evidenceRes.warnings,
-        errors: evidenceRes.errors,
+        errors: evErrors,
       };
     } else {
       invariantResults.INV_EVIDENCE_COVERAGE = skipResult('INV_EVIDENCE_COVERAGE');

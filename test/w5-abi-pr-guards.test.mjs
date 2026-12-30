@@ -685,3 +685,91 @@ test('W5 (8): Round 1 audit regressions (mode mismatch, index overwrite, addPlat
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('W5 (9): Round 2 audit regressions (case-insensitive abi.json, matrix strict abi-index, scoped pr evidence, allowlisted evidence_target, daemon/mv3 impact, inert core op, object route key)', () => {
+  const root = mkTmp();
+  try {
+    initGit(root);
+    assert.equal(initProject(root, { name: 'w5r2', platforms: ['web', 'macos'] }).ok, true);
+    const tomlPath = path.join(root, 'spina.toml');
+    const orig = fs.readFileSync(tomlPath, 'utf8');
+
+    // (a) Case-insensitive contracts/ABI.json rejected
+    fs.writeFileSync(tomlPath, orig + '\n[abi]\nindex_file = "contracts/ABI.json"\n');
+    assert.equal(loadSpinaConfig(root).ok, false);
+    fs.writeFileSync(tomlPath, orig + '\n[abi]\nindex_file = "contracts/Abi/index.json"\n');
+    assert.equal(loadSpinaConfig(root).ok, false);
+
+    // (b) Scoped check --mode pr --only INV_EVIDENCE_COVERAGE fails closed on unexpected unprovisioned target
+    fs.writeFileSync(tomlPath, orig + '\n[evidence_targets.t-web]\ncommand = "node -e \\"process.exit(0)\\""\nplatform = "web"\nscope = "fixture"\n');
+    wf(root, 'contracts/capabilities.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{ id: 'cap.w', required: true, implemented: true, evidence_level: 'fixture', scopes: [{ platform: 'web', supported: true, targets: ['t-web'] }] }],
+    }));
+    assert.equal(runGen(root).ok, true);
+    const prScopedFail = runCheck(root, { mode: 'pr', only: ['INV_EVIDENCE_COVERAGE'] });
+    assert.equal(prScopedFail.ok, false);
+    assert.equal(prScopedFail.invariants.INV_EVIDENCE_COVERAGE.verdict, 'FAIL');
+    assert.match(prScopedFail.errors.join('\n'), /INV_EVIDENCE_COVERAGE \(pr mode\):.*unexpected UNPROVISIONED/);
+
+    // (c) [pr].allow_unprovisioned matches evidence_target col="web:default" in cell-matrix
+    fs.appendFileSync(tomlPath, '\n[pr]\nallow_unprovisioned = ["web", "macos"]\n');
+    const prEvAllow = runCheck(root, { mode: 'pr' });
+    assert.equal(prEvAllow.cell_matrix.counts.unexpected_unprovisioned, 0, JSON.stringify(prEvAllow.errors));
+
+    // (d) cell-matrix rejects banned generated_at key in contracts/abi-index.json
+    fs.writeFileSync(tomlPath, orig.replace('platforms = ["macos", "web"]', 'platforms = ["web"]'));
+    assert.equal(buildAbi(root, { platforms: ['web'], emitIndex: true }).ok, true);
+    fs.rmSync(path.join(root, 'generated/abi-verified.json'));
+    const idxAbs = path.join(root, 'contracts/abi-index.json');
+    const idxDoc = JSON.parse(fs.readFileSync(idxAbs, 'utf8'));
+    idxDoc.generated_at = '2026-12-30T00:00:00Z';
+    fs.writeFileSync(idxAbs, JSON.stringify(idxDoc, null, 2) + '\n');
+    const cmBad = runCheck(root, { mode: 'dev', toolchains: { web: true }, skipEvidence: true });
+    assert.ok(cmBad.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'web').every((c) => c.status !== 'PASS'));
+    fs.rmSync(idxAbs);
+
+    // (e) Inert eprintln!/cfg(test) core op rejected; object-keyed route uses map key (not display name)
+    wf(root, 'core/src/lib.rs', 'pub fn dispatch(op: &str) -> bool { eprintln!("practice.pause"); false }\n#[cfg(test)]\nmod tests { fn t() { let _ = "practice.pause" => true; } }\n');
+    wf(root, 'contracts/routes.json', JSON.stringify({
+      board: {
+        name: 'Board',
+        authoritative_layer: 'core',
+        dispatch_ops: ['practice.pause'],
+        required_registry_targets: [{ file: 'apple/Reg.swift', symbol: 'Reg' }],
+      },
+    }));
+    wf(root, 'apple/Reg.swift', 'enum Reg { static func v() { switch x { case "board": break } } }\n');
+    const archR2 = checkArchBoundaries(root, loadSpinaConfig(root).config);
+    assert.equal(archR2.ok, false);
+    assert.match(archR2.errors.join('\n'), /dispatch_op "practice\.pause" not implemented/);
+    assert.doesNotMatch(archR2.errors.join('\n'), /ERR_MISSING_ROUTE_REGISTRATION.*board/);
+
+    // Real match arm -> PASS!
+    wf(root, 'core/src/lib.rs', 'pub fn dispatch(op: &str) -> bool { match op { "practice.pause" => true, _ => false } }\n');
+    assert.equal(checkArchBoundaries(root, loadSpinaConfig(root).config).ok, true);
+
+    // (f) Impact: daemon source triggers INV_ARCH_BOUNDARIES; browser-mv3 triggers INV_DISPATCH_OPS_PARITY
+    fs.writeFileSync(tomlPath, orig.replace('platforms = ["macos", "web"]', 'platforms = ["macos", "web", "browser-mv3"]'));
+    wf(root, 'contracts/dispatch_ops.json', JSON.stringify({
+      schema_version: 1,
+      ops: [{ op: 'tab.sync', namespace: 'tab', owner: 'core', required_platforms: ['browser-mv3'] }],
+    }));
+    wf(root, 'browser-mv3/src/background.ts', 'export function sync() { dispatch("tab.sync"); }\n');
+    assert.equal(runGen(root).ok, true);
+    const b1 = commitAll(root, 'mv3 base');
+    wf(root, 'browser-mv3/src/background.ts', 'export function sync() {}\n');
+    const c1 = commitAll(root, 'mv3 edit');
+    const impMv3 = runImpact(root, { base: b1, head: c1 });
+    assert.ok(impMv3.affected_platforms.includes('browser-mv3'));
+    assert.ok(impMv3.required_invariants.includes('INV_DISPATCH_OPS_PARITY'));
+
+    wf(root, 'daemon/internal/service/ping/ping.go', 'package ping\nvar x = 1\n');
+    const c2 = commitAll(root, 'daemon edit');
+    const impDaemon = runImpact(root, { base: c1, head: c2 });
+    assert.ok(impDaemon.required_invariants.includes('INV_ARCH_BOUNDARIES'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -797,7 +797,7 @@ function collectArchEntries(repoRoot, config, errors) {
             : (isPlainObject(doc)
                 ? Object.entries(doc)
                     .filter(([k]) => !k.startsWith('$') && k !== 'schema' && k !== 'schema_version' && k !== 'version')
-                    .map(([k, v]) => ({ id: isPlainObject(v) ? String(v.id ?? v.name ?? k) : k, raw: v }))
+                    .map(([k, v]) => ({ id: isPlainObject(v) && typeof v.id === 'string' && v.id.trim() ? v.id.trim() : k, raw: v }))
                 : []));
       for (const { id, raw: r } of routeItems) {
         if (!isPlainObject(r)) continue;
@@ -834,6 +834,56 @@ function collectArchEntries(repoRoot, config, errors) {
     }
   }
   return { hasOptIn, entries };
+}
+
+function stripRustCfgTest(src, rel) {
+  if (!rel.endsWith('.rs')) return src;
+  const rx = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = rx.exec(src)) !== null) {
+    out += src.slice(last, m.index);
+    const braceIdx = src.indexOf('{', rx.lastIndex);
+    if (braceIdx < 0) {
+      const semiIdx = src.indexOf(';', rx.lastIndex);
+      last = semiIdx >= 0 ? semiIdx + 1 : src.length;
+      rx.lastIndex = last;
+      continue;
+    }
+    let depth = 0;
+    let endIdx = src.length;
+    for (let i = braceIdx; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) { endIdx = i + 1; break; }
+      }
+    }
+    last = endIdx;
+    rx.lastIndex = last;
+  }
+  out += src.slice(last);
+  return out;
+}
+
+const INERT_OP_CALL_RE = /\b(?:eprintln|println|print|dbg|log|warn|error|info|debug|trace|assert(?:_eq|_ne)?|panic|format)!?\s*\([^;{}]*$/;
+
+function hasCoreDispatchOpImpl(stripped, rel, op) {
+  const prodText = stripRustCfgTest(stripped, rel);
+  const lits = findStringLiterals(prodText);
+  for (const lit of lits) {
+    if (lit.value !== op) continue;
+    const stmtStart = Math.max(0, prodText.lastIndexOf(';', lit.start - 1) + 1, prodText.lastIndexOf('{', lit.start - 1) + 1, prodText.lastIndexOf('}', lit.start - 1) + 1);
+    const prefix = prodText.slice(stmtStart, lit.start);
+    if (INERT_OP_CALL_RE.test(prefix)) continue;
+    const after = prodText.slice(lit.end, Math.min(prodText.length, lit.end + 16));
+    // Accept match/case arms, equality dispatch comparisons, or table/map key entries.
+    if (/^\s*(?:=>|:|,|\|)/.test(after) || /(?:==|===|\bcase\b|\bmatch\b)\s*$/.test(prefix)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -919,7 +969,7 @@ export function checkArchBoundaries(repoRoot, config, { inventory = null } = {})
           for (const cf of coreFiles) {
             try {
               const { stripped } = readStripped(cf);
-              if (findStringLiterals(stripped).some((l) => l.value === op)) { foundOp = true; break; }
+              if (hasCoreDispatchOpImpl(stripped, cf, op)) { foundOp = true; break; }
             } catch {}
           }
           if (!foundOp) {

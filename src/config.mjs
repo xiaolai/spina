@@ -1134,8 +1134,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         errors.push(`abi.index_file (${JSON.stringify(idx)}) cannot reside under generated/ (use committed contracts/abi-index.json)`);
       } else {
         const idxLow = idx.toLowerCase();
-        const defAdp = `${contractsDir}/adaptive.json`;
-        const domCat = classifyContractDomain(idx, defAdp, contractsDir);
+        const defAdpLow = `${contractsDir}/adaptive.json`.toLowerCase();
+        const domCat = classifyContractDomain(idxLow, defAdpLow, cLow);
         if (idxLow === lockFile.toLowerCase()) {
           errors.push(`abi.index_file (${JSON.stringify(idx)}) cannot overwrite paths.lock_file (${JSON.stringify(lockFile)})`);
         } else if ((domCat >= 1 && domCat <= 6) || idxLow === `${cLow}/coverage.json` || idxLow === `${cLow}/capabilities.json`) {
