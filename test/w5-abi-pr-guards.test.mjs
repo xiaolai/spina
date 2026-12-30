@@ -19,9 +19,12 @@ import { fileURLToPath } from 'node:url';
 import { ALL_PLATFORMS, ALL_SURFACES, CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
 import { loadSpinaConfig } from '../src/config.mjs';
 import { hashAbiSurface, hashContractsDir, formatSpinaToml } from '../src/hash.mjs';
-import { initProject } from '../src/scaffold.mjs';
+import { initProject, addPlatforms } from '../src/scaffold.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
+import { runImpact } from '../src/impact.mjs';
+import { runGate } from '../src/gate.mjs';
+import { buildGateReceipt } from '../src/lifecycle.mjs';
 import { buildAbi, verifyAbi } from '../src/abi.mjs';
 import { compareVersions, checkArchBoundaries, checkDispatchOps, checkRuntimeFloors } from '../src/runtime-guards.mjs';
 
@@ -526,6 +529,158 @@ test('W5 (7): unmodified 0.5.x/0.6.x repos keep all 3 new W5 invariants NOT_APPL
     assert.equal(chk.invariants.INV_DISPATCH_OPS_PARITY.verdict, 'NOT_APPLICABLE');
     assert.equal(chk.invariants.INV_RUNTIME_FLOORS.verdict, 'NOT_APPLICABLE');
     assert.equal(chk.invariants.INV_ARCH_BOUNDARIES.verdict, 'NOT_APPLICABLE');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (8): Round 1 audit regressions (mode mismatch, index overwrite, addPlatforms, pr gate/receipt, impact, inert ops, expr body, ui_surfaces, missing core, print(), object routes)', () => {
+  const root = mkTmp();
+  try {
+    initGit(root);
+    assert.equal(initProject(root, { name: 'w5r1', platforms: ['macos', 'android', 'windows', 'linux', 'web'] }).ok, true);
+    const tomlPath = path.join(root, 'spina.toml');
+    const orig = fs.readFileSync(tomlPath, 'utf8');
+
+    // (a) abi.index_file cannot overwrite contracts/abi.json or enter contracts/abi/
+    fs.writeFileSync(tomlPath, orig + '\n[abi]\nindex_file = "contracts/abi.json"\n');
+    assert.equal(loadSpinaConfig(root).ok, false);
+    fs.writeFileSync(tomlPath, orig + '\n[abi]\nindex_file = "contracts/abi/abi-index.json"\n');
+    assert.equal(loadSpinaConfig(root).ok, false);
+
+    // (b) addPlatforms preserves browser-mv3 and cli
+    fs.writeFileSync(tomlPath, orig.replace(
+      'platforms = ["macos", "android", "windows", "linux", "web"]',
+      'platforms = ["macos", "web", "browser-mv3", "cli"]',
+    ) + '\n[abi]\nindex_file = "contracts/abi-index.json"\n\n[abi.platform_modes]\nandroid = "native_port"\n'.replace('android = "native_port"\n', ''));
+    const added = addPlatforms(root, ['android']);
+    assert.equal(added.ok, true, added.errors?.join('; '));
+    assert.ok(added.platforms.includes('browser-mv3'));
+    assert.ok(added.platforms.includes('cli'));
+    assert.ok(added.platforms.includes('android'));
+
+    // (c) Stale index native_port cannot exempt a platform now configured as cabi-bytes
+    assert.equal(buildAbi(root, { platforms: ['web'], emitIndex: true }).ok, true);
+    fs.rmSync(path.join(root, 'generated/abi-verified.json'));
+    const idxAbs = path.join(root, 'contracts/abi-index.json');
+    const idxDoc = JSON.parse(fs.readFileSync(idxAbs, 'utf8'));
+    idxDoc.platforms.android = { mode: 'native_port' };
+    fs.writeFileSync(idxAbs, JSON.stringify(idxDoc, null, 2) + '\n');
+    const modeMismatch = verifyAbi(root, { requirePlatforms: ['android'] });
+    assert.equal(modeMismatch.ok, false);
+    assert.equal(modeMismatch.exit_code, 2);
+    assert.match(modeMismatch.errors.join('\n'), /contradicts spina\.toml expected mode/);
+
+    // (d) PR receipt honors expected/unexpected unprovisioned; gate --mode pr rejects unprovisioned evidence
+    const prRecAllowed = buildGateReceipt({
+      repoSha: 'a'.repeat(40),
+      dirty: false,
+      contractSha256: 'b'.repeat(64),
+      mode: 'pr',
+      checkResult: {
+        ok: true,
+        invariants: {},
+        cell_matrix: { counts: { total: 7, pass: 0, fail: 0, not_applicable: 0, unprovisioned: 7, expected_unprovisioned: 7, unexpected_unprovisioned: 0 }, cells: [] },
+      },
+    });
+    assert.equal(prRecAllowed.verdict, 'PASS_WITH_UNPROVISIONED');
+
+    // (e) runtime-guards: inert string, multiline/expr-body C# wrapper, ui_surfaces glob, missing core, print("board"), object-keyed routes
+    fs.writeFileSync(tomlPath, orig + '\n[ui_surfaces]\nlinux = ["linux/internal/ui/**/*.go"]\n');
+    wf(root, 'contracts/dispatch_ops.json', JSON.stringify({
+      schema_version: 1,
+      ops: [
+        { op: 'subtitle.parse', namespace: 'subtitle', owner: 'core', required_platforms: ['windows', 'linux'] },
+        { op: 'ratings.clear', namespace: 'ratings', owner: 'core', required_platforms: ['windows'] },
+        { op: 'web.decide', namespace: 'web', owner: 'core', required_platforms: ['windows'] },
+      ],
+    }));
+    wf(root, 'windows/Views/MainPage.cs', 'class MainPage { const string ParseOp = "subtitle.parse"; }\n');
+    wf(root, 'windows/Services/CoreKernelService.cs', [
+      'class CoreKernelService {',
+      '  public Task ClearExpiredRatingsCache() =>',
+      '    Dispatch("ratings.clear");',
+      '  public string DecideNavigation(',
+      '    string url,',
+      '    string mode,',
+      '    bool allowExternal)',
+      '  {',
+      '    return Dispatch("web.decide", url, mode, allowExternal);',
+      '  }',
+      '}',
+    ].join('\n'));
+    wf(root, 'linux/internal/coreabi/kernel.go', 'package coreabi\nfunc (k *Kernel) Parse() { k.Dispatch("subtitle.parse") }\n');
+    wf(root, 'linux/internal/ui/view.go', 'package ui\nfunc Show(k *Kernel) { k.Parse() }\n');
+    const cfg = loadSpinaConfig(root).config;
+    const opsPr = checkDispatchOps(root, cfg, { mode: 'pr' });
+    assert.equal(opsPr.ok, false);
+    assert.equal(opsPr.platforms.windows.wrapped_count, 2); // excludes inert const string ParseOp
+    assert.equal(opsPr.platforms.windows.called_count, 0); // neither ClearExpiredRatingsCache nor DecideNavigation called!
+    assert.deepEqual(opsPr.platforms.windows.wrapped_unused, ['ratings.clear', 'web.decide']);
+    assert.equal(opsPr.platforms.linux.called_count, 1); // ui_surfaces did NOT hide kernel.go!
+
+    // Object-keyed routes + print("board") + nonexistent core/dispatch_op
+    wf(root, 'contracts/routes.json', JSON.stringify({
+      board: {
+        authoritative_layer: 'core',
+        layer_files: { core: ['core/src/deleted.rs'] },
+        dispatch_ops: ['missing.op'],
+        required_registry_targets: [{ file: 'apple/Registry.swift', symbol: 'Registry' }],
+      },
+    }));
+    wf(root, 'apple/Registry.swift', 'enum Registry { static func run() { print("board") } }\n');
+    const archBad = checkArchBoundaries(root, cfg);
+    assert.equal(archBad.ok, false);
+    assert.match(archBad.errors.join('\n'), /core implementation file missing.*deleted\.rs/);
+    assert.match(archBad.errors.join('\n'), /dispatch_op "missing\.op" not implemented/);
+    assert.match(archBad.errors.join('\n'), /ERR_MISSING_ROUTE_REGISTRATION.*board/);
+
+    // (f) Impact: abi-index, capabilities.json, and prod files trigger W5 guards
+    wf(root, 'contracts/capabilities.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      capabilities: [{ id: 'cap.a', required: true, implemented: true, evidence_level: 'fixture', scopes: [{ platform: 'web', supported: true, targets: ['t-web'] }] }],
+    }));
+    wf(root, 'contracts/runtime-floors.json', JSON.stringify({
+      schema_version: 1,
+      rules: [{ id: 'rf-1', api_symbol: 'documentId', scan_paths: ['extensions/mv3'], manifest_file: 'extensions/mv3/manifest.json', min_version: '153.0' }],
+    }));
+    fs.appendFileSync(tomlPath, '\n[evidence_targets.t-web]\ncommand = "node -e \\"process.exit(0)\\""\nplatform = "web"\nscope = "fixture"\n');
+    assert.equal(runGen(root).ok, true);
+    const baseSha = commitAll(root, 'r1 base');
+
+    // gate run --mode pr fails closed on unprovisioned required evidence target (remove stale index from (c) first)
+    const savedIdx = fs.readFileSync(idxAbs, 'utf8');
+    fs.rmSync(idxAbs);
+    const prGate = runGate(root, { mode: 'pr' });
+    assert.equal(prGate.ok, false);
+    assert.match(prGate.errors.join('\n'), /INV_EVIDENCE_COVERAGE \(pr mode\):.*unexpected UNPROVISIONED/);
+    fs.writeFileSync(idxAbs, savedIdx);
+
+    // Edit only abi-index.json
+    const idx2 = JSON.parse(fs.readFileSync(idxAbs, 'utf8'));
+    idx2.platforms.macos = { mode: 'native_port' };
+    fs.writeFileSync(idxAbs, JSON.stringify(idx2, null, 2) + '\n');
+    const cAbi = commitAll(root, 'edit abi-index');
+    const impAbi = runImpact(root, { base: baseSha, head: cAbi });
+    assert.ok(impAbi.affected_platforms.includes('web'));
+    assert.ok(impAbi.required_invariants.includes('INV_NO_SILENT_SKIP'));
+
+    // Edit only capabilities.json -> triggers INV_SPINA_CLEAN_GEN
+    const capDoc = JSON.parse(fs.readFileSync(path.join(root, 'contracts/capabilities.json'), 'utf8'));
+    capDoc.capabilities[0].description = 'updated';
+    fs.writeFileSync(path.join(root, 'contracts/capabilities.json'), JSON.stringify(capDoc, null, 2) + '\n');
+    const cCap = commitAll(root, 'edit caps');
+    const impCap = runImpact(root, { base: cAbi, head: cCap });
+    assert.ok(impCap.required_invariants.includes('INV_SPINA_CLEAN_GEN'));
+
+    // Edit only prod file -> triggers dispatch_ops, runtime_floors, arch_boundaries
+    wf(root, 'linux/internal/ui/view.go', 'package ui\nfunc Show(k *Kernel) {}\n');
+    const cProd = commitAll(root, 'drop call');
+    const impProd = runImpact(root, { base: cCap, head: cProd });
+    assert.ok(impProd.required_invariants.includes('INV_DISPATCH_OPS_PARITY'));
+    assert.ok(impProd.required_invariants.includes('INV_RUNTIME_FLOORS'));
+    assert.ok(impProd.required_invariants.includes('INV_ARCH_BOUNDARIES'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

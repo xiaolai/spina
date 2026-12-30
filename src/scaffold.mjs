@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ALL_PLATFORMS,
+  ALL_SURFACES,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_COMPACT_HEIGHT_MAX,
   DEFAULT_LEAK_PATTERNS_REF,
@@ -432,12 +433,12 @@ export function addPlatforms(repoRoot, newPlatforms, { configPath = null } = {})
   const cfgResult = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors };
   for (const p of newPlatforms) {
-    if (!ALL_PLATFORMS.includes(p)) {
-      return { ok: false, errors: [`Unknown platform "${p}" (allowed: ${ALL_PLATFORMS.join(', ')})`] };
+    if (!ALL_SURFACES.includes(p)) {
+      return { ok: false, errors: [`Unknown platform "${p}" (allowed: ${ALL_SURFACES.join(', ')})`] };
     }
   }
   const addingMacos = newPlatforms.includes('macos') && !cfgResult.config.platforms.includes('macos');
-  const merged = ALL_PLATFORMS.filter((p) => cfgResult.config.platforms.includes(p) || newPlatforms.includes(p));
+  const merged = ALL_SURFACES.filter((p) => cfgResult.config.platforms.includes(p) || newPlatforms.includes(p));
   const cfgRel = configFileRel(cfgResult.config);
   const tomlPath = path.join(repoRoot, cfgRel);
   let prevToml;
@@ -512,7 +513,7 @@ export function removePlatforms(repoRoot, targetPlatforms, { configPath = null }
   const cfgRel = configFileRel(config);
   const cDirRel = contractsDirRel(config);
   for (const pl of targetPlatforms) {
-    if (!ALL_PLATFORMS.includes(pl)) return { ok: false, errors: [`Unknown platform "${pl}" (allowed: ${ALL_PLATFORMS.join(', ')})`] };
+    if (!ALL_SURFACES.includes(pl)) return { ok: false, errors: [`Unknown platform "${pl}" (allowed: ${ALL_SURFACES.join(', ')})`] };
     if (!config.platforms.includes(pl)) return { ok: false, errors: [`Platform "${pl}" is not currently enabled`] };
   }
   const removeSet = new Set(targetPlatforms);

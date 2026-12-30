@@ -217,8 +217,14 @@ export function buildGateReceipt({
   const invariantFail = Object.values(checkResult?.invariants ?? {}).some((v) => !v?.ok);
   const cellFailCount = counts.fail ?? 0;
   const unprovCount = counts.unprovisioned ?? 0;
-  const effectiveFailCount = Math.max(cellFailCount, invariantFail ? 1 : 0, checkResult?.ok === false && unprovCount === 0 ? 1 : 0);
-  const verdictCode = computeGateReceiptVerdict(modeNum, effectiveFailCount, unprovCount, dirty ? 1 : 0);
+  const gatedUnprov = mode === 'pr' && typeof counts.unexpected_unprovisioned === 'number'
+    ? counts.unexpected_unprovisioned
+    : unprovCount;
+  const effectiveFailCount = Math.max(cellFailCount, invariantFail ? 1 : 0, checkResult?.ok === false && gatedUnprov === 0 ? 1 : 0);
+  const verdictCode = computeGateReceiptVerdict(modeNum, effectiveFailCount, gatedUnprov, dirty ? 1 : 0);
+  const verdictName = GATE_RECEIPT_VERDICT_NAMES[verdictCode] === 'PASS' && mode === 'pr' && unprovCount > 0 && !dirty
+    ? 'PASS_WITH_UNPROVISIONED'
+    : GATE_RECEIPT_VERDICT_NAMES[verdictCode];
   const unprovisionedCells = (checkResult?.cell_matrix?.cells ?? [])
     .filter((c) => c.status === 'UNPROVISIONED')
     .map((c) => ({ axis: c.axis, row: c.row, col: c.col, missing_toolchain: c.missing_toolchain ?? '' }));
@@ -230,7 +236,7 @@ export function buildGateReceipt({
     spina_version: SPINA_VERSION,
     contract_sha256: contractSha256,
     mode,
-    verdict: GATE_RECEIPT_VERDICT_NAMES[verdictCode],
+    verdict: verdictName,
     invariant_fail: Boolean(invariantFail),
     cell_counts: {
       total: counts.total ?? 0,

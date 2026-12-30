@@ -228,6 +228,9 @@ export function runGate(repoRoot, {
 
   const warnings = [...(check.cell_matrix?.warnings ?? [])];
   const errors = [...(check.errors ?? [])];
+  const prAllowUnprov = mode === 'pr'
+    ? new Set(Array.isArray(config?.pr?.allow_unprovisioned) ? config.pr.allow_unprovisioned : [])
+    : new Set();
   if (mode === 'release' && gs.dirty) {
     errors.push('spina gate run --mode release: working tree is dirty or outside git (fail closed)');
   }
@@ -250,8 +253,15 @@ export function runGate(repoRoot, {
     const { digest_sha256: _oldEvDigest, ...baseEvBody } = receipt;
     const evDirty = Boolean(baseEvBody.dirty || evidenceRes.dirty_after);
     const evInvFail = Boolean(baseEvBody.invariant_fail || !evidenceRes.ok);
-    const evUnprov = (evidenceRes.unprovisioned_checks?.length ?? 0) > 0;
-    const evVerdict = (baseEvBody.verdict === 'FAIL' || !evidenceRes.ok || (mode === 'release' && (evDirty || evUnprov)))
+    const evUnprovList = evidenceRes.unprovisioned_checks ?? [];
+    const evUnprov = evUnprovList.length > 0;
+    const evUnexpectedUnprov = mode === 'pr'
+      ? evUnprovList.filter((u) => !prAllowUnprov.has(String(u.col ?? '').split(':')[0])).length
+      : evUnprovList.length;
+    if (mode === 'pr' && evUnexpectedUnprov > 0) {
+      errors.push(`INV_EVIDENCE_COVERAGE (pr mode): ${evUnexpectedUnprov} unexpected UNPROVISIONED evidence target(s) fail closed`);
+    }
+    const evVerdict = (baseEvBody.verdict === 'FAIL' || !evidenceRes.ok || (mode === 'release' && (evDirty || evUnprov)) || (mode === 'pr' && evUnexpectedUnprov > 0))
       ? 'FAIL'
       : (baseEvBody.verdict === 'PASS_WITH_UNPROVISIONED' || evUnprov)
         ? 'PASS_WITH_UNPROVISIONED'
@@ -276,6 +286,7 @@ export function runGate(repoRoot, {
     const rendererTests = [];
     let rendererFail = false;
     let rendererUnprov = false;
+    let rendererUnexpectedUnprov = 0;
     let anyPostDirty = false;
     if (rendererReceiptsPath) {
       const imp = loadRendererReceipts(rendererReceiptsPath);
@@ -362,6 +373,7 @@ export function runGate(repoRoot, {
           }
         } else {
           rendererUnprov = true;
+          if (mode === 'pr' && !prAllowUnprov.has(pl)) rendererUnexpectedUnprov++;
           warnings.push(`renderer test UNPROVISIONED for ${pl} (pass --run-renderers or --renderer-receipts)`);
           const entryBody = {
             platform: pl,
@@ -401,7 +413,10 @@ export function runGate(repoRoot, {
         };
       }
     }
-    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || nextInvFail || (mode === 'release' && (finalDirty || rendererUnprov)))
+    if (mode === 'pr' && rendererUnexpectedUnprov > 0) {
+      errors.push(`renderer tests (pr mode): ${rendererUnexpectedUnprov} unexpected UNPROVISIONED renderer test(s) fail closed`);
+    }
+    const nextVerdict = (baseBody.verdict === 'FAIL' || rendererFail || nextInvFail || (mode === 'release' && (finalDirty || rendererUnprov)) || (mode === 'pr' && rendererUnexpectedUnprov > 0))
       ? 'FAIL'
       : (baseBody.verdict === 'PASS_WITH_UNPROVISIONED' || rendererUnprov)
         ? 'PASS_WITH_UNPROVISIONED'

@@ -42,7 +42,7 @@ import {
   managedOutputDirs,
 } from './constants.mjs';
 import { parseToml } from './toml.mjs';
-import { assertNoSymlinkEscape } from './hash.mjs';
+import { assertNoSymlinkEscape, classifyContractDomain } from './hash.mjs';
 
 const TOP_LEVEL_KEYS = new Set([
   'schema_version',
@@ -1133,7 +1133,16 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       } else if (idx.toLowerCase() === 'generated' || idx.toLowerCase().startsWith('generated/')) {
         errors.push(`abi.index_file (${JSON.stringify(idx)}) cannot reside under generated/ (use committed contracts/abi-index.json)`);
       } else {
-        resolvedAbi.index_file = idx;
+        const idxLow = idx.toLowerCase();
+        const defAdp = `${contractsDir}/adaptive.json`;
+        const domCat = classifyContractDomain(idx, defAdp, contractsDir);
+        if (idxLow === lockFile.toLowerCase()) {
+          errors.push(`abi.index_file (${JSON.stringify(idx)}) cannot overwrite paths.lock_file (${JSON.stringify(lockFile)})`);
+        } else if ((domCat >= 1 && domCat <= 6) || idxLow === `${cLow}/coverage.json` || idxLow === `${cLow}/capabilities.json`) {
+          errors.push(`abi.index_file (${JSON.stringify(idx)}) cannot overwrite or reside inside a hashed contract domain (use ${contractsDir}/abi-index.json)`);
+        } else {
+          resolvedAbi.index_file = idx;
+        }
       }
     }
     if (Object.hasOwn(abiRaw, 'platform_modes') && abiRaw.platform_modes && typeof abiRaw.platform_modes === 'object' && !Array.isArray(abiRaw.platform_modes)) {

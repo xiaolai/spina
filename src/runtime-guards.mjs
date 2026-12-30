@@ -121,9 +121,8 @@ function isPlatformSourceFile(rel, platform, config) {
   if (rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.core_rt}/`) || rel.startsWith(`${p.daemon}/`)) return false;
   if (!SOURCE_CODE_EXT_RE.test(rel)) return false;
   const globs = config?.ui_surfaces?.[platform];
-  if (Array.isArray(globs) && globs.length > 0) {
-    return globs.some((g) => globMatch(rel, g));
-  }
+  // Always keep platform-root discovery active so UI-only ui_surfaces globs never hide bridge/service files.
+  if (Array.isArray(globs) && globs.length > 0 && globs.some((g) => globMatch(rel, g))) return true;
   if (platform === 'macos' || platform === 'ios') {
     if (!rel.startsWith(`${p.apple}/`) && !rel.startsWith(`${platform}/`)) return false;
     const segs = rel.split('/').slice(0, -1).map((s) => s.toLowerCase());
@@ -187,8 +186,31 @@ function findStringLiterals(src) {
   return out;
 }
 
+/** Find expression-bodied method signature (e.g. C# `public Task Foo() => Dispatch("op");`) enclosing `offset`. */
+function findExpressionBodyMethod(src, offset, lang) {
+  if (lang !== 'csharp' && lang !== 'kotlin' && lang !== 'ts' && lang !== 'js') return null;
+  const stmtStart = Math.max(0, src.lastIndexOf(';', offset - 1) + 1, src.lastIndexOf('}', offset - 1) + 1, src.lastIndexOf('{', offset - 1) + 1);
+  const before = src.slice(stmtStart, offset);
+  const arrowIdx = before.lastIndexOf('=>');
+  if (arrowIdx < 0) return null;
+  const sig = before.slice(0, arrowIdx).replace(/\s+/g, ' ').trim();
+  const m = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*(?:where\b[^{]*)?(?::[^{=]+)?$/.exec(sig);
+  if (!m || CSHARP_NON_METHOD_KEYWORDS.has(m[1])) return null;
+  const localIdx = before.slice(0, arrowIdx).lastIndexOf(m[1]);
+  return { name: m[1], defOffset: localIdx >= 0 ? stmtStart + localIdx : stmtStart };
+}
+
+/** True when a string literal at `lit.start` participates in a dispatch call expression (rejects inert constants). */
+function literalInDispatchCall(codeOnly, lit) {
+  const stmtStart = Math.max(0, codeOnly.lastIndexOf(';', lit.start - 1) + 1, codeOnly.lastIndexOf('{', lit.start - 1) + 1, codeOnly.lastIndexOf('}', lit.start - 1) + 1);
+  const callPrefix = codeOnly.slice(stmtStart, lit.start);
+  return DISPATCH_CALL_RE.test(callPrefix);
+}
+
 /** Find the nearest enclosing named function/method definition around `offset` using brace depth. */
 function findEnclosingFunction(src, offset, lang) {
+  const exprFn = findExpressionBodyMethod(src, offset, lang);
+  if (exprFn) return exprFn;
   const before = src.slice(0, offset);
   let depth = 0;
   let openBraceIdx = -1;
@@ -202,14 +224,14 @@ function findEnclosingFunction(src, offset, lang) {
     }
   }
   if (openBraceIdx < 0) return null;
-  let headerStart = Math.max(0, openBraceIdx - 240);
+  let headerStart = Math.max(0, openBraceIdx - 600);
   // Stop at the end of any prior statement/block so previous methods never bleed into this signature.
   const prevClose = Math.max(before.lastIndexOf('}', openBraceIdx - 1), before.lastIndexOf(';', openBraceIdx - 1), before.lastIndexOf('{', openBraceIdx - 1));
   if (prevClose >= headerStart) headerStart = prevClose + 1;
   const headerSlice = before.slice(headerStart, openBraceIdx);
   const headerLines = headerSlice.split('\n');
-  // Inspect up to 4 non-empty lines immediately preceding '{' (handles multi-line signatures).
-  const sig = headerLines.slice(-4).join(' ').replace(/\s+/g, ' ').trim();
+  // Inspect up to 12 lines immediately preceding '{' (handles multiline C#/Swift/Go signatures).
+  const sig = headerLines.slice(-12).join(' ').replace(/\s+/g, ' ').trim();
   const tryMatchLast = (rx, groupIdx = 1) => {
     const grx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
     let last = null;
@@ -383,14 +405,14 @@ export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = n
     for (const pf of parsedFiles) {
       for (const lit of pf.literals) {
         if (!opSet.has(lit.value)) continue;
+        // Require the op literal to flow into a dispatch call (never credit inert constants/strings).
+        const inDispatch = literalInDispatchCall(pf.codeOnly, lit);
+        if (!inDispatch) continue;
         wrappedSet.add(lit.value);
         if (pf.isBridge) {
           const fn = findEnclosingFunction(pf.codeOnly, lit.start, pf.lang);
-          if (fn) {
-            if (hasExternalCallToMethod(fn.name, pf.rel, fn.defOffset, parsedFiles)) {
-              calledSet.add(lit.value);
-            }
-          } else {
+          // Fail closed: unrecognized bridge wrapper signatures stay wrapped_unused until callers are verified.
+          if (fn && hasExternalCallToMethod(fn.name, pf.rel, fn.defOffset, parsedFiles)) {
             calledSet.add(lit.value);
           }
         } else {
@@ -737,14 +759,14 @@ function extractSymbolBlock(stripped, symbolName) {
 
 function hasRouteRegistrationToken(text, token) {
   const t = escapeRe(token);
-  // Matches enum cases, map/dict keys, router registrations, string-keyed switches, and dot-members.
+  // Strict registration contexts only — never credit arbitrary quoted args such as print("board").
   const patterns = [
     new RegExp(`\\bcase\\s+(?:[A-Za-z0-9_]+)?\\.${t}\\b`),
     new RegExp(`\\bcase\\s+["'\`]${t}["'\`]`),
     new RegExp(`\\bcase\\s+${t}\\s*:`),
-    new RegExp(`["'\`]${t}["'\`]\\s*(?::|=>|=|,|\\))`),
-    new RegExp(`\\.${t}\\s*(?:=>|:|\\{|\\(|,|\\)|==)`),
-    new RegExp(`\\b(?:register|route|pane|tab|screen)\\s*\\(\\s*["'\`]${t}["'\`]`, 'i'),
+    new RegExp(`["'\`]${t}["'\`]\\s*(?::|=>)`),
+    new RegExp(`\\.${t}\\s*(?:=>|:|\\{|,)`),
+    new RegExp(`\\b(?:register|registerRoute|registerPane|registerTab|registerScreen|addRoute|addPane|route|pane)\\s*\\(\\s*["'\`]${t}["'\`]`, 'i'),
   ];
   return patterns.some((rx) => rx.test(text));
 }
@@ -768,12 +790,20 @@ function collectArchEntries(repoRoot, config, errors) {
     if (!loaded.ok) { errors.push(`INV_ARCH_BOUNDARIES (${rel}): ${loaded.error}`); return; }
     const doc = loaded.value;
     if (sourceKind === 'routes') {
-      const list = Array.isArray(doc) ? doc : (isPlainObject(doc) && Array.isArray(doc.routes) ? doc.routes : []);
-      for (const r of list) {
+      const routeItems = Array.isArray(doc)
+        ? doc.map((r) => ({ id: isPlainObject(r) ? String(r.id ?? r.name ?? '') : '', raw: r }))
+        : (isPlainObject(doc) && Array.isArray(doc.routes)
+            ? doc.routes.map((r) => ({ id: isPlainObject(r) ? String(r.id ?? r.name ?? '') : '', raw: r }))
+            : (isPlainObject(doc)
+                ? Object.entries(doc)
+                    .filter(([k]) => !k.startsWith('$') && k !== 'schema' && k !== 'schema_version' && k !== 'version')
+                    .map(([k, v]) => ({ id: isPlainObject(v) ? String(v.id ?? v.name ?? k) : k, raw: v }))
+                : []));
+      for (const { id, raw: r } of routeItems) {
         if (!isPlainObject(r)) continue;
         if (!Object.hasOwn(r, 'authoritative_layer') && !Object.hasOwn(r, 'required_registry_targets')) continue;
         hasOptIn = true;
-        entries.push({ kind: 'route', source: rel, id: String(r.id ?? r.name ?? ''), raw: r });
+        entries.push({ kind: 'route', source: rel, id, raw: r });
       }
       return;
     }
@@ -868,8 +898,33 @@ export function checkArchBoundaries(repoRoot, config, { inventory = null } = {})
         }
         const coreSymbols = Array.isArray(r.core_symbols) ? r.core_symbols.filter((s) => typeof s === 'string' && s.trim()) : [];
         const dispatchOps = Array.isArray(r.dispatch_ops) ? r.dispatch_ops.filter((s) => typeof s === 'string' && s.trim()) : [];
-        if (mappedCoreFiles.length === 0 && coreSymbols.length === 0 && dispatchOps.length === 0) {
-          errors.push(`INV_ARCH_BOUNDARIES ${label}: authoritative_layer="${layer}" requires at least one file under [${coreRoots.join(', ')}]/, core_symbols[], or dispatch_ops[]`);
+        const verifiedCoreFiles = [];
+        for (const cf of mappedCoreFiles) {
+          try {
+            const cfAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, cf));
+            if (!fs.existsSync(cfAbs) || !fs.lstatSync(cfAbs).isFile()) {
+              errors.push(`INV_ARCH_BOUNDARIES ${label}: core implementation file missing: "${cf}"`);
+            } else {
+              verifiedCoreFiles.push(cf);
+            }
+          } catch (err) {
+            errors.push(`INV_ARCH_BOUNDARIES ${label}: core implementation file rejected "${cf}": ${err.message}`);
+          }
+        }
+        if (verifiedCoreFiles.length === 0 && coreSymbols.length === 0 && dispatchOps.length === 0) {
+          errors.push(`INV_ARCH_BOUNDARIES ${label}: authoritative_layer="${layer}" requires at least one existing file under [${coreRoots.join(', ')}]/, core_symbols[], or dispatch_ops[]`);
+        }
+        for (const op of dispatchOps) {
+          let foundOp = false;
+          for (const cf of coreFiles) {
+            try {
+              const { stripped } = readStripped(cf);
+              if (findStringLiterals(stripped).some((l) => l.value === op)) { foundOp = true; break; }
+            } catch {}
+          }
+          if (!foundOp) {
+            errors.push(`INV_ARCH_BOUNDARIES ${label}: dispatch_op "${op}" not implemented under [${coreRoots.join(', ')}]/`);
+          }
         }
         for (const sym of coreSymbols) {
           const symRx = new RegExp(`\\b${escapeRe(sym)}\\b`);
@@ -1000,7 +1055,7 @@ export function checkArchBoundaries(repoRoot, config, { inventory = null } = {})
             const loc = spec.symbol ? `${spec.file}#${spec.symbol}` : spec.file;
             errors.push(`INV_ARCH_BOUNDARIES ${label}: ERR_MISSING_ROUTE_REGISTRATION — route "${spec.token}" is not registered in "${loc}"${spec.platform ? ` (${spec.platform})` : ''}`);
           }
-          if (spec.forbid_default_fallback && /\bdefault\s*:/.test(scopeText)) {
+          if (spec.forbid_default_fallback && (/\bdefault\s*:/.test(scopeText) || /\bcase\s+_\s*:/.test(scopeText))) {
             const loc = spec.symbol ? `${spec.file}#${spec.symbol}` : spec.file;
             errors.push(`INV_ARCH_BOUNDARIES ${label}: forbidden silent default fallback branch in "${loc}"`);
           }

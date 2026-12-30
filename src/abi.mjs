@@ -20,7 +20,7 @@ import {
 } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { probeLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
-import { assertNoSymlinkEscape, checkAbiManifestFreshness, hashAbiSurface, hashContractsDir, inventoryRepo, sha256File } from './hash.mjs';
+import { assertNoSymlinkEscape, checkAbiManifestFreshness, classifyContractDomain, hashAbiSurface, hashContractsDir, inventoryRepo, sha256File } from './hash.mjs';
 import { checkDispatchOps } from './runtime-guards.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
@@ -72,8 +72,9 @@ function hasBannedKeyDeep(value, trail = '') {
 
 /**
  * Strictly load and validate a committed hermetic `contracts/abi-index.json` manifest.
- * Checks schema, banned timestamp keys, freshness hashes, unique digests, and (when
- * `artifact_path` points to a local file) full binary format & symbol export verification.
+ * Checks schema, banned timestamp keys, freshness hashes, unique digests, mode agreement
+ * with current `spina.toml`, and (when `artifact_path` points to a local file) full binary
+ * format & symbol export verification.
  */
 export function loadAndVerifyAbiIndex(repoRoot, config, indexRel) {
   const abs = path.resolve(repoRoot, indexRel);
@@ -128,6 +129,11 @@ export function loadAndVerifyAbiIndex(repoRoot, config, indexRel) {
     const mode = rec.mode ?? 'cabi-bytes';
     if (!ALLOWED_ABI_PLATFORM_MODES.includes(mode)) {
       errors.push(`${relNorm}: invalid mode "${mode}" for platforms.${plat}`);
+      continue;
+    }
+    const expectedMode = effectivePlatformAbiMode(config, plat);
+    if (config.platforms.includes(plat) && (mode === 'native_port' || mode === 'none') && expectedMode !== mode) {
+      errors.push(`${relNorm}: mode "${mode}" for platforms.${plat} contradicts spina.toml expected mode "${expectedMode}" (rebuild abi-index.json)`);
       continue;
     }
     if (mode === 'native_port' || mode === 'none') {
@@ -464,6 +470,11 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
       if (normIdx === 'generated' || normIdx.startsWith('generated/')) {
         throw new Error(`abi index path cannot reside under generated/: ${normIdx}`);
       }
+      const cDir = contractsDirRel(config);
+      const domCat = classifyContractDomain(normIdx, config.adaptive?.contract ?? `${cDir}/adaptive.json`, cDir);
+      if ((domCat >= 1 && domCat <= 6) || normIdx === `${cDir}/coverage.json` || normIdx === `${cDir}/capabilities.json`) {
+        throw new Error(`abi index path "${normIdx}" cannot overwrite or enter a hashed contract domain`);
+      }
       assertNoSymlinkEscape(rootResolved, idxAbs);
       const prevIdx = readJsonSafe(idxAbs, normIdx, { requireObject: true, allowMissing: true });
       const idxPlatforms = {};
@@ -578,7 +589,7 @@ export function verifyAbi(repoRoot, { requirePlatforms = null, strictPlatforms =
     }
   }
 
-  const nativePortSet = new Set(indexNativePort);
+  const nativePortSet = new Set();
   for (const pl of config.platforms) {
     if (effectivePlatformAbiMode(config, pl) === 'native_port') nativePortSet.add(pl);
   }
@@ -587,7 +598,6 @@ export function verifyAbi(repoRoot, { requirePlatforms = null, strictPlatforms =
   const expectedCabiPlatforms = config.platforms.filter((pl) => {
     const m = effectivePlatformAbiMode(config, pl);
     if (m === 'none' || m === 'native_port') return false;
-    if (nativePortSet.has(pl)) return false;
     return true;
   });
   const unprovisioned = expectedCabiPlatforms
@@ -597,6 +607,7 @@ export function verifyAbi(repoRoot, { requirePlatforms = null, strictPlatforms =
   const explicitRequire = Array.isArray(requirePlatforms)
     ? [...new Set(requirePlatforms.map((s) => String(s).trim()).filter(Boolean))]
     : [];
+  const explicitRequireSet = new Set(explicitRequire);
   const requiredSet = new Set(explicitRequire);
   if (strictPlatforms) {
     for (const pl of expectedCabiPlatforms) requiredSet.add(pl);
@@ -606,7 +617,8 @@ export function verifyAbi(repoRoot, { requirePlatforms = null, strictPlatforms =
   const reqErrors = [];
   if (requiredList.length > 0) {
     for (const pl of requiredList) {
-      if (!verifiedSet.has(pl) && !nativePortSet.has(pl)) {
+      const cfgExempt = !explicitRequireSet.has(pl) && nativePortSet.has(pl);
+      if (!verifiedSet.has(pl) && !cfgExempt) {
         missingRequired.push(pl);
         reqErrors.push(`Required platform "${pl}" is not ABI-verified (missing or unprovisioned in ${manifestSource})`);
       }

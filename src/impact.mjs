@@ -401,6 +401,27 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   const abiIndexFile = normDir(config.abi?.index_file, `${cDir}/abi-index.json`);
   const dispatchOpsFile = `${cDir}/dispatch_ops.json`;
   const runtimeFloorsFile = normDir(config.runtime_floors?.contract, `${cDir}/runtime-floors.json`);
+  const hasDispatchOps = fs.existsSync(path.join(repoRoot, dispatchOpsFile));
+  const hasRuntimeFloors = config.runtime_floors?.enabled !== false && fs.existsSync(path.join(repoRoot, runtimeFloorsFile));
+  const hasArchBoundaries = (() => {
+    for (const f of [routesFile, capLedgerFile]) {
+      try {
+        const raw = fs.readFileSync(path.join(repoRoot, f), 'utf8');
+        if (raw.includes('authoritative_layer') || raw.includes('required_registry_targets')) return true;
+      } catch {}
+    }
+    try {
+      const capDirAbs = path.join(repoRoot, capDir);
+      if (fs.existsSync(capDirAbs)) {
+        for (const entry of fs.readdirSync(capDirAbs)) {
+          if (!entry.endsWith('.json')) continue;
+          const raw = fs.readFileSync(path.join(capDirAbs, entry), 'utf8');
+          if (raw.includes('authoritative_layer') || raw.includes('required_registry_targets')) return true;
+        }
+      }
+    } catch {}
+    return false;
+  })();
   const journalDir = normDir(config.journal?.dir, '.spina/journal');
   const proofsDir = normDir(config.proofs?.dir, `${cDir}/proofs`);
   const surfaceRoots = resolveSurfaceRoots(config);
@@ -460,21 +481,27 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     if (rel === abiIndexFile) {
       changedDomains.add('abi');
       abiContractChanged = true;
+      addAllPlatforms();
       requiredInvariants.add('INV_HERMETIC_GATE');
+      requiredInvariants.add('INV_NO_SILENT_SKIP');
       continue;
     }
     if (rel === dispatchOpsFile) {
       changedDomains.add('abi');
+      addAllPlatforms();
       requiredInvariants.add('INV_DISPATCH_OPS_PARITY');
       continue;
     }
     if (rel === runtimeFloorsFile) {
       changedDomains.add('runtime_floors');
+      addAllPlatforms();
       requiredInvariants.add('INV_RUNTIME_FLOORS');
       continue;
     }
     if (rel === capLedgerFile) {
       changedDomains.add('ownership');
+      addAllPlatforms();
+      requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       requiredInvariants.add('INV_EVIDENCE_COVERAGE');
       requiredInvariants.add('INV_ARCH_BOUNDARIES');
       continue;
@@ -494,8 +521,13 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       }
       continue;
     }
+    if (hasRuntimeFloors && !rel.toLowerCase().endsWith('.md') && !rel.startsWith(`${journalDir}/`) && !rel.startsWith('.spina/cache/') && !isUnderContractsDir(rel, config)) {
+      requiredInvariants.add('INV_RUNTIME_FLOORS');
+    }
     if (surfaceRoots.some((sr) => rel === sr || rel.startsWith(`${sr}/`))) {
       addPhase1Ownership();
+      if (hasDispatchOps && CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_DISPATCH_OPS_PARITY');
+      if (hasArchBoundaries && CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_ARCH_BOUNDARIES');
       if (config.journal?.enabled) {
         requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
         requiredInvariants.add('INV_NO_FAKE_WAIVER');
@@ -654,6 +686,8 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       changedDomains.add('generated');
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
+      if (hasDispatchOps && CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_DISPATCH_OPS_PARITY');
+      if (hasArchBoundaries && CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_ARCH_BOUNDARIES');
     }
 
     if (rel.startsWith(`${p.core}/`) || rel.startsWith(`${p.core_rt}/`)) {
@@ -662,6 +696,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         addAllPlatforms();
         requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
         requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+        if (hasArchBoundaries) requiredInvariants.add('INV_ARCH_BOUNDARIES');
         abiSourceChanged = true;
       }
       continue;
@@ -694,6 +729,8 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         requiredInvariants.add('INV_I18N_PARITY');
       }
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
+      if (hasDispatchOps && CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_DISPATCH_OPS_PARITY');
+      if (hasArchBoundaries && CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_ARCH_BOUNDARIES');
     }
 
     if (/^contracts\/tokens[^/]*\.json$/.test(rel) || rel.startsWith('contracts/tokens/') || rel.startsWith('native/tokens/') || /^packages\/[^/]*tokens[^/]*\//.test(rel)) {

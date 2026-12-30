@@ -146,7 +146,7 @@ Usage:
   spina gate run [--mode dev|pr|release] [--base <ref>] [--head <ref>] [--run-renderers] [--run-evidence] [--renderer-receipts <file>] [--evidence-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|pr|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
   spina ledger [--limit <N>] [--dir <p>] [--json]
   spina evidence status [--evidence-receipts <file>] [--dir <p>] [--json]
-  spina abi build [--platforms <csv>] [--emit-index] [--index <file>] | verify [--require <csv>] [--strict-platforms] [--index <file>] [--dir <p>] [--json]
+  spina abi build [--platforms <csv>] [--emit-index [--index <file>]] | verify [--require <csv>] [--strict-platforms] [--index <file>] [--dir <p>] [--json]
   spina review-snapshot [--mode dev|pr|release] [--dir <p>] [--out <file>] [--open] [--json]
   spina --version | -v  |  spina --help | -h`);
 }
