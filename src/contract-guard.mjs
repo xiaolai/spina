@@ -1661,7 +1661,7 @@ function stripGitPrefix(repoRel, gitPrefix) {
   return null;
 }
 
-function loadConfigAtRef(repoRoot, ref, env, { required = false, configPath = null } = {}) {
+function loadConfigAtRef(repoRoot, ref, env, { required = false, configPath = null, fallbackToAuto = false } = {}) {
   let cands = ['spina.toml', '.spina/spina.toml'];
   if (configPath) {
     const rootResolved = path.resolve(repoRoot);
@@ -1670,7 +1670,7 @@ function loadConfigAtRef(repoRoot, ref, env, { required = false, configPath = nu
     if (!normRel || normRel === '..' || normRel.startsWith('../') || path.isAbsolute(normRel)) {
       return { ok: false, missing: false, config: null, errors: [`Config path escapes repository root: ${configPath}`] };
     }
-    cands = [normRel];
+    cands = fallbackToAuto ? [...new Set([normRel, 'spina.toml', '.spina/spina.toml'])] : [normRel];
   }
   for (const rel of cands) {
     const info = isRegularGitBlob(repoRoot, ref, rel, env);
@@ -1757,7 +1757,7 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
   if (!headCfgRes.ok) {
     return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: headCfgRes.errors };
   }
-  const baseCfgRes = loadConfigAtRef(repoRoot, baseSha, env, { required: false, configPath });
+  const baseCfgRes = loadConfigAtRef(repoRoot, baseSha, env, { required: false, configPath, fallbackToAuto: true });
   if (!baseCfgRes.ok) {
     return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, base: baseSha, head: headSha, mode, touched_ui_files: [], semantic_contract_changed: false, semantic_contract_files: [], lock_updated: false, variance_covers_all: false, audit_trailers: [], warnings, errors: baseCfgRes.errors };
   }
@@ -1851,7 +1851,6 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     ? `${baseCDir}/adaptive.json`
     : (baseConfig?.adaptive?.contract ?? `${baseCDir}/adaptive.json`);
   const semanticFiles = [];
-  const changedSet = new Set(changedFiles);
   for (const rel of changedFiles) {
     if ((!isUnderContractsDir(rel, config) && (!baseConfig || !isUnderContractsDir(rel, baseConfig))) || rel.toLowerCase().endsWith('.md') || !rel.toLowerCase().endsWith('.json')) continue;
     // Waivers in contracts/variances.json are governed by Exemption 2 (INV_VARIANCE_HONESTY), not Exemption 1.
@@ -1863,14 +1862,14 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     if (!ownedHead && !ownedBase) continue;
     const baseInfo = isRegularGitBlob(repoRoot, baseSha, rel, env);
     const headInfo = isRegularGitBlob(repoRoot, headSha, rel, env);
-    // When contracts dir moves (e.g. contracts/ -> core/contracts/), pair unchanged files across roots so pure relocations never count as semantic changes.
+    // When contracts dir moves OR is staged via copy (e.g. contracts/ -> core/contracts/), pair unchanged files across roots so relocations/copies never count as semantic changes.
     let baseRelForCmp = rel;
     if (baseCDir !== cDir && !baseInfo.exists && headInfo.regular && rel.startsWith(`${cDir}/`)) {
       const counterpart = `${baseCDir}/${rel.slice(cDir.length + 1)}`;
-      if (changedSet.has(counterpart)) baseRelForCmp = counterpart;
+      if (isRegularGitBlob(repoRoot, baseSha, counterpart, env).regular) baseRelForCmp = counterpart;
     } else if (baseCDir !== cDir && baseInfo.exists && !headInfo.exists && rel.startsWith(`${baseCDir}/`)) {
       const counterpart = `${cDir}/${rel.slice(baseCDir.length + 1)}`;
-      if (changedSet.has(counterpart) && isRegularGitBlob(repoRoot, headSha, counterpart, env).regular) continue;
+      if (isRegularGitBlob(repoRoot, headSha, counterpart, env).regular) continue;
     }
     const cmpBaseInfo = baseRelForCmp === rel ? baseInfo : isRegularGitBlob(repoRoot, baseSha, baseRelForCmp, env);
     if (cmpBaseInfo.exists && !headInfo.exists) {

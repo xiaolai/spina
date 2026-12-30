@@ -208,11 +208,16 @@ test('W2 (2): .spina/spina.toml auto-discovery, root priority, --config override
     assert.equal(badReceipt.status, 1, badReceipt.stdout + badReceipt.stderr);
     assert.equal(fs.existsSync(path.join(repo, 'core/contracts/receipt.json')), false);
 
-    // install-hooks & init-ci propagate explicit --config.
+    // install-hooks & init-ci propagate explicit --config (and produce valid YAML!).
     const hooksRes = runCli(['gate', 'install-hooks', '--pre-commit', '--dir', repo, '--config', '.spina/spina.toml', '--json']);
     assert.equal(hooksRes.status, 0, hooksRes.stdout + hooksRes.stderr);
     const preCommitText = fs.readFileSync(path.join(repo, '.git/hooks/pre-commit'), 'utf8');
     assert.match(preCommitText, /--config '\.spina\/spina\.toml'/);
+    const ciRes = runCli(['gate', 'init-ci', '--provider', 'legion', '--dir', repo, '--config', '.spina/spina.toml', '--json']);
+    assert.equal(ciRes.status, 0, ciRes.stdout + ciRes.stderr);
+    const yamlText = fs.readFileSync(path.join(repo, '.legion/verification.yaml'), 'utf8');
+    const rubyParse = spawnSync('ruby', ['-ryaml', '-e', 'YAML.safe_load(STDIN.read)'], { input: yamlText, encoding: 'utf8' });
+    assert.equal(rubyParse.status, 0, `invalid generated verification.yaml: ${rubyParse.stderr}\n${yamlText}`);
 
     // Root spina.toml takes priority over .spina/spina.toml when both exist.
     wf(repo, 'spina.toml', 'schema_version = 1\napp_name = "rootwins"\narchetype = "inproc"\nplatforms = ["macos"]\n');
@@ -280,7 +285,7 @@ test('W2 (2): .spina/spina.toml auto-discovery, root priority, --config override
     const symImp = runImpact(symImpRepo, { base: 'HEAD', head: 'HEAD', includeWorkingTree: true });
     assert.ok(symImp.required_invariants.includes('INV_VARIANCE_HONESTY'));
 
-    // Pure contract relocation (contracts/ -> core/contracts/) with unchanged JSON must NOT authorize an uncontracted UI edit!
+    // Pure contract relocation (contracts/ -> core/contracts/) AND staged copy (retaining old contracts/) with unchanged JSON must NOT authorize an uncontracted UI edit!
     const relocRepo = path.join(hub, 'reloc-repo');
     wf(relocRepo, 'spina.toml', 'schema_version = 1\napp_name = "reloc"\narchetype = "inproc"\nplatforms = ["macos"]\n[paths]\ncore = "core/kernel"\n[ui_surfaces]\nmacos = ["apple/**/*.swift"]\n');
     wf(relocRepo, 'contracts/tokens.json', JSON.stringify({ space: { sm: { $value: '8px', $type: 'dimension' } }, radius: { sm: { $value: '4px', $type: 'dimension' } }, shadow: { sm: { $value: '1px', $type: 'dimension' } }, fontSize: { body: { $value: '14px', $type: 'dimension' } }, motion: { fast: { $value: '100ms', $type: 'duration' } }, color: { light: { primary: { $value: '#111111', $type: 'color' } }, dark: { primary: { $value: '#eeeeee', $type: 'color' } } } }, null, 2) + '\n');
@@ -290,14 +295,16 @@ test('W2 (2): .spina/spina.toml auto-discovery, root priority, --config override
     assert.equal(runGen(relocRepo).ok, true);
     initGitRepo(relocRepo);
     const relocBase = execFileSync('git', ['-C', relocRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    fs.renameSync(path.join(relocRepo, 'contracts'), path.join(relocRepo, 'core/contracts'));
-    wf(relocRepo, 'spina.toml', 'schema_version = 1\napp_name = "reloc"\narchetype = "inproc"\nplatforms = ["macos"]\n[paths]\ncore = "core/kernel"\ncontracts = "core/contracts"\n[ui_surfaces]\nmacos = ["apple/**/*.swift"]\n');
+    // Staged copy retaining original contracts/ while moving config to .spina/spina.toml & dropping [ui_surfaces]:
+    fs.cpSync(path.join(relocRepo, 'contracts'), path.join(relocRepo, 'core/contracts'), { recursive: true });
+    wf(relocRepo, '.spina/spina.toml', 'schema_version = 1\napp_name = "reloc"\narchetype = "inproc"\nplatforms = ["macos"]\n[paths]\ncore = "core/kernel"\ncontracts = "core/contracts"\n');
+    fs.unlinkSync(path.join(relocRepo, 'spina.toml'));
     wf(relocRepo, 'apple/App.swift', 'let v = 2\n');
-    assert.equal(runGen(relocRepo).ok, true);
+    assert.equal(runGen(relocRepo, { configPath: '.spina/spina.toml' }).ok, true);
     execFileSync('git', ['-C', relocRepo, 'add', '-A'], { stdio: 'ignore' });
-    execFileSync('git', ['-C', relocRepo, 'commit', '-m', 'relocate unchanged contracts + ui edit'], { stdio: 'ignore' });
-    const gdReloc = runGateDiff(relocRepo, { base: relocBase, head: 'HEAD', mode: 'dev' });
-    assert.equal(gdReloc.ok, false, 'unchanged relocated contracts must not authorize uncontracted UI edit');
+    execFileSync('git', ['-C', relocRepo, 'commit', '-m', 'staged copy contracts + move config + drop ui_surfaces + ui edit'], { stdio: 'ignore' });
+    const gdReloc = runGateDiff(relocRepo, { base: relocBase, head: 'HEAD', mode: 'dev', configPath: '.spina/spina.toml' });
+    assert.equal(gdReloc.ok, false, 'unchanged copied contracts + config relocation must not bypass UI contract gate');
     assert.equal(gdReloc.semantic_contract_changed, false);
 
     // Contract sub-paths must live under configured paths.contracts (and formatSpinaToml round-trips cleanly).
@@ -384,7 +391,8 @@ test('W2 (3): scoped symlink policy allows worktree-hub root doc symlinks and bl
     assert.equal(isAllowedBenignRepoSymlink(repo, path.join(repo, 'AGENTS.md')), false);
     fs.unlinkSync(path.join(repo, 'AGENTS.md'));
 
-    // (f) Symlinks inside contracts/, generated/, core/, and arbitrary source dirs are strictly rejected (even using otherwise-valid relative targets!).
+    // (f) Symlinks inside contracts/, generated/, core/, and arbitrary source dirs are strictly rejected (even using valid relative targets pointing to an EXISTING regular repo/AGENTS.md!).
+    wf(repo, 'AGENTS.md', '# Local regular file target\n');
     for (const [badRel, relLink] of [
       ['docs/AGENTS.md', '../AGENTS.md'],
       ['generated/AGENTS.md', '../AGENTS.md'],
@@ -395,11 +403,13 @@ test('W2 (3): scoped symlink policy allows worktree-hub root doc symlinks and bl
       const full = path.join(repo, badRel);
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.symlinkSync(relLink, full);
+      assert.equal(fs.statSync(full).isFile(), true, `${badRel} must resolve to existing file so location policy is isolated`);
       assert.equal(isAllowedBenignRepoSymlink(repo, full), false, `expected relative nested symlink rejection for ${badRel}`);
       const r = runCheck(repo, { mode: 'dev', only: ['INV_SPINA_CLEAN_GEN'], skipEvidence: true });
       assert.equal(r.ok, false, `expected symlink rejection for ${badRel}`);
       fs.unlinkSync(full);
     }
+    fs.unlinkSync(path.join(repo, 'AGENTS.md'));
   } finally {
     fs.rmSync(hub, { recursive: true, force: true });
   }
@@ -580,6 +590,34 @@ test('W2 (5): compact literal-policy validates v1/v2, compacts bloated v1 (>3x o
     assert.equal(keptRows.length, 2, 'distinct occurrence hashes for 512 must be preserved; stale 12 inside 512 must be pruned');
     assert.deepEqual(keptRows.map((r) => r[5]).sort(), ['aaaabbbbccccddddeeee1111', 'aaaabbbbccccddddeeee2222']);
     assert.equal(hashedPruned.pruned.sites[0].value, '12');
+
+    // Swift range endpoints (0x39...0x46, 0..<10240) remain alive while stale substring "12" in "512" is pruned!
+    wf(repo, 'apps/Apple/Ranges.swift', 'let r1 = 0x39...0x46\nlet r2 = 0..<10240\nlet cap = 512\n');
+    const rangePruned = pruneLiteralPolicy(repo, {
+      reasons: { grammar: 'Unicode, byte, index, delimiter or structural parser rule.' },
+      sites: {
+        'apps/Apple/Ranges.swift': [
+          ['', 'number', '0x39', '1111222233334444', 1, 'grammar'],
+          ['', 'number', '0x46', '2222333344445555', 1, 'grammar'],
+          ['', 'number', '10240', '3333444455556666', 1, 'grammar'],
+          ['', 'number', '12', '4444555566667777', 1, 'grammar'],
+        ],
+      },
+    }, { keepHashes: true });
+    assert.equal(rangePruned.ok, true, rangePruned.errors.join('\n'));
+    assert.deepEqual(rangePruned.policy.sites['apps/Apple/Ranges.swift'].map((r) => r[2]).sort(), ['0x39', '0x46', '10240']);
+    assert.equal(rangePruned.pruned.sites.length, 1);
+    assert.equal(rangePruned.pruned.sites[0].value, '12');
+
+    // Invalid rule symbol: null returns structured error (never throws TypeError).
+    const nullSym = validateLiteralPolicy({
+      schema_version: 2,
+      reasons: { ok: 'Valid reason desc.' },
+      rules: [{ id: 'bad-sym', kind: 'number', values: ['1'], reason: 'ok', scope: 'apps/Apple/**', symbol: null }],
+      sites: {},
+    });
+    assert.equal(nullSym.ok, false);
+    assert.match(nullSym.errors.join('\n'), /symbol must be a non-empty string/i);
 
     // Negative controls on validateLiteralPolicy with exact error assertions.
     const nc1 = validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, rules: [{ id: 'bad', kind: 'number', values: ['1'], reason: 'ok', scope: '**' }], sites: {} });

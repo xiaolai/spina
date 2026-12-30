@@ -159,7 +159,7 @@ function baseDeclaresRatchetFile(repoRoot, ref, configRel = 'spina.toml') {
     try {
       const parsed = parseToml(text);
       const rf = parsed?.guards?.ratchet_file ?? parsed?.ratchet_file;
-      if (typeof rf === 'string' && rf.trim().length > 0) return true;
+      return typeof rf === 'string' && rf.trim().length > 0;
     } catch {
       return true;
     }

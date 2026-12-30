@@ -176,7 +176,7 @@ export function validateLiteralPolicy(doc, { repoRoot = null } = {}) {
             reason: r.reason,
             ...(hasScope ? { scope: r.scope } : {}),
             ...(hasFiles ? { files: [...new Set(r.files)].sort(cmpCodeUnit) } : {}),
-            ...(Object.hasOwn(r, 'symbol') ? { symbol: r.symbol.trim() } : {}),
+            ...(typeof r.symbol === 'string' && r.symbol.trim() !== '' ? { symbol: r.symbol.trim() } : {}),
           };
           rules.push(normRule);
         }
@@ -365,7 +365,8 @@ function symbolAppearsInText(symbol, text) {
 function valueAppearsInText(kind, value, text) {
   if (kind === 'number' || kind === 'int' || kind === 'float') {
     const esc = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?<![A-Za-z0-9_.])${esc}(?![A-Za-z0-9_.])`).test(text);
+    const tail = /^\d+$/.test(value) ? '(?:\\.0+)?' : '';
+    return new RegExp(`(?<![A-Za-z0-9_])(?<!\\d\\.)${esc}${tail}(?!\\.\\d)(?![A-Za-z0-9_])`).test(text);
   }
   return text.includes(value);
 }
