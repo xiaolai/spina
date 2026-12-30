@@ -276,12 +276,21 @@ function renderAndroidStringsXml(dict, keys, banner) {
   return `<?xml version="1.0" encoding="utf-8"?>\n${banner}\n<resources>\n${rows.join('\n')}\n</resources>\n`;
 }
 
+const PRINTF_TOKEN_RE = /%%|%([1-9]\d*\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp@]/g;
+
 function printfToDotnet(str) {
+  let hasArgSpec = false;
+  for (const m of str.matchAll(PRINTF_TOKEN_RE)) {
+    if (m[0] !== '%%') { hasArgSpec = true; break; }
+  }
+  if (!hasArgSpec) return str.replace(/%%/g, '%');
   let idx = 0;
   return str.replace(
-    /%%|%([1-9]\d*\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp@]/g,
+    /%%|%([1-9]\d*\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp@]|[{}]/g,
     (match, pos) => {
       if (match === '%%') return '%';
+      if (match === '{') return '{{';
+      if (match === '}') return '}}';
       if (pos) return `{${Number(pos.slice(0, -1)) - 1}}`;
       return `{${idx++}}`;
     },

@@ -514,12 +514,14 @@ test('[targets].linux = rust|ts|none controls Linux code emission and updates ge
     const tsDaemonChk = runCheck(tsDaemon, { mode: 'dev' });
     assert.equal(tsDaemonChk.cell_matrix.cells.some((c) => c.axis === 'platform_x_verifier' && c.row === 'linux' && c.status === 'UNPROVISIONED'), false);
 
-    // targets.linux = "go" emits spina_defaults.go + spina_kernel_bridge.go, compiles cleanly in pure Go, and evaluates Linux C-ABI cells honestly
+    // targets.linux = "go" migrates cleanly from rust -> go (removes stale spina_defaults.rs), emits spina_defaults.go + spina_kernel_bridge.go, compiles cleanly in pure Go, and evaluates Linux C-ABI cells honestly
     const goDir = initGitApp(root, 'linux-go-abi', ['--platforms', 'linux,web']);
     const schemaPath = path.join(goDir, 'contracts/schema_v1.json');
     const schemaDoc = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
     schemaDoc.settings.nullable_note = { type: 'string', nullable: true, owner: 'shell', default: null };
     fs.writeFileSync(schemaPath, JSON.stringify(schemaDoc, null, 2) + '\n');
+    assert.equal(runGen(goDir).ok, true);
+    assert.ok(fs.existsSync(path.join(goDir, 'linux/generated/spina_defaults.rs')));
     fs.appendFileSync(path.join(goDir, 'spina.toml'), '\n[targets]\nlinux = "go"\n');
     const gGo = runGen(goDir);
     assert.equal(gGo.ok, true, JSON.stringify(gGo.errors));
