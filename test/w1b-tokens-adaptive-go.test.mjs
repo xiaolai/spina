@@ -300,10 +300,23 @@ test('W1B (2): dtcg-extended v2 palettes/, $meta/summary, densityTiers, pure GTK
     assert.match(linuxRs, /pub enum DensityTier \{/);
     assert.match(linuxRs, /pub mod density_compact \{\s*pub const SCALE: f64 = 0\.875;/);
 
-    // Optional real rustc -D warnings compile check on spina_tokens.rs + spina_defaults.rs + spina_adaptive.rs.
+    // Real rustc -D warnings compile check integrating spina_tokens.rs + spina_defaults.rs + spina_adaptive.rs together.
     if (HAS_RUSTC) {
-      const outRlib = path.join(root, 'spina_tokens.rlib');
-      const r = spawnSync('rustc', ['--crate-type', 'lib', '--edition', '2021', '-D', 'warnings', '-o', outRlib, path.join(root, 'linux/generated/spina_tokens.rs')], { encoding: 'utf8' });
+      const libRs = path.join(root, 'linux_gen_lib.rs');
+      const spinaTokensPath = JSON.stringify(path.join(root, 'linux/generated/spina_tokens.rs'));
+      const spinaDefaultsPath = JSON.stringify(path.join(root, 'linux/generated/spina_defaults.rs'));
+      const spinaAdaptivePath = JSON.stringify(path.join(root, 'linux/generated/spina_adaptive.rs'));
+      fs.writeFileSync(libRs, [
+        `#[path = ${spinaTokensPath}] pub mod spina_tokens;`,
+        `#[path = ${spinaDefaultsPath}] pub mod spina_defaults;`,
+        `#[path = ${spinaAdaptivePath}] pub mod spina_adaptive;`,
+        'pub fn check_all() -> (f64, f64, usize) {',
+        '    (spina_tokens::space_px::MD, spina_defaults::DEFAULT_VOLUME, spina_adaptive::BREAKPOINTS_PX.len())',
+        '}',
+        '',
+      ].join('\n'));
+      const outRlib = path.join(root, 'linux_gen_lib.rlib');
+      const r = spawnSync('rustc', ['--crate-type', 'lib', '--edition', '2021', '-D', 'warnings', '-o', outRlib, libRs], { encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
     }
 
@@ -493,8 +506,65 @@ test('W1B (4): WCAG 2.x luminance/contrast math, variance waivers, palette colli
     // Direct validateContrastPairs rejects unknown scope & duplicate pair id.
     assert.throws(() => validateContrastPairs(
       { lightColors: [['a', { hex6: '#000000', alpha: 1, css: '#000000' }], ['b', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }]], darkColors: [['a', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }], ['b', { hex6: '#000000', alpha: 1, css: '#000000' }]], highContrastColors: [], themes: [] },
+      { schema_version: 1, pairs: [{ id: 'bad-scope', fg: 'a', bg: 'b', scopes: ['nonexistent'] }] },
+    ), /scopes must be a non-empty array of valid color scopes/);
+    assert.throws(() => validateContrastPairs(
+      { lightColors: [['a', { hex6: '#000000', alpha: 1, css: '#000000' }], ['b', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }]], darkColors: [['a', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }], ['b', { hex6: '#000000', alpha: 1, css: '#000000' }]], highContrastColors: [], themes: [] },
       { schema_version: 1, pairs: [{ id: 'dup', fg: 'a', bg: 'b' }, { id: 'dup', fg: 'a', bg: 'b' }] },
     ), /Duplicate contrast pair id/);
+
+    // Round 1 P0 #1: explicit min_ratio cannot weaken WCAG floor (tightening above floor is allowed).
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedDocV2({ badLightOnSurface: '#BBBBBB' }), null, 2) + '\n');
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({
+      schema_version: 1,
+      pairs: [{ id: 'body-on-surface', fg: 'onSurface', bg: 'surface', kind: 'text', level: 'AA', min_ratio: 1.9 }],
+    }, null, 2) + '\n');
+    assert.match(runGen(root).errors.join('\n'), /min_ratio 1\.9 is below required WCAG AA \(text\) threshold 4\.5/);
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({
+      schema_version: 1,
+      pairs: [{ id: 'aaa-floor', fg: 'onSurface', bg: 'surface', kind: 'text', level: 'AAA', min_ratio: 4.5 }],
+    }, null, 2) + '\n');
+    assert.match(runGen(root).errors.join('\n'), /min_ratio 4\.5 is below required WCAG AAA \(text\) threshold 7/);
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({
+      schema_version: 1,
+      pairs: [{ id: 'strict-ui', fg: 'border', bg: 'surface', kind: 'ui', level: 'AA', min_ratio: 8.0 }],
+    }, null, 2) + '\n');
+    assert.match(runGen(root).errors.join('\n'), /WCAG contrast failure "strict-ui" \[light\].*< 8\.00:1/);
+
+    // Round 1 P0 #2: named palette/theme cannot shadow built-in light/dark/highContrast scopes.
+    fs.rmSync(path.join(root, 'contracts/tokens/contrast-pairs.json'));
+    for (const reservedName of ['light', 'dark', 'high-contrast']) {
+      wf(root, `contracts/tokens/palettes/${reservedName}.json`, JSON.stringify(pColor));
+      assert.match(runGen(root).errors.join('\n'), /Reserved theme\/palette name/);
+      fs.rmSync(path.join(root, `contracts/tokens/palettes/${reservedName}.json`));
+    }
+    assert.throws(() => validateContrastPairs(
+      { lightColors: [['a', { hex6: '#000000', alpha: 1, css: '#000000' }], ['b', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }]], darkColors: [['a', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }], ['b', { hex6: '#000000', alpha: 1, css: '#000000' }]], highContrastColors: [], themes: [['light', [['a', { hex6: '#000000', alpha: 1, css: '#000000' }], ['b', { hex6: '#FFFFFF', alpha: 1, css: '#FFFFFF' }]]]] },
+      { schema_version: 1, pairs: [] },
+    ), /Reserved theme\/palette name "light"/);
+
+    // Round 1 P1 #3: invalid variances.json (schema_version: 2) cannot authorize contrast breaches even if an entry is individually valid.
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedDocV2({ badLightOnSurface: '#BBBBBB' }), null, 2) + '\n');
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({
+      schema_version: 1,
+      pairs: [{ id: 'body-on-surface', fg: 'onSurface', bg: 'surface', kind: 'text', level: 'AA' }],
+    }, null, 2) + '\n');
+    wf(root, 'contracts/variances.json', JSON.stringify({
+      schema_version: 2,
+      variances: [{
+        id: 'allow-muted-body',
+        platform: 'web',
+        files: ['web/src/app.css'],
+        contract_key: 'contrast.light.body-on-surface',
+        reason: 'Individually valid entry inside invalid schema_version 2 doc',
+        permanent: false,
+        review_by: '2099-01-01',
+      }],
+    }, null, 2) + '\n');
+    const badVarDoc = runGen(root);
+    assert.equal(badVarDoc.ok, false);
+    assert.match(badVarDoc.errors.join('\n'), /WCAG contrast failure "body-on-surface" \[light\].*variances\.json invalid/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -546,6 +616,32 @@ test('W1B (5): INV_CONTRACT_CONSUMPTION recognizes Go/Rust spina_tokens & spina_
     const cPass = checkConsumption(root, cfg, { mode: 'dev' });
     assert.equal(cPass.ok, true, cPass.errors.join('; '));
 
+    // Round 1 P1 #4: Linux importing tui/generated and reading LightColors must NOT satisfy linux/generated/spina_tokens.go.
+    const crossRoot = mkTmp();
+    try {
+      writeMinimalProject(crossRoot, { appName: 'crossapp', platforms: ['linux', 'tui'], tokensMode: 'dtcg-extended', linuxTarget: 'go', adaptive: false });
+      fs.appendFileSync(path.join(crossRoot, 'spina.toml'), '\n[renderers.linux]\nconsumption_check = "enforce"\n');
+      wf(crossRoot, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
+      assert.equal(runGen(crossRoot).ok, true);
+      wf(crossRoot, 'linux/main.go', [
+        'package main',
+        'import (',
+        '\t_ "embed"',
+        '\tgen "example.com/crossapp/linux/generated"',
+        '\tui "example.com/crossapp/tui/generated"',
+        ')',
+        '//go:embed generated/spina-tokens.generated.css',
+        'var _ string',
+        'func main() { _ = gen.DefaultVolume; _ = gen.SpinaKernelABIVersion; _ = ui.LightColors }',
+        '',
+      ].join('\n'));
+      const crossFail = checkConsumption(crossRoot, loadSpinaConfig(crossRoot).config, { mode: 'dev' });
+      assert.equal(crossFail.ok, false);
+      assert.deepEqual(crossFail.checks.filter((c) => c.verdict === 'FAIL').map((c) => path.posix.basename(c.artifact)), ['spina_tokens.go']);
+    } finally {
+      fs.rmSync(crossRoot, { recursive: true, force: true });
+    }
+
     // Rust spina_tokens.rs consumption check.
     const tomlPath = path.join(root, 'spina.toml');
     fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('linux = "go"', 'linux = "rust"'));
@@ -559,16 +655,26 @@ test('W1B (5): INV_CONTRACT_CONSUMPTION recognizes Go/Rust spina_tokens & spina_
   }
 });
 
-test('W1B (6): backward compatibility — dtcg + default linux="rust" emits NO spina_tokens.rs; dtcg + linux="go" emits spina_tokens.go + pure CSS', () => {
+test('W1B (6): backward compatibility — implicit dtcg+rust emits NO spina_tokens.rs; explicit dtcg linux="rust" and linux="go" emit typed scalars + pure CSS', () => {
   const root = mkTmp();
   try {
     assert.equal(initProject(root, { name: 'compat060', platforms: ['linux', 'web'] }).ok, true);
     assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.rs')), false);
     assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.go')), false);
 
-    fs.appendFileSync(path.join(root, 'spina.toml'), '\n[targets]\nlinux = "go"\n');
+    // Explicit [targets] linux = "rust" in dtcg mode emits typed spina_tokens.rs.
+    const baseToml = fs.readFileSync(path.join(root, 'spina.toml'), 'utf8');
+    fs.writeFileSync(path.join(root, 'spina.toml'), `${baseToml}\n[targets]\nlinux = "rust"\n`);
+    const gRust = runGen(root);
+    assert.equal(gRust.ok, true, gRust.errors.join('\n'));
+    assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.rs')), true);
+    assert.match(fs.readFileSync(path.join(root, 'linux/generated/spina_tokens.rs'), 'utf8'), /pub mod space_px/);
+
+    // Explicit [targets] linux = "go" in dtcg mode replaces spina_tokens.rs with spina_tokens.go.
+    fs.writeFileSync(path.join(root, 'spina.toml'), `${baseToml}\n[targets]\nlinux = "go"\n`);
     const gGo = runGen(root);
     assert.equal(gGo.ok, true, gGo.errors.join('\n'));
+    assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.rs')), false);
     assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.go')), true);
     const goTxt = fs.readFileSync(path.join(root, 'linux/generated/spina_tokens.go'), 'utf8');
     assert.match(goTxt, /var SpacePx = map\[string\]float64\{/);

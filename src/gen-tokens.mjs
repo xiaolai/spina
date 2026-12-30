@@ -34,6 +34,7 @@ const DENSITY_TIER_ORDER = Object.freeze(['compact', 'balanced', 'comfortable'])
 const DENSITY_TIER_SET = new Set(DENSITY_TIER_ORDER);
 const DENSITY_TIER_KEYS = new Set(['scale', 'space', 'radius', 'fontSize']);
 const THEME_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'summary', 'description', 'license', 'private']);
+const RESERVED_COLOR_SCOPES = new Set(['light', 'dark', 'highcontrast']);
 const CONTRAST_TOP_KEYS = new Set(['$meta', '$schema', 'schema_version', 'summary', 'description', 'pairs']);
 const CONTRAST_PAIR_KEYS = new Set(['id', 'fg', 'bg', 'kind', 'size', 'level', 'min_ratio', 'scopes']);
 const CONTRAST_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -368,7 +369,7 @@ export function generateTokens(config, tokensDoc, tokensSha256, options = {}) {
     });
     const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ''].join('\n');
     outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
-    if (linuxTarget === 'go') {
+    if (linuxTarget === 'go' || (linuxTarget === 'rust' && Boolean(config._hasTargetsSec))) {
       const linuxParsed = {
         space: parsed.space.map(([k, v]) => [k, parseExtendedDimension(v, `space.${k}`, { defaultUnit: 'px' })]),
         radius: parsed.radius.map(([k, v]) => [k, parseExtendedDimension(v, `radius.${k}`, { defaultUnit: 'px' })]),
@@ -382,7 +383,11 @@ export function generateTokens(config, tokensDoc, tokensSha256, options = {}) {
         zIndex: [],
         breakpoints: [],
       };
-      outputs.push({ relPath: `${p.linux}/generated/spina_tokens.go`, content: renderGoLinuxScalars(linuxParsed, generatedBanner(tokensSha256, 'slash', 'tokens')) });
+      if (linuxTarget === 'go') {
+        outputs.push({ relPath: `${p.linux}/generated/spina_tokens.go`, content: renderGoLinuxScalars(linuxParsed, generatedBanner(tokensSha256, 'slash', 'tokens')) });
+      } else {
+        outputs.push({ relPath: `${p.linux}/generated/spina_tokens.rs`, content: renderRustLinuxScalars(linuxParsed, generatedBanner(tokensSha256, 'slash', 'tokens')) });
+      }
     }
   }
   if (platforms.has('web')) {
@@ -740,6 +745,9 @@ function validateExtendedTokensDoc(tokens, themesMap = {}) {
       throw new Error(`Invalid theme name "${themeName}": expected /^[a-zA-Z][a-zA-Z0-9_-]*$/`);
     }
     const normTheme = themeName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    if (RESERVED_COLOR_SCOPES.has(normTheme)) {
+      throw new Error(`Reserved theme/palette name "${themeName}" cannot shadow built-in color scope`);
+    }
     if (seenThemeNorms.has(normTheme)) {
       throw new Error(`Duplicate normalized theme/palette name "${themeName}" collides with "${seenThemeNorms.get(normTheme)}"`);
     }
@@ -974,12 +982,6 @@ export function computeContrastRatio(fgColor, bgColor) {
 }
 
 function minRatioForPair(pair) {
-  if (Object.hasOwn(pair, 'min_ratio')) {
-    if (typeof pair.min_ratio !== 'number' || !Number.isFinite(pair.min_ratio) || pair.min_ratio < 1 || pair.min_ratio > 21) {
-      throw new Error(`contrast pair "${pair.id}": min_ratio must be a finite number in [1, 21]`);
-    }
-    return pair.min_ratio;
-  }
   const kindRaw = pair.kind ?? pair.size ?? 'text';
   if (kindRaw !== 'text' && kindRaw !== 'normal' && kindRaw !== 'large' && kindRaw !== 'ui') {
     throw new Error(`contrast pair "${pair.id}": invalid kind/size ${JSON.stringify(kindRaw)} (expected text|normal|large|ui)`);
@@ -988,10 +990,19 @@ function minRatioForPair(pair) {
   if (level !== 'AA' && level !== 'AAA') {
     throw new Error(`contrast pair "${pair.id}": invalid level ${JSON.stringify(level)} (expected AA|AAA)`);
   }
-  if (kindRaw === 'large' || kindRaw === 'ui') {
-    return level === 'AAA' ? 4.5 : 3.0;
+  const floor = (kindRaw === 'large' || kindRaw === 'ui')
+    ? (level === 'AAA' ? 4.5 : 3.0)
+    : (level === 'AAA' ? 7.0 : 4.5);
+  if (Object.hasOwn(pair, 'min_ratio')) {
+    if (typeof pair.min_ratio !== 'number' || !Number.isFinite(pair.min_ratio) || pair.min_ratio < 1 || pair.min_ratio > 21) {
+      throw new Error(`contrast pair "${pair.id}": min_ratio must be a finite number in [1, 21]`);
+    }
+    if (pair.min_ratio < floor) {
+      throw new Error(`contrast pair "${pair.id}": min_ratio ${pair.min_ratio} is below required WCAG ${level} (${kindRaw}) threshold ${floor}; use contracts/variances.json to waive breaches`);
+    }
+    return pair.min_ratio;
   }
-  return level === 'AAA' ? 7.0 : 4.5;
+  return floor;
 }
 
 /**
@@ -1019,11 +1030,18 @@ export function validateContrastPairs(parsed, contrastDoc, { variances = [], var
   scopeMaps.set('light', new Map(parsed.lightColors));
   scopeMaps.set('dark', new Map(parsed.darkColors));
   if (parsed.highContrastColors.length > 0) scopeMaps.set('highContrast', new Map(parsed.highContrastColors));
-  for (const [themeName, entries] of parsed.themes) scopeMaps.set(themeName, new Map(entries));
+  for (const [themeName, entries] of parsed.themes) {
+    if (scopeMaps.has(themeName)) {
+      throw new Error(`Reserved theme/palette name "${themeName}" cannot shadow built-in contrast scope`);
+    }
+    scopeMaps.set(themeName, new Map(entries));
+  }
 
   const waivedKeys = new Set();
-  for (const v of variances ?? []) {
-    if (v && typeof v.contract_key === 'string') waivedKeys.add(v.contract_key);
+  if (variancesOk) {
+    for (const v of variances ?? []) {
+      if (v && typeof v.contract_key === 'string') waivedKeys.add(v.contract_key);
+    }
   }
 
   const seenIds = new Set();

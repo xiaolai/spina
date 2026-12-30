@@ -1255,25 +1255,50 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   }
   if (base === 'spina_tokens.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_tokens\b/) : 0;
   if (base === 'spina_tokens.go') {
-    return rel.endsWith('.go')
-      ? countGoPkgRefs(
-          goImports,
-          codeOnly,
-          /(?:^|\/)generated$/,
-          /^(?:SpacePx|RadiusPx|FontSizePx|MotionMs|ZIndex|BreakpointsPx|BorderPx|ShadowPx|TypographyFontSizePx|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|DensityRadiusPx|DensityFontSizePx|LightColors|DarkColors|HighContrastColors|Theme[A-Z][A-Za-z0-9_]*Colors|FontWeight)$/,
-        )
-      : 0;
+    if (!rel.endsWith('.go')) return 0;
+    const p = resolvePaths(config);
+    const artDir = path.posix.dirname(relArtifact);
+    const isTui = platform === 'tui' || relArtifact.startsWith(`${p.tui}/`);
+    const otherRoots = new Set(
+      Object.entries(p)
+        .filter(([k]) => k !== (isTui ? 'tui' : 'linux'))
+        .map(([, v]) => path.posix.basename(v)),
+    );
+    const ownImports = goImports.filter(({ path: impPath }) => {
+      if (impPath === artDir || impPath.endsWith(`/${artDir}`)) return true;
+      if (!/(?:^|\/)generated$/.test(impPath)) return false;
+      const parts = impPath.split('/');
+      const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
+      return !otherRoots.has(parent);
+    });
+    const memberRe = isTui
+      ? /^(?:LightColors|DarkColors|HighContrastColors|Theme[A-Z][A-Za-z0-9_]*Colors|SpacePx|FontWeight|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|ZIndex|BreakpointsPx)$/
+      : /^(?:SpacePx|RadiusPx|FontSizePx|MotionMs|ZIndex|BreakpointsPx|BorderPx|ShadowPx|TypographyFontSizePx|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|DensityRadiusPx|DensityFontSizePx)$/;
+    return countGoPkgRefs(ownImports, codeOnly, /(?:^|\/)generated$/, memberRe);
   }
   if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
   if (base === 'spina_adaptive.go') {
-    return rel.endsWith('.go')
-      ? countGoPkgRefs(
-          goImports,
-          codeOnly,
-          /(?:^|\/)generated$/,
-          /^(?:ClassifyAdaptive|SpinaTierSpec|SpinaAdaptiveBreakpointsPx|SpinaCompactHeightMaxPx|SpinaSizeClass(?:Cover|Compact|MediumFold|Expanded|Wide)?|SpinaPosture(?:Flat|Tabletop|Book)?|SpinaDensity(?:Compact|Regular|Comfortable)?|SpinaNavPattern(?:BottomBarSinglePane|NavigationRailTwoPane|SplitViewTwoPane|PermanentSidebarThreePane|TabletopTopStageBottomControls)?|SpinaAdaptiveTierSpec|SpinaAdaptiveLayout)$/,
-        )
-      : 0;
+    if (!rel.endsWith('.go')) return 0;
+    const p = resolvePaths(config);
+    const artDir = path.posix.dirname(relArtifact);
+    const otherRoots = new Set(
+      Object.entries(p)
+        .filter(([k]) => k !== 'linux')
+        .map(([, v]) => path.posix.basename(v)),
+    );
+    const ownImports = goImports.filter(({ path: impPath }) => {
+      if (impPath === artDir || impPath.endsWith(`/${artDir}`)) return true;
+      if (!/(?:^|\/)generated$/.test(impPath)) return false;
+      const parts = impPath.split('/');
+      const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
+      return !otherRoots.has(parent);
+    });
+    return countGoPkgRefs(
+      ownImports,
+      codeOnly,
+      /(?:^|\/)generated$/,
+      /^(?:ClassifyAdaptive|SpinaTierSpec|SpinaAdaptiveBreakpointsPx|SpinaCompactHeightMaxPx|SpinaSizeClass(?:Cover|Compact|MediumFold|Expanded|Wide)?|SpinaPosture(?:Flat|Tabletop|Book)?|SpinaDensity(?:Compact|Regular|Comfortable)?|SpinaNavPattern(?:BottomBarSinglePane|NavigationRailTwoPane|SplitViewTwoPane|PermanentSidebarThreePane|TabletopTopStageBottomControls)?|SpinaAdaptiveTierSpec|SpinaAdaptiveLayout)$/,
+    );
   }
   if (base === 'spina-adaptive.generated.ts') {
     if (!ast) return 0;
