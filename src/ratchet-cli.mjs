@@ -101,9 +101,14 @@ export function ratchetInit(repoRoot, { dryRun = false, configPath = null } = {}
   }
   const scan = scanStoreAndGoLocs(repoRoot, config);
   if (scan.readErrors.length > 0) return { ok: false, errors: scan.readErrors };
-  const doc = ratchetMode === 'v2'
-    ? buildRatchetV2Doc(scanStoreClustersV2(repoRoot, config), scan)
-    : buildRatchetDoc(scan);
+  let doc;
+  if (ratchetMode === 'v2') {
+    const v2Scan = scanStoreClustersV2(repoRoot, config);
+    if (v2Scan.readErrors.length > 0) return { ok: false, errors: v2Scan.readErrors };
+    doc = buildRatchetV2Doc(v2Scan, scan);
+  } else {
+    doc = buildRatchetDoc(scan);
+  }
   const entryCount = ratchetMode === 'v2'
     ? Object.values(doc.store_clusters).reduce((acc, m) => acc + Object.keys(m).length, 0) + Object.keys(doc.go_files).length
     : Object.keys(doc.store_files).length + Object.keys(doc.store_aggregates).length + Object.keys(doc.go_files).length;
@@ -188,6 +193,7 @@ export function ratchetStatus(repoRoot, { configPath = null } = {}) {
   if (scan.readErrors.length > 0) return { ok: false, errors: scan.readErrors };
   const isV2 = loaded.value.schema_version === 2 || (config.guards?.ratchet_mode === 'v2');
   const v2Scan = isV2 ? scanStoreClustersV2(repoRoot, config) : null;
+  if (v2Scan && v2Scan.readErrors.length > 0) return { ok: false, errors: v2Scan.readErrors };
   const lookup = measureLookup(scan);
   const entries = [];
   let reclaimable = 0;
@@ -270,6 +276,7 @@ export function ratchetTighten(repoRoot, { dryRun = false, configPath = null } =
 
   if (loaded.value.schema_version === 2) {
     const v2Scan = scanStoreClustersV2(repoRoot, config);
+    if (v2Scan.readErrors.length > 0) return { ok: false, errors: v2Scan.readErrors };
     const next = { schema_version: 2, store_clusters: {}, go_files: {} };
     const lowered = [];
     const removed = [];

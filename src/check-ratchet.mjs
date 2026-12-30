@@ -767,7 +767,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     if (ratchetMode === 'v1' && sv === 2) {
       errors.push('INV_ONE_OWNER_RATCHET: spina.ratchet.json uses schema_version 2 (store_clusters); set guards.ratchet_mode = "v2" in spina.toml');
     } else if (ratchetMode === 'v2' && sv !== 2) {
-      errors.push('INV_ONE_OWNER_RATCHET: guards.ratchet_mode = "v2" requires a schema_version 2 ratchet file (run "spina ratchet init")');
+      errors.push('INV_ONE_OWNER_RATCHET: guards.ratchet_mode = "v2" requires a schema_version 2 ratchet file (move the existing v1 ratchet file aside and run "spina ratchet init", or migrate it to schema_version 2 with store_clusters <= measured values)');
     }
     if (!ratchet.onboarding) verifyRatchetMonotonic(ratchet.prev, ratchet.data, errors, '', { ratchetMode });
     const seenErrs = new Set(errors);

@@ -286,7 +286,8 @@ const CONTINUATION_PREV = new Set([
   '==', '!=', '<', '>', '<=', '>=', '&', '|', '^', '!', '~', '(', '[', '{',
 ]);
 const CONTINUATION_NEXT = new Set([
-  '.', ',', '->', '=>', '&&', '||', '??', '?:', '::', ')', ']', '}', 'else', 'catch', 'finally',
+  '.', ',', '+', '/', '%', '->', '=>', '&&', '||', '??', '?:', '::', '==', '!=', '<=', '>=', '?', ':',
+  ')', ']', '}', 'else', 'catch', 'finally',
 ]);
 const CONTROL_HEADER_ONLY = new Set(['else', 'do', 'try', 'repeat', 'finally']);
 
@@ -339,6 +340,7 @@ function measureTokenRangeMetrics(tokens, start, end, lang) {
       cyclomatic++;
     }
 
+    const isBinaryMinusCont = nv === '-' && tokens[i + 1] && tokens[i + 1].start > tok.end;
     if (
       tok.newlineBefore
       && parenDepth === 0
@@ -346,6 +348,7 @@ function measureTokenRangeMetrics(tokens, start, end, lang) {
       && segTokens.length > 0
       && !CONTINUATION_PREV.has(prevNorm)
       && !CONTINUATION_NEXT.has(nv)
+      && !isBinaryMinusCont
     ) {
       flushSegment();
     }
@@ -905,6 +908,17 @@ function scanKotlin(tokens, imports, symbols, types, fields, coveredSpans, topCo
   parseScope(0, n, null, 0);
 }
 
+function findSameLineMods(tokens, declIdx, lookback = 14) {
+  const mods = new Set();
+  for (let j = declIdx - 1; j >= Math.max(0, declIdx - lookback); j--) {
+    const tv = tokens[j].normVal;
+    if (tv === ';' || tv === '{' || tv === '}') break;
+    if (tokens[j].type === 'ident') mods.add(tv);
+    if (tokens[j].newlineBefore) break;
+  }
+  return mods;
+}
+
 const CSHARP_CTRL_KEYWORDS = new Set(['if', 'else', 'for', 'foreach', 'while', 'do', 'switch', 'case', 'catch', 'finally', 'using', 'lock', 'new', 'return', 'throw', 'when', 'nameof', 'typeof', 'sizeof']);
 
 function scanCSharp(tokens, imports, symbols, types, fields, coveredSpans, topContainerInfo, meta) {
@@ -1009,7 +1023,7 @@ function scanCSharp(tokens, imports, symbols, types, fields, coveredSpans, topCo
           while (k < end && tokens[k].normVal === 'where') {
             while (k < end && tokens[k].normVal !== '{' && tokens[k].normVal !== '=>') k++;
           }
-          const mods = findPrevLineModifiers(tokens, i);
+          const mods = findSameLineMods(tokens, i);
           if (tokens[k]?.normVal === '{') {
             const close = findMatchingDelim(tokens, k, '{', '}');
             if (close === -1) { topContainerInfo.fallback = true; return; }
@@ -1070,13 +1084,7 @@ function scanCSharp(tokens, imports, symbols, types, fields, coveredSpans, topCo
             continue;
           }
         } else if (tokens[i + 1]?.normVal === ';' || tokens[i + 1]?.normVal === '=') {
-          const mods = new Set();
-          for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
-            const tv = tokens[j].normVal;
-            if (tv === ';' || tv === '{' || tv === '}') break;
-            if (tokens[j].type === 'ident') mods.add(tv);
-            if (tokens[j].newlineBefore) break;
-          }
+          const mods = findSameLineMods(tokens, i);
           if (!mods.has('readonly') && !mods.has('const') && !mods.has('static') && !mods.has('return') && (tokens[i - 1]?.type === 'ident' || tokens[i - 1]?.normVal === '>' || tokens[i - 1]?.normVal === ']' || tokens[i - 1]?.normVal === '?')) {
             fields.push({ name: tok.val, owner: ownerType, mutable: true, line: tok.line });
           }
@@ -1503,11 +1511,20 @@ function extractTsSymbols(rel, rawSrc, lang) {
   };
   collectRuntimeCalls(sf);
 
+  const importAliases = new Map();
   for (const st of sf.statements) {
     if (ts.isImportDeclaration(st)) {
       if (!st.importClause?.isTypeOnly && ts.isStringLiteral(st.moduleSpecifier)) {
         imports.push(st.moduleSpecifier.text);
         remainderParts.push(hashAstNode(st));
+        const nb = st.importClause?.namedBindings;
+        if (nb && ts.isNamedImports(nb)) {
+          for (const el of nb.elements) {
+            if (!el.isTypeOnly && el.propertyName) {
+              importAliases.set(el.name.text, el.propertyName.text);
+            }
+          }
+        }
       }
       continue;
     }
@@ -1537,7 +1554,7 @@ function extractTsSymbols(rel, rawSrc, lang) {
       for (const hc of st.heritageClauses ?? []) {
         if (hc.token === ts.SyntaxKind.ExtendsKeyword) {
           for (const t of hc.types) {
-            if (ts.isIdentifier(t.expression)) supers.push(t.expression.text);
+            if (ts.isIdentifier(t.expression)) supers.push(importAliases.get(t.expression.text) ?? t.expression.text);
             else if (ts.isPropertyAccessExpression(t.expression)) supers.push(t.expression.name.text);
           }
         }

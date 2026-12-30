@@ -1146,10 +1146,29 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
 
     const emittedPlats = new Set();
     for (const cid of capIds) {
+      const capAnchors = symAttr.anchorsByCap?.get(cid)
+        ? [...symAttr.anchorsByCap.get(cid)].sort(cmpCodeUnit)
+        : symAttr.symbolAnchors;
       let capPlats = plats;
       if (symAttr.mode === 'exact_symbol') {
         const cap = graph.capabilities.get(cid);
-        if (cap && isPlainObject(cap.files)) {
+        const fps = cap?.file_platform_symbols?.[rel];
+        if (fps && isPlainObject(fps)) {
+          const ownPlats = new Set();
+          if (Array.isArray(fps['*'])) {
+            for (const pl of fps['*']) ownPlats.add(pl);
+          }
+          const touchedSyms = capAnchors
+            .map((a) => (a.startsWith(`${rel}#`) ? a.slice(rel.length + 1) : null))
+            .filter(Boolean);
+          for (const [sym, pList] of Object.entries(fps)) {
+            if (sym === '*' || !Array.isArray(pList)) continue;
+            if (touchedSyms.some((ts) => ts === sym || ts.startsWith(`${sym}.`) || sym.startsWith(`${ts}.`))) {
+              for (const pl of pList) ownPlats.add(pl);
+            }
+          }
+          if (ownPlats.size > 0) capPlats = [...ownPlats].sort(cmpCodeUnit);
+        } else if (cap && isPlainObject(cap.files)) {
           const ownPlats = Object.entries(cap.files)
             .filter(([, flist]) => Array.isArray(flist) && flist.includes(rel))
             .map(([pl]) => pl);
@@ -1157,9 +1176,6 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
         }
       }
       for (const pl of capPlats) emittedPlats.add(pl);
-      const capAnchors = symAttr.anchorsByCap?.get(cid)
-        ? [...symAttr.anchorsByCap.get(cid)].sort(cmpCodeUnit)
-        : symAttr.symbolAnchors;
       recordCapTouch(cid, taxonomy, capPlats, rel, behaviorUnproven, tokenGroups, capAnchors);
     }
     const effectiveFilePlats = symAttr.mode === 'exact_symbol' && emittedPlats.size > 0

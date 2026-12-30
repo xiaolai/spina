@@ -644,9 +644,13 @@ test('W4 ratchet v2: extension/partial/receiver/impl clustering blocks filename-
     wf(dir, 'web/WebStore.ts', `export class WebStore {\n${makeMethods(15, 'base', 'ts')}\n}\n`);
     wf(dir, 'web/auth-probe.ts', `import { WebStore } from './WebStore';\nexport class AuthProbe extends WebStore {\n${makeMethods(12, 'ext', 'ts')}\n}\n`);
 
+    // ArkTS (.ets): subclass extending HarmonyStore in separate file without `Store` in filename
+    wf(dir, 'harmony/HarmonyStore.ets', `export class HarmonyStore {\n${makeMethods(15, 'base', 'ts')}\n}\n`);
+    wf(dir, 'harmony/auth-probe.ets', `import { HarmonyStore } from './HarmonyStore';\nexport class HarmonyProbe extends HarmonyStore {\n${makeMethods(12, 'ext', 'ts')}\n}\n`);
+
     const cfg = loadSpinaConfig(dir).config;
     const scan = scanStoreClustersV2(dir, cfg);
-    for (const key of ['apple:MochieAppStore', 'android:DroidStore', 'windows:WinStore', 'linux:ProbeStore', 'linux:RustStore', 'web:WebStore']) {
+    for (const key of ['apple:MochieAppStore', 'android:DroidStore', 'windows:WinStore', 'linux:ProbeStore', 'linux:RustStore', 'web:WebStore', 'harmony:HarmonyStore']) {
       const grp = scan.clusters.get(key);
       assert.ok(grp, `missing cluster ${key}`);
       assert.equal(grp.metrics.public_methods, 27, `${key} public_methods`);
@@ -657,7 +661,7 @@ test('W4 ratchet v2: extension/partial/receiver/impl clustering blocks filename-
 
     const res = checkOneOwnerRatchet(dir, cfg);
     assert.equal(res.ok, false);
-    for (const key of ['apple:MochieAppStore', 'android:DroidStore', 'windows:WinStore', 'linux:ProbeStore', 'linux:RustStore', 'web:WebStore']) {
+    for (const key of ['apple:MochieAppStore', 'android:DroidStore', 'windows:WinStore', 'linux:ProbeStore', 'linux:RustStore', 'web:WebStore', 'harmony:HarmonyStore']) {
       assert.ok(res.errors.some((e) => e.includes(key) && e.includes('public_methods=27')), `expected error for ${key}`);
     }
   } finally {
@@ -914,4 +918,83 @@ test('W4 audit R1 regressions: Swift/Kotlin/TS parser edge cases (extension rema
     'installRoutes();\nexport const auth = registerAuth();\nexport function renderTheme() { return 2; }\n',
   );
   assert.equal(orderDiff.topLevelChanged, true);
+});
+
+test('W4 audit R2 regressions: import alias cluster, per-platform symbol ownership, wrapped binary +, C# private method, ratchet-cli readErrors', () => {
+  // (a) Import alias `import { WebStore as Base } from './WebStore'; class Sub extends Base`
+  const dir = mkTemp('spina-w4-r2-');
+  try {
+    wf(dir, 'spina.toml', baseToml({ ratchetMode: 'v2', platforms: ['web'] }));
+    writeMinimalSchema(dir);
+    const methods = (n, pfx) => Array.from({ length: n }, (_, i) => `${pfx}${i}() { return ${i}; }`).join('\n');
+    wf(dir, 'web/WebStore.ts', `export class WebStore {\n${methods(15, 'base')}\n}\n`);
+    wf(dir, 'web/alias-probe.ts', `import { WebStore as Base } from './WebStore';\nexport class AliasProbe extends Base {\n${methods(12, 'ext')}\n}\n`);
+    const cfg = loadSpinaConfig(dir).config;
+    const grp = scanStoreClustersV2(dir, cfg).clusters.get('web:WebStore');
+    assert.equal(grp.metrics.public_methods, 27);
+    assert.equal(checkOneOwnerRatchet(dir, cfg).ok, false);
+
+    // (e) ratchetInit / ratchetStatus / ratchetTighten fail closed on unreadable v2 files
+    const badDir = mkTemp('spina-w4-r2-err-');
+    try {
+      wf(badDir, 'spina.toml', baseToml({ ratchetMode: 'v2', ratchetFile: 'spina.ratchet.json', platforms: ['macos'] }));
+      writeMinimalSchema(badDir);
+      wf(badDir, 'spina.ratchet.json', JSON.stringify({ schema_version: 2, store_clusters: { 'apple:AStore': { public_methods: 30 } }, go_files: {} }));
+      const unred = path.join(badDir, 'apple/AuthProbe.swift');
+      fs.mkdirSync(path.dirname(unred), { recursive: true });
+      fs.writeFileSync(unred, 'extension AStore { func x() {} }\n', { mode: 0o000 });
+      try {
+        // Skip only when running as root where chmod 000 stays readable.
+        let canRead = false;
+        try { fs.readFileSync(unred); canRead = true; } catch {}
+        if (!canRead) {
+          assert.equal(ratchetStatus(badDir).ok, false);
+          assert.equal(ratchetTighten(badDir).ok, false);
+        }
+      } finally {
+        try { fs.chmodSync(unred, 0o644); } catch {}
+      }
+    } finally {
+      fs.rmSync(badDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // (b) Same capability mapping ios: Shared.swift#IOSSettings and macos: Shared.swift#MacSettings
+  const dir2 = mkTemp('spina-w4-r2-plat-');
+  try {
+    initGit(dir2);
+    wf(dir2, 'spina.toml', baseToml({ ownership: true, platforms: ['macos', 'ios'] }));
+    writeMinimalSchema(dir2);
+    wf(dir2, 'apple/Shared.swift', 'struct IOSSettings { func r() -> Int { 1 } }\nstruct MacSettings { func r() -> Int { 1 } }\n');
+    wf(dir2, 'contracts/capabilities/SETTINGS.json', JSON.stringify({
+      schema_version: 1,
+      id: 'SETTINGS',
+      title: 'Shared settings per platform',
+      applicable_platforms: ['ios', 'macos'],
+      files: {
+        ios: ['apple/Shared.swift#IOSSettings'],
+        macos: ['apple/Shared.swift#MacSettings'],
+      },
+    }, null, 2));
+    const base = commitAll(dir2, 'base');
+    wf(dir2, 'apple/Shared.swift', 'struct IOSSettings { func r() -> Int { 1 } }\nstruct MacSettings { func r() -> Int { 2 } }\n');
+    const head = commitAll(dir2, 'mac only');
+    const cls = runClassify(dir2, loadSpinaConfig(dir2).config, { base, head });
+    assert.deepEqual(cls.obligations[0].origin_platforms, ['macos']);
+    assert.deepEqual(cls.obligations[0].required_platforms, ['ios']);
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+
+  // (c) Wrapping binary `+` onto the next line preserves statement count
+  const s1 = extractLangSymbols('a.swift', 'class S { func f() { let x = a + b } }').symbols.find((s) => s.name === 'f');
+  const s2 = extractLangSymbols('a.swift', 'class S { func f() { let x = a\n  + b } }').symbols.find((s) => s.name === 'f');
+  assert.equal(s1.statementCount, s2.statementCount);
+
+  // (d) Private C# method with return type between `private` and method name stays non-exported
+  const cs = extractLangSymbols('a.cs', 'public class VaultStore { private async Task<bool> ApplySnapshot() { return true; } public void Open() {} }');
+  assert.equal(cs.symbols.find((s) => s.name === 'ApplySnapshot').exported, false);
+  assert.equal(cs.symbols.find((s) => s.name === 'Open').exported, true);
 });
