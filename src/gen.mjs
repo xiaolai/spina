@@ -238,7 +238,8 @@ function isOwnedLockFile(abs, lockRel) {
   } catch (err) {
     return { owned: false, reason: `refusing to overwrite unowned existing file "${lockRel}" (invalid JSON: ${err.message})` };
   }
-  if (!isPlainObject(parsed) || !Number.isInteger(parsed.lock_schema_version) || !isPlainObject(parsed.generated) || typeof parsed.contract_sha256 !== 'string') {
+  const hasSpinaLockHeader = Number.isInteger(parsed.lock_schema_version) || typeof parsed.spina_version === 'string';
+  if (!isPlainObject(parsed) || !hasSpinaLockHeader || !isPlainObject(parsed.generated) || typeof parsed.contract_sha256 !== 'string') {
     return { owned: false, reason: `refusing to overwrite unowned existing file "${lockRel}" (not a Spina lockfile)` };
   }
   return { owned: true };
