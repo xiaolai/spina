@@ -25,7 +25,7 @@ import { getEvidenceStatus } from '../proofs/evidence.mjs';
 import { CHECK_EXPLAIN, runReviewSnapshot } from '../proofs/review-snapshot.mjs';
 import { buildOwnershipGraph, serializeOwnershipSummary } from '../invariants/ownership.mjs';
 import { runClassify } from '../invariants/classify.mjs';
-import { projectJournal, recordJournalEvent, runDrift } from '../proofs/journal.mjs';
+import { projectJournal, recordJournalEvent, runDrift } from '../proofs/journal-ops.mjs';
 import { runMigrate } from '../proofs/migrate.mjs';
 import { runLiteralPolicy } from '../invariants/literal-policy.mjs';
 import { checkProofDiffBounded } from '../proofs/proof-shards.mjs';

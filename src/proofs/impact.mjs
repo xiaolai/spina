@@ -22,17 +22,12 @@ import {
   resolvePaths,
 } from '../kernel/constants.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from '../kernel/config.mjs';
-import { parseVerificationYamlRefs } from './proof-shards.mjs';
+import { parseVerificationYamlRefs } from './proof-hermetic.mjs';
 import { buildAllArtifacts } from '../emitters/gen.mjs';
 import { readGitBlob, resolveCommit } from '../kernel/git.mjs';
 import { resolveSurfaceRoots } from '../invariants/ownership.mjs';
-import {
-  classifyContractDomain,
-  cmpCodeUnit,
-  assertNoSymlinkEscape,
-  isAbiSurfaceIgnored,
-  isContractPathIncluded,
-} from '../kernel/hash.mjs';
+import { classifyContractDomain, cmpCodeUnit, assertNoSymlinkEscape, isContractPathIncluded } from '../kernel/hash.mjs';
+import { isAbiSurfaceIgnored } from '../kernel/hash-abi.mjs';
 import { cleanGitEnv } from '../kernel/lifecycle.mjs';
 import { parseToml } from '../kernel/toml.mjs';
 import { isPlainObject, readJsonSafe } from '../kernel/utils.mjs';

@@ -20,7 +20,8 @@ import {
 } from '../kernel/constants.mjs';
 import { loadSpinaConfig } from '../kernel/config.mjs';
 import { probeLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
-import { assertNoSymlinkEscape, checkAbiManifestFreshness, classifyContractDomain, hashAbiSurface, hashContractsDir, inventoryRepo, sha256File } from '../kernel/hash.mjs';
+import { assertNoSymlinkEscape, checkAbiManifestFreshness, classifyContractDomain, hashContractsDir, inventoryRepo, sha256File } from '../kernel/hash.mjs';
+import { hashAbiSurface } from '../kernel/hash-abi.mjs';
 import { checkDispatchOps } from './dispatch-ops.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe, writeFileAtomicExcl } from '../kernel/utils.mjs';
 

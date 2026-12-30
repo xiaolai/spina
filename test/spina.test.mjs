@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, SPINA_VERSION } from '../src/kernel/constants.mjs';
 import { runCommand } from '../src/cli/main.mjs';
-import { hashContractsDir, hashCoreSources, sha256File } from '../src/kernel/hash.mjs';
+import { hashContractsDir, sha256File } from '../src/kernel/hash.mjs';
+import { hashCoreSources } from '../src/kernel/hash-abi.mjs';
 import { runCheck } from '../src/invariants/check.mjs';
 
 function buildValidWasmStub(tagByte, symbols) {

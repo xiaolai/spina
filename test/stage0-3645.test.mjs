@@ -15,7 +15,7 @@ import { runUpgrade } from '../src/cli/ops.mjs';
 import { checkSingleTokenSot } from '../src/invariants/token-sot.mjs';
 import { checkPlatformBoundary } from '../src/invariants/check-boundary.mjs';
 import { buildOwnershipGraph } from '../src/invariants/ownership.mjs';
-import { recordJournalEvent, runDrift } from '../src/proofs/journal.mjs';
+import { recordJournalEvent, runDrift } from '../src/proofs/journal-ops.mjs';
 import { evaluateCellMatrix } from '../src/invariants/cell-matrix.mjs';
 import { isPatchBannerEquivalent } from '../src/kernel/lifecycle.mjs';
 import { sha256String } from '../src/kernel/hash.mjs';

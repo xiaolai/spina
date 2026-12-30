@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SPINA_VERSION } from '../src/kernel/constants.mjs';
 import { runCommand } from '../src/cli/main.mjs';
-import { hashAbiSurface, hashCoreSources } from '../src/kernel/hash.mjs';
+import { hashAbiSurface, hashCoreSources } from '../src/kernel/hash-abi.mjs';
 import { loadSpinaConfig } from '../src/kernel/config.mjs';
 import { detectLocalRustTargets } from '../src/invariants/cell-matrix.mjs';
 import { runCheck } from '../src/invariants/check.mjs';

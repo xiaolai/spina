@@ -17,7 +17,8 @@ import { checkRtAndWiringIsolation } from '../../../src/invariants/check-rt-wiri
 import { checkPlatformBoundary } from '../../../src/invariants/check-boundary.mjs';
 import { detectToolchains, evaluateCellMatrix } from '../../../src/invariants/cell-matrix.mjs';
 import { cleanGitEnv, execSafe } from '../lib/proc.mjs';
-import { hashContractsDir, hashCoreSources, sha256File, sha256String } from '../../../src/kernel/hash.mjs';
+import { hashContractsDir, sha256File, sha256String } from '../../../src/kernel/hash.mjs';
+import { hashCoreSources } from '../../../src/kernel/hash-abi.mjs';
 import { runUpgrade, runDiff } from '../../../src/cli/ops.mjs';
 import { ratchetTighten } from '../../../src/cli/ratchet-cli.mjs';
 import { runGate, installHooks } from '../../../src/proofs/gate.mjs';

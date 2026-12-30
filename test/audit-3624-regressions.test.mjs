@@ -23,14 +23,8 @@ import { checkPlatformBoundary } from '../src/invariants/check-boundary.mjs';
 import { checkOneOwnerRatchet } from '../src/invariants/check-ratchet.mjs';
 import { buildReverseImportGraph } from '../src/invariants/ownership.mjs';
 import { CHECK_EXPLAIN } from '../src/proofs/review-snapshot.mjs';
-import {
-  checkJournalAppendOnly,
-  checkUiChangeAccounted,
-  computeIdempotencyKey,
-  projectJournal,
-  recordJournalEvent,
-  runDrift,
-} from '../src/proofs/journal.mjs';
+import { checkJournalAppendOnly, computeIdempotencyKey } from '../src/proofs/journal.mjs';
+import { checkUiChangeAccounted, projectJournal, recordJournalEvent, runDrift } from '../src/proofs/journal-ops.mjs';
 import { runMigrate } from '../src/proofs/migrate.mjs';
 
 

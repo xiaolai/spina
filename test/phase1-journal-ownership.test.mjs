@@ -18,15 +18,8 @@ import {
   normalizeXml,
   runClassify,
 } from '../src/invariants/classify.mjs';
-import {
-  checkJournalAppendOnly,
-  checkNoFakeWaiver,
-  checkUiChangeAccounted,
-  computeIdempotencyKey,
-  projectJournal,
-  recordJournalEvent,
-  runDrift,
-} from '../src/proofs/journal.mjs';
+import { checkJournalAppendOnly, checkNoFakeWaiver, computeIdempotencyKey } from '../src/proofs/journal.mjs';
+import { checkUiChangeAccounted, projectJournal, recordJournalEvent, runDrift } from '../src/proofs/journal-ops.mjs';
 import { runMigrate } from '../src/proofs/migrate.mjs';
 
 function mkTmp(prefix = 'spina-p1-') {

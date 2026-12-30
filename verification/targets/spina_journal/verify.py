@@ -25,8 +25,8 @@ import {
   obligationClosedByClosure,
   fakeWaiverVerdict,
   changeAccountedVerdict,
-  projectJournal,
 } from './src/proofs/journal.mjs';
+import { projectJournal } from './src/proofs/journal-ops.mjs';
 import {
   proofShardVerdict,
   hermeticGateVerdict,

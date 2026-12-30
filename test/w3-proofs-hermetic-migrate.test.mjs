@@ -21,21 +21,11 @@ import { formatSpinaToml } from '../src/kernel/hash.mjs';
 import { runGen } from '../src/emitters/gen.mjs';
 import { runCheck } from '../src/invariants/check.mjs';
 import { runImpact } from '../src/proofs/impact.mjs';
-import { checkJournalAppendOnly, checkNoFakeWaiver, loadJournalEvents, projectJournal } from '../src/proofs/journal.mjs';
+import { checkJournalAppendOnly, checkNoFakeWaiver, loadJournalEvents } from '../src/proofs/journal.mjs';
+import { projectJournal } from '../src/proofs/journal-ops.mjs';
 import { runMigrate } from '../src/proofs/migrate.mjs';
-import {
-  appendReceipt,
-  checkHermeticGate,
-  checkProofDiffBounded,
-  computeSemanticSignature,
-  hermeticGateVerdict,
-  loadReceiptIndex,
-  lookupReceiptBySignature,
-  normalizeCodeForSemanticHash,
-  proofShardVerdict,
-  validateProofShard,
-  writeProofShard,
-} from '../src/proofs/proof-shards.mjs';
+import { appendReceipt, checkProofDiffBounded, computeSemanticSignature, hermeticGateVerdict, loadReceiptIndex, lookupReceiptBySignature, normalizeCodeForSemanticHash, proofShardVerdict, validateProofShard, writeProofShard } from '../src/proofs/proof-shards.mjs';
+import { checkHermeticGate } from '../src/proofs/proof-hermetic.mjs';
 
 
 function mkTmp() {

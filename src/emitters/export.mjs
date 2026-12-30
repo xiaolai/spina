@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { loadSpinaConfig } from '../kernel/config.mjs';
 import { loadTokensBundle } from './gen.mjs';
-import { compileFaberTokenExport } from './gen-tokens.mjs';
+import { compileFaberTokenExport } from './gen-tokens-render.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir } from '../kernel/hash.mjs';
 import { canonicalJsonDigest } from '../kernel/lifecycle.mjs';
 import { isPlainObject, safeAppPrefix, safeTypeName, writeFileAtomicExcl } from '../kernel/utils.mjs';

@@ -21,7 +21,7 @@ import { loadSpinaConfig } from '../src/kernel/config.mjs';
 import { runGen } from '../src/emitters/gen.mjs';
 import { runCheck } from '../src/invariants/check.mjs';
 import { createRepoContext } from '../src/kernel/context.mjs';
-import { checkHermeticGate } from '../src/proofs/proof-shards.mjs';
+import { checkHermeticGate } from '../src/proofs/proof-hermetic.mjs';
 import { exportFaberTokens, FABER_TOKENS_SCHEMA } from '../src/emitters/export.mjs';
 import { buildOwnershipGraph } from '../src/invariants/ownership.mjs';
 import { canonicalJsonDigest } from '../src/kernel/lifecycle.mjs';
