@@ -69,7 +69,9 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
 
     // --out via CLI writes canonical-digest-consistent snapshot envelope and allows replacing an existing valid snapshot
     const outFile = path.join(dir, 'nested', 'out.spina-review.json');
-    const stdout = runCommand(['review-snapshot', '--dir', repo, '--out', outFile, '--json']).stdout;
+    const outRes = runCommand(['review-snapshot', '--dir', repo, '--out', outFile, '--json']);
+    assert.equal(outRes.status, 0, outRes.stderr || outRes.stdout);
+    const stdout = outRes.stdout;
     const summary = JSON.parse(stdout);
     assert.equal(summary.ok, true);
     assert.equal(summary.out_path, path.resolve(outFile));
@@ -99,7 +101,9 @@ test('spina review-snapshot writes --out cleanly, refuses non-snapshot overwrite
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlBefore);
 
     // --json without --out streams the exact snapshot envelope
-    const rawSnapOut = runCommand(['review-snapshot', '--dir', repo, '--json']).stdout;
+    const rawSnapRes = runCommand(['review-snapshot', '--dir', repo, '--json']);
+    assert.equal(rawSnapRes.status, 0, rawSnapRes.stderr || rawSnapRes.stdout);
+    const rawSnapOut = rawSnapRes.stdout;
     const streamed = JSON.parse(rawSnapOut);
     assert.equal(streamed.schema, 'spina.review-snapshot.v1');
     const { digest_sha256: sDigest, ...sBody } = streamed;

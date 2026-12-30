@@ -1,7 +1,8 @@
 /**
  * Real CLI subprocess smoke tests verifying `bin/spina.mjs` public entrypoint:
- * stdout/stderr routing, exit codes (0, 1, 2, 3), `--version`, `--help`,
+ * stdout/stderr routing, exit codes (0, 1, 2), `--version`, `--help`,
  * `--skip-*` rejection, unknown command handling, and `--json` envelopes.
+ * (Exit code 3 for `abi verify --strict-platforms` is covered in `test/w5-abi-pr-guards.test.mjs`.)
  */
 
 import test from 'node:test';
@@ -40,6 +41,10 @@ test('CLI smoke: --version, --help, --skip-* (exit 2), unknown command (exit 2)'
   const unk = runSubprocess(['definitely-not-a-command', '--json']);
   assert.equal(unk.status, 2);
   assert.equal(JSON.parse(unk.stdout).ok, false);
+
+  const unkHuman = runSubprocess(['definitely-not-a-command']);
+  assert.equal(unkHuman.status, 2);
+  assert.match(unkHuman.stderr, /unknown command/i);
 });
 
 test('CLI smoke: init -> check (exit 0), missing config (exit 1), abi verify missing manifest (exit 2)', () => {
@@ -78,6 +83,12 @@ test('CLI smoke: init -> check (exit 0), missing config (exit 1), abi verify mis
     const snapIn = runCommand(['review-snapshot', '--dir', appDir, '--out', '.', '--json'], { cwd: subCwd });
     assert.equal(snapIn.status, 1);
     assert.ok(JSON.parse(snapIn.stdout).errors.join(' ').includes(subCwd));
+
+    // Regression: drift --dir app --out relative.json keeps resolving relative to repoRoot (app/), never caller cwd.
+    const driftIn = runCommand(['drift', '--dir', appDir, '--out', 'rel-worklist.json', '--json'], { cwd: subCwd });
+    assert.equal(driftIn.status, 0, driftIn.stderr || driftIn.stdout);
+    assert.equal(fs.existsSync(path.join(appDir, 'rel-worklist.json')), true);
+    assert.equal(fs.existsSync(path.join(subCwd, 'rel-worklist.json')), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

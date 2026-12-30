@@ -570,7 +570,7 @@ function main() {
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}, { maxErrors }); return; }
     const res = runDrift(dir, cfgR.config, {
       emitWorklist: Boolean(opts.emitWorklist),
-      outPath: resolveCwdPath(opts.out),
+      outPath: opts.out ?? null,
       mode: opts.mode ?? 'dev',
       receiptsPath: resolveCwdPath(opts.receipts),
       faberEvidencePath: resolveCwdPath(opts.faberEvidence),
