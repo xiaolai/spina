@@ -494,7 +494,7 @@ export function addPlatforms(repoRoot, newPlatforms, { configPath = null } = {})
   try {
     writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
     scaffoldPlatformExtras(repoRoot, updated, created, createdDirs);
-    const gen = runGen(repoRoot);
+    const gen = runGen(repoRoot, { configPath });
     if (!gen.ok) return { ok: false, errors: [...gen.errors, ...rollback()] };
     return { ok: true, platforms: merged, generated_count: gen.count };
   } catch (err) {

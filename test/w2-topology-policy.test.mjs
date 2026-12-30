@@ -84,6 +84,7 @@ function seedDotSpinaRepo(root, { contractsDir = 'core/contracts', lockFile = '.
 
 function initGitRepo(root) {
   execFileSync('git', ['init', '-b', 'main', root], { stdio: 'ignore' });
+  execFileSync('git', ['-C', root, 'config', 'core.hooksPath', '.git/hooks'], { stdio: 'ignore' });
   execFileSync('git', ['-C', root, 'config', 'user.email', 'test@spina.local'], { stdio: 'ignore' });
   execFileSync('git', ['-C', root, 'config', 'user.name', 'Spina Test'], { stdio: 'ignore' });
   execFileSync('git', ['-C', root, 'add', '.'], { stdio: 'ignore' });
@@ -160,29 +161,78 @@ test('W2 (2): .spina/spina.toml auto-discovery, root priority, --config override
     assert.equal(cliCheck.status, 0, cliCheck.stdout + cliCheck.stderr);
     assert.equal(JSON.parse(cliCheck.stdout).ok, true);
 
-    // git-backed impact & gate diff recognize .spina/spina.toml, .spina/spina.lock, and core/contracts/.
+    // git-backed impact & gate diff recognize .spina/spina.toml, .spina/spina.lock, core/contracts/ (+ coverage.json & UI surface gate).
+    wf(repo, '.spina/spina.toml', fs.readFileSync(path.join(repo, '.spina/spina.toml'), 'utf8') + '\n[ui_surfaces]\nmacos = ["apps/Apple/**/*.swift"]\n');
+    wf(repo, 'core/contracts/coverage.json', JSON.stringify({ schema_version: 1, strict: false, capabilities: [], unsupported_platforms: [] }, null, 2) + '\n');
+    assert.equal(runGen(repo).ok, true);
     initGitRepo(repo);
     const baseSha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    wf(repo, 'apps/Apple/App.swift', 'let cmd = "codices.ping"\nlet _ = (SpinaTokens.spaceSm, SpinaDefaults.compactMode, 1)\n');
     wf(repo, 'core/contracts/i18n/en.json', JSON.stringify({ 'app.title': 'Codices Next' }, null, 2) + '\n');
+    // Stale lock negative control MUST fail gate diff.
+    execFileSync('git', ['-C', repo, 'add', '.'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repo, 'commit', '-m', 'update ui + i18n stale lock'], { stdio: 'ignore' });
+    const gdStale = runGateDiff(repo, { base: baseSha, head: 'HEAD', mode: 'dev' });
+    assert.equal(gdStale.ok, false);
+    assert.equal(gdStale.verdict, 'FAIL_UNCONTRACTED_UI_DIFF');
+
+    // Regenerate lock -> gate diff MUST pass with ALLOW_SEMANTIC_CONTRACT_AND_LOCK (incl. normalized ./ and abs configPath!).
     assert.equal(runGen(repo).ok, true);
     execFileSync('git', ['-C', repo, 'add', '.'], { stdio: 'ignore' });
-    execFileSync('git', ['-C', repo, 'commit', '-m', 'update i18n'], { stdio: 'ignore' });
-    const imp = runImpact(repo, { base: baseSha, head: 'HEAD' });
+    execFileSync('git', ['-C', repo, 'commit', '-m', 'regen relocated lock'], { stdio: 'ignore' });
+    const imp = runImpact(repo, { base: baseSha, head: 'HEAD', configPath: './.spina/spina.toml' });
     assert.equal(imp.ok, true, imp.errors.join('\n'));
     assert.ok(imp.changed_domains.includes('i18n'), `expected i18n domain, got ${imp.changed_domains.join(',')}`);
     assert.ok(imp.changed_domains.includes('lock'), `expected lock domain, got ${imp.changed_domains.join(',')}`);
-    const gd = runGateDiff(repo, { base: baseSha, head: 'HEAD', mode: 'dev' });
+    const gd = runGateDiff(repo, { base: baseSha, head: 'HEAD', mode: 'dev', configPath: path.join(repo, '.spina/spina.toml') });
     assert.equal(gd.ok, true, gd.errors.join('\n'));
+    assert.equal(gd.verdict, 'ALLOW_SEMANTIC_CONTRACT_AND_LOCK');
+    assert.equal(gd.lock_updated, true);
+    assert.ok(gd.semantic_contract_files.includes('core/contracts/i18n/en.json'));
+
+    // Removing higher-priority root config triggers config domain in runImpact even when auto-discovery switches to .spina/spina.toml.
+    wf(repo, 'spina.toml', 'schema_version = 1\napp_name = "rootwins"\narchetype = "inproc"\nplatforms = ["macos"]\n');
+    execFileSync('git', ['-C', repo, 'add', 'spina.toml'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repo, 'commit', '-m', 'add root config'], { stdio: 'ignore' });
+    const rootBase = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    fs.unlinkSync(path.join(repo, 'spina.toml'));
+    execFileSync('git', ['-C', repo, 'add', '-A'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repo, 'commit', '-m', 'remove root config'], { stdio: 'ignore' });
+    const impDropRoot = runImpact(repo, { base: rootBase, head: 'HEAD' });
+    assert.ok(impDropRoot.changed_domains.includes('config'), `expected config domain when dropping root spina.toml, got ${impDropRoot.changed_domains.join(',')}`);
+
+    // CLI ledger fails closed on missing explicit --config; gate run refuses --receipt inside core/contracts/.
+    const badLedger = runCli(['ledger', '--dir', repo, '--config', '.spina/nope.toml', '--json']);
+    assert.equal(badLedger.status, 1);
+    const badReceipt = runCli(['gate', 'run', '--dir', repo, '--receipt', path.join(repo, 'core/contracts/receipt.json'), '--json']);
+    assert.equal(badReceipt.status, 1, badReceipt.stdout + badReceipt.stderr);
+    assert.equal(fs.existsSync(path.join(repo, 'core/contracts/receipt.json')), false);
+
+    // install-hooks & init-ci propagate explicit --config.
+    const hooksRes = runCli(['gate', 'install-hooks', '--pre-commit', '--dir', repo, '--config', '.spina/spina.toml', '--json']);
+    assert.equal(hooksRes.status, 0, hooksRes.stdout + hooksRes.stderr);
+    const preCommitText = fs.readFileSync(path.join(repo, '.git/hooks/pre-commit'), 'utf8');
+    assert.match(preCommitText, /--config '\.spina\/spina\.toml'/);
 
     // Root spina.toml takes priority over .spina/spina.toml when both exist.
     wf(repo, 'spina.toml', 'schema_version = 1\napp_name = "rootwins"\narchetype = "inproc"\nplatforms = ["macos"]\n');
     assert.equal(loadSpinaConfig(repo).config.app_name, 'rootwins');
 
-    // Explicit --config overrides root spina.toml.
+    // Explicit --config overrides root spina.toml (incl. addPlatforms + review-snapshot + variances).
+    wf(repo, 'core/contracts/variances.json', JSON.stringify({ schema_version: 1, variances: [] }, null, 2) + '\n');
+    assert.equal(runGen(repo, { configPath: '.spina/spina.toml' }).ok, true);
     assert.equal(loadSpinaConfig(repo, { configPath: '.spina/spina.toml' }).config.app_name, 'codices');
     const cliOverride = runCli(['status', '--dir', repo, '--config', '.spina/spina.toml', '--json']);
     assert.equal(cliOverride.status, 0, cliOverride.stdout + cliOverride.stderr);
     assert.equal(JSON.parse(cliOverride.stdout).app_name, 'codices');
+    const cliSnap = runCli(['review-snapshot', '--dir', repo, '--config', '.spina/spina.toml', '--json']);
+    const snapJson = JSON.parse(cliSnap.stdout);
+    assert.equal(snapJson.app_name, 'codices');
+    assert.ok(snapJson.variances && !snapJson.variances._error, 'expected core/contracts/variances.json in review-snapshot');
+    const cliAdd = runCli(['platform', 'add', 'web', '--dir', repo, '--config', '.spina/spina.toml', '--json']);
+    assert.equal(cliAdd.status, 0, cliAdd.stdout + cliAdd.stderr);
+    assert.ok(fs.existsSync(path.join(repo, 'web/generated/spina-tokens.generated.css')));
+    assert.equal(loadSpinaConfig(repo).config.app_name, 'rootwins');
 
     // Missing explicit --config fails closed without falling back to root spina.toml.
     assert.equal(loadSpinaConfig(repo, { configPath: '.spina/missing.toml' }).ok, false);
@@ -197,28 +247,69 @@ test('W2 (2): .spina/spina.toml auto-discovery, root priority, --config override
     assert.match(symCfg.errors.join('\n'), /symlink/i);
     fs.unlinkSync(path.join(repo, 'spina.toml'));
 
-    // Negative controls for overlapping/unsafe paths.contracts and paths.lock_file.
+    // Negative controls for overlapping/unsafe paths.contracts and paths.lock_file (incl. managed output dirs & existing foreign JSON).
     const badCfg = (paths) => validateAndExpandConfig({
-      schema_version: 1, app_name: 'bad', archetype: 'inproc', platforms: ['macos'], paths,
+      schema_version: 1, app_name: 'bad', archetype: 'inproc', platforms: ['macos', 'web'], paths,
     });
     assert.equal(badCfg({ core: 'core', contracts: 'core/contracts' }).ok, false);
+    assert.equal(badCfg({ contracts: 'core/contracts' }).ok, false);
     assert.equal(badCfg({ contracts: 'generated/contracts' }).ok, false);
     assert.equal(badCfg({ contracts: '../contracts' }).ok, false);
     assert.equal(badCfg({ contracts: 'core/contracts', lock_file: 'core/contracts/spina.lock' }).ok, false);
+    assert.equal(badCfg({ lock_file: 'web/generated/i18n.generated.json' }).ok, false);
+    assert.equal(badCfg({ lock_file: 'apple/Generated/spina.lock' }).ok, false);
     assert.equal(badCfg({ lock_file: 'generated/spina.lock' }).ok, false);
     assert.equal(badCfg({ lock_file: '.spina/spina.txt' }).ok, false);
     assert.equal(badCfg({ lock_file: '../spina.lock' }).ok, false);
 
-    // Contract sub-paths must live under configured paths.contracts.
+    // Unowned existing JSON file at paths.lock_file (e.g. package.json) MUST NOT be overwritten.
+    const pkgRepo = path.join(hub, 'pkg-repo');
+    seedDotSpinaRepo(pkgRepo, { lockFile: 'package.json' });
+    wf(pkgRepo, 'package.json', '{"name":"precious","private":true}\n');
+    const pkgGen = runGen(pkgRepo);
+    assert.equal(pkgGen.ok, false);
+    assert.match(pkgGen.errors.join('\n'), /not a Spina lockfile/i);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(pkgRepo, 'package.json'), 'utf8')).name, 'precious');
+
+    // Working-tree runImpact rejects symlink at core/contracts/variances.json.
+    const symImpRepo = path.join(hub, 'sym-imp-repo');
+    seedDotSpinaRepo(symImpRepo);
+    assert.equal(runGen(symImpRepo).ok, true);
+    initGitRepo(symImpRepo);
+    fs.symlinkSync('/etc/hosts', path.join(symImpRepo, 'core/contracts/variances.json'));
+    const symImp = runImpact(symImpRepo, { base: 'HEAD', head: 'HEAD', includeWorkingTree: true });
+    assert.ok(symImp.required_invariants.includes('INV_VARIANCE_HONESTY'));
+
+    // Pure contract relocation (contracts/ -> core/contracts/) with unchanged JSON must NOT authorize an uncontracted UI edit!
+    const relocRepo = path.join(hub, 'reloc-repo');
+    wf(relocRepo, 'spina.toml', 'schema_version = 1\napp_name = "reloc"\narchetype = "inproc"\nplatforms = ["macos"]\n[paths]\ncore = "core/kernel"\n[ui_surfaces]\nmacos = ["apple/**/*.swift"]\n');
+    wf(relocRepo, 'contracts/tokens.json', JSON.stringify({ space: { sm: { $value: '8px', $type: 'dimension' } }, radius: { sm: { $value: '4px', $type: 'dimension' } }, shadow: { sm: { $value: '1px', $type: 'dimension' } }, fontSize: { body: { $value: '14px', $type: 'dimension' } }, motion: { fast: { $value: '100ms', $type: 'duration' } }, color: { light: { primary: { $value: '#111111', $type: 'color' } }, dark: { primary: { $value: '#eeeeee', $type: 'color' } } } }, null, 2) + '\n');
+    wf(relocRepo, 'contracts/schema_v1.json', JSON.stringify({ schema_version: 1, settings: { flag: { owner: 'core', type: 'bool', default: false } } }, null, 2) + '\n');
+    wf(relocRepo, 'contracts/i18n/en.json', '{"app.title":"Reloc"}\n');
+    wf(relocRepo, 'apple/App.swift', 'let v = 1\n');
+    assert.equal(runGen(relocRepo).ok, true);
+    initGitRepo(relocRepo);
+    const relocBase = execFileSync('git', ['-C', relocRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    fs.renameSync(path.join(relocRepo, 'contracts'), path.join(relocRepo, 'core/contracts'));
+    wf(relocRepo, 'spina.toml', 'schema_version = 1\napp_name = "reloc"\narchetype = "inproc"\nplatforms = ["macos"]\n[paths]\ncore = "core/kernel"\ncontracts = "core/contracts"\n[ui_surfaces]\nmacos = ["apple/**/*.swift"]\n');
+    wf(relocRepo, 'apple/App.swift', 'let v = 2\n');
+    assert.equal(runGen(relocRepo).ok, true);
+    execFileSync('git', ['-C', relocRepo, 'add', '-A'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', relocRepo, 'commit', '-m', 'relocate unchanged contracts + ui edit'], { stdio: 'ignore' });
+    const gdReloc = runGateDiff(relocRepo, { base: relocBase, head: 'HEAD', mode: 'dev' });
+    assert.equal(gdReloc.ok, false, 'unchanged relocated contracts must not authorize uncontracted UI edit');
+    assert.equal(gdReloc.semantic_contract_changed, false);
+
+    // Contract sub-paths must live under configured paths.contracts (and formatSpinaToml round-trips cleanly).
     const badSub = validateAndExpandConfig({
       schema_version: 1, app_name: 'bad', archetype: 'inproc', platforms: ['macos'],
-      paths: { contracts: 'core/contracts' },
+      paths: { core: 'core/kernel', contracts: 'core/contracts' },
       adaptive: { enabled: true, contract: 'contracts/adaptive.json' },
     });
     assert.equal(badSub.ok, false);
     const okSub = validateAndExpandConfig({
       schema_version: 1, app_name: 'ok', archetype: 'inproc', platforms: ['macos'],
-      paths: { contracts: 'core/contracts' },
+      paths: { core: 'core/kernel', contracts: 'core/contracts' },
       adaptive: { enabled: true },
       ownership: { enabled: true },
       ui_spec: {},
@@ -228,6 +319,7 @@ test('W2 (2): .spina/spina.toml auto-discovery, root priority, --config override
     assert.equal(okSub.config.ownership.capabilities_dir, 'core/contracts/capabilities');
     assert.equal(okSub.config.ownership.routes_file, 'core/contracts/routes.json');
     assert.equal(okSub.config.ui_spec.dir, 'core/contracts/ui-spec');
+    assert.equal(validateAndExpandConfig(parseToml(formatSpinaToml(okSub.config))).ok, true);
   } finally {
     fs.rmSync(hub, { recursive: true, force: true });
   }
@@ -292,11 +384,18 @@ test('W2 (3): scoped symlink policy allows worktree-hub root doc symlinks and bl
     assert.equal(isAllowedBenignRepoSymlink(repo, path.join(repo, 'AGENTS.md')), false);
     fs.unlinkSync(path.join(repo, 'AGENTS.md'));
 
-    // (f) Symlinks inside contracts/, generated/, core/, and arbitrary source dirs are strictly rejected.
-    for (const badRel of ['core/contracts/AGENTS.md', 'generated/AGENTS.md', 'core/kernel/AGENTS.md', 'apps/Apple/AGENTS.md', 'docs/AGENTS.md']) {
+    // (f) Symlinks inside contracts/, generated/, core/, and arbitrary source dirs are strictly rejected (even using otherwise-valid relative targets!).
+    for (const [badRel, relLink] of [
+      ['docs/AGENTS.md', '../AGENTS.md'],
+      ['generated/AGENTS.md', '../AGENTS.md'],
+      ['core/contracts/AGENTS.md', '../../AGENTS.md'],
+      ['core/kernel/AGENTS.md', '../../AGENTS.md'],
+      ['apps/Apple/AGENTS.md', '../../AGENTS.md'],
+    ]) {
       const full = path.join(repo, badRel);
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.symlinkSync(path.join(hub, 'AGENTS.md'), full);
+      fs.symlinkSync(relLink, full);
+      assert.equal(isAllowedBenignRepoSymlink(repo, full), false, `expected relative nested symlink rejection for ${badRel}`);
       const r = runCheck(repo, { mode: 'dev', only: ['INV_SPINA_CLEAN_GEN'], skipEvidence: true });
       assert.equal(r.ok, false, `expected symlink rejection for ${badRel}`);
       fs.unlinkSync(full);
@@ -397,7 +496,7 @@ test('W2 (4): externalized secret metadata drives v2 catalogs and companion .met
   }
 });
 
-test('W2 (5): compact literal-policy validates v1/v2, compacts bloated v1 >5x, prunes dead entries, and integrates with spina check', () => {
+test('W2 (5): compact literal-policy validates v1/v2, compacts bloated v1 (>3x on tiny fixture, 9.5x on dot-codices-im), prunes dead entries, and integrates with spina check', () => {
   const repo = mkTmp('spina-w2-lp-');
   try {
     seedDotSpinaRepo(repo);
@@ -443,7 +542,7 @@ test('W2 (5): compact literal-policy validates v1/v2, compacts bloated v1 >5x, p
     assert.equal(comp.policy.schema_version, 2);
     assert.equal(Object.hasOwn(comp.policy.reasons, 'staleReason'), false);
     const v2Text = formatCompactLiteralPolicy(comp.policy);
-    assert.ok(v2Text.split('\n').length * 3 < v1Pretty.split('\n').length, `expected significant compaction: v1=${v1Pretty.split('\n').length} v2=${v2Text.split('\n').length}`);
+    assert.ok(v2Text.split('\n').length * 3 < v1Pretty.split('\n').length, `expected >3x compaction on tiny fixture: v1=${v1Pretty.split('\n').length} v2=${v2Text.split('\n').length}`);
     // Duplicate (BoundedEventMailbox, number, 1, identity) merged count 1 + 2 = 3.
     assert.deepEqual(comp.policy.sites['apps/Apple/BoundedMailbox.swift'].find((r) => r[2] === '1'), ['BoundedEventMailbox', 'number', '1', 'identity', 3]);
 
@@ -464,13 +563,35 @@ test('W2 (5): compact literal-policy validates v1/v2, compacts bloated v1 >5x, p
     assert.equal(pruned.pruned.sites.length, 1);
     assert.equal(pruned.pruned.sites[0].symbol, 'RemovedSymbol');
 
-    // Negative controls on validateLiteralPolicy.
-    assert.equal(validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, rules: [{ id: 'bad', kind: 'number', values: ['1'], reason: 'ok', scope: '**' }], sites: {} }).ok, false);
-    assert.equal(validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, rules: [{ id: 'bad', kind: 'number', values: ['1'], reason: 'ok' }], sites: {} }).ok, false);
-    assert.equal(validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, sites: { '../escape.swift': [['S', 'number', '1', 'ok']] } }).ok, false);
-    assert.equal(validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, sites: { 'apps/Apple/BoundedMailbox.swift': [['S', 'number', '1', 'unknownReason']] } }).ok, false);
+    // pruneLiteralPolicy with keepHashes=true preserves distinct occurrence hashes, and rejects numeric substring false-keep ("12" inside "512").
+    const hashedDoc = {
+      reasons: { boundary: 'Data validation, transport, storage, cache or resource bound.' },
+      sites: {
+        'apps/Apple/BoundedMailbox.swift': [
+          ['BoundedEventMailbox', 'number', '512', 'aaaabbbbccccddddeeee1111', 1, 'boundary'],
+          ['BoundedEventMailbox', 'number', '512', 'aaaabbbbccccddddeeee2222', 1, 'boundary'],
+          ['BoundedEventMailbox', 'number', '12', 'aaaabbbbccccddddeeee3333', 1, 'boundary'],
+        ],
+      },
+    };
+    const hashedPruned = pruneLiteralPolicy(repo, hashedDoc, { keepHashes: true });
+    assert.equal(hashedPruned.ok, true, hashedPruned.errors.join('\n'));
+    const keptRows = hashedPruned.policy.sites['apps/Apple/BoundedMailbox.swift'];
+    assert.equal(keptRows.length, 2, 'distinct occurrence hashes for 512 must be preserved; stale 12 inside 512 must be pruned');
+    assert.deepEqual(keptRows.map((r) => r[5]).sort(), ['aaaabbbbccccddddeeee1111', 'aaaabbbbccccddddeeee2222']);
+    assert.equal(hashedPruned.pruned.sites[0].value, '12');
 
-    // CLI check/compact/prune end-to-end + --out escape rejection + spina check integration.
+    // Negative controls on validateLiteralPolicy with exact error assertions.
+    const nc1 = validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, rules: [{ id: 'bad', kind: 'number', values: ['1'], reason: 'ok', scope: '**' }], sites: {} });
+    assert.equal(nc1.ok, false); assert.match(nc1.errors.join('\n'), /scope invalid/i);
+    const nc2 = validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, rules: [{ id: 'bad', kind: 'number', values: ['1'], reason: 'ok' }], sites: {} });
+    assert.equal(nc2.ok, false); assert.match(nc2.errors.join('\n'), /explicit "scope" glob or "files" list/i);
+    const nc3 = validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, sites: { '../escape.swift': [['S', 'number', '1', 'ok']] } });
+    assert.equal(nc3.ok, false); assert.match(nc3.errors.join('\n'), /safe repo-relative file path/i);
+    const nc4 = validateLiteralPolicy({ schema_version: 2, reasons: { ok: 'Valid reason desc.' }, sites: { 'apps/Apple/BoundedMailbox.swift': [['S', 'number', '1', 'unknownReason']] } });
+    assert.equal(nc4.ok, false); assert.match(nc4.errors.join('\n'), /unknownReason.*not declared in reasons/i);
+
+    // CLI check/compact/prune end-to-end + --out escape rejection (verifying nothing written!) + spina check integration.
     const cliCheck = runCli(['literal-policy', 'check', '--dir', repo, '--json']);
     assert.equal(cliCheck.status, 0, cliCheck.stdout + cliCheck.stderr);
     assert.equal(JSON.parse(cliCheck.stdout).schema_version, 1);
@@ -479,8 +600,10 @@ test('W2 (5): compact literal-policy validates v1/v2, compacts bloated v1 >5x, p
     assert.equal(cliPrune.status, 0, cliPrune.stdout + cliPrune.stderr);
     assert.equal(fs.existsSync(path.join(repo, '.spina/literal-policy.json')), true);
 
+    const escapeAbs = path.resolve(repo, '../escape.json');
     const cliEsc = runCli(['literal-policy', 'compact', '--dir', repo, '--out', '../escape.json', '--write', '--json']);
     assert.equal(cliEsc.status, 1);
+    assert.equal(fs.existsSync(escapeAbs), false);
 
     // Opt-in spina check validates .spina/literal-policy.json cleanly when valid, fails closed when corrupted.
     assert.equal(runCheck(repo, { mode: 'dev', only: ['INV_SINGLE_TOKEN_SOT'], skipEvidence: true }).ok, true);

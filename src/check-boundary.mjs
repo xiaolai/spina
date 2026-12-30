@@ -525,6 +525,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   }
   const compiled = [];
   let skippedDisplayOnly = 0;
+  let v1CompatRulesUsed = 0;
   for (const p of rawPatterns) {
     let pat = typeof p === 'string' ? p : p?.pattern || p?.regex;
     const name = typeof p === 'string' ? 'secret' : p?.name || p?.id || 'secret';
@@ -566,9 +567,9 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     const compMeta = hasCompMeta ? (validateRuleMeta(companionMetaMap[name], `secret_patterns.meta.json.${name}`, errors) ?? {}) : {};
     const catMeta = hasCatMeta ? (validateRuleMeta(catalogMetaMap[name], `secret_patterns.json.metadata.${name}`, errors) ?? {}) : {};
     const inlineMeta = hasInlineMeta ? (validateRuleMeta(inlineRaw, `secret_patterns.json[${name}]`, errors) ?? {}) : {};
-    const baseMeta = (allowV1Compat && !hasInlineMeta && !hasCatMeta && !hasCompMeta && Object.hasOwn(LEGACY_V1_RULE_META, name))
-      ? LEGACY_V1_RULE_META[name]
-      : {};
+    const usingV1Compat = allowV1Compat && !hasInlineMeta && !hasCatMeta && !hasCompMeta && Object.hasOwn(LEGACY_V1_RULE_META, name);
+    const baseMeta = usingV1Compat ? LEGACY_V1_RULE_META[name] : {};
+    if (usingV1Compat) v1CompatRulesUsed++;
     const meta = { ...baseMeta, ...compMeta, ...catMeta, ...inlineMeta };
 
     if (meta.display_only === true) {
@@ -592,6 +593,9 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     } catch (err) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): failed to compile pattern "${name}": ${err.message}`);
     }
+  }
+  if (v1CompatRulesUsed > 0) {
+    warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): deprecated v1 compat metadata active for ${v1CompatRulesUsed} rule(s); migrate secret_patterns.json to version 2 with inline rule metadata or secret_patterns.meta.json`);
   }
   if (compiled.length === 0 && skippedDisplayOnly === 0) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): zero compiled patterns in secret_patterns.json');

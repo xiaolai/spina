@@ -1120,11 +1120,12 @@ export function formatSpinaToml(config) {
       if (typeof t.timeout_sec === 'number' && t.timeout_sec !== 300) lines.push(`timeout_sec = ${t.timeout_sec}`);
     }
   }
+  const explicitPathSet = Array.isArray(config._explicitPathKeys) ? new Set(config._explicitPathKeys) : null;
   const customPaths = config.paths
     ? Object.entries(config.paths).filter(([k, v]) => (
       k === 'contracts' ? (config._hasContractsPath || v !== DEFAULT_CONTRACTS_DIR)
         : k === 'lock_file' ? (config._hasLockFilePath || v !== 'spina.lock')
-          : (config._hasPathsSec || v !== DEFAULT_PATHS[k])
+          : (explicitPathSet ? (explicitPathSet.has(k) || v !== DEFAULT_PATHS[k]) : (config._hasPathsSec || v !== DEFAULT_PATHS[k]))
     ))
     : [];
   if (customPaths.length > 0) {

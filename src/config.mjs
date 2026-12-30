@@ -34,6 +34,7 @@ import {
   PATH_KEYS,
   SLA_TIER_DEFAULTS,
   SPINA_SCHEMA_VERSION,
+  managedOutputDirs,
 } from './constants.mjs';
 import { parseToml } from './toml.mjs';
 import { assertNoSymlinkEscape } from './hash.mjs';
@@ -472,6 +473,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     }
   }
   const resolvedPaths = { ...DEFAULT_PATHS };
+  const explicitPathKeys = new Set();
   let contractsDir = DEFAULT_CONTRACTS_DIR;
   let lockFile = DEFAULT_LOCK_FILE;
   let hasContractsPath = false;
@@ -493,6 +495,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       } else {
         contractsDir = v;
         hasContractsPath = true;
+        explicitPathKeys.add('contracts');
       }
     }
     if (Object.hasOwn(pathsRaw, 'lock_file')) {
@@ -504,6 +507,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       } else {
         lockFile = v;
         hasLockFilePath = true;
+        explicitPathKeys.add('lock_file');
       }
     }
     const cLowInner = contractsDir.toLowerCase();
@@ -523,6 +527,28 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap paths.lock_file (${JSON.stringify(lockFile)})`);
       } else {
         resolvedPaths[k] = v;
+        explicitPathKeys.add(k);
+      }
+    }
+    // Check default core/platform roots against custom contractsDir & lockFile too so formatSpinaToml round-trips cleanly.
+    for (const [k, defDir] of Object.entries(resolvedPaths)) {
+      if (explicitPathKeys.has(k)) continue;
+      const dLow = defDir.toLowerCase();
+      if (hasContractsPath && (dLow === cLowInner || dLow.startsWith(`${cLowInner}/`) || cLowInner.startsWith(`${dLow}/`))) {
+        errors.push(`paths.contracts (${JSON.stringify(contractsDir)}) overlaps default paths.${k} (${JSON.stringify(defDir)}); set paths.${k} to a non-overlapping directory`);
+      }
+      if (hasLockFilePath && (dLow === lLow || lLow.startsWith(`${dLow}/`))) {
+        errors.push(`paths.lock_file (${JSON.stringify(lockFile)}) overlaps default paths.${k} (${JSON.stringify(defDir)}); set paths.${k} or move lock_file`);
+      }
+    }
+    // Reject lock_file inside any managed output directory (e.g. web/generated/i18n.generated.json or apple/Generated/spina.lock).
+    if (hasLockFilePath) {
+      const mDirs = managedOutputDirs({ paths: resolvedPaths });
+      for (const md of mDirs) {
+        if (lLow.startsWith(md.toLowerCase())) {
+          errors.push(`paths.lock_file (${JSON.stringify(lockFile)}) cannot reside inside managed output directory (${md})`);
+          break;
+        }
       }
     }
     const entries = Object.entries(resolvedPaths);
@@ -1239,6 +1265,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_lockFile', { value: lockFile, configurable: true });
   Object.defineProperty(expanded, '_hasContractsPath', { value: hasContractsPath, configurable: true });
   Object.defineProperty(expanded, '_hasLockFilePath', { value: hasLockFilePath, configurable: true });
+  Object.defineProperty(expanded, '_explicitPathKeys', { value: [...explicitPathKeys], configurable: true });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
@@ -1271,6 +1298,8 @@ export function copyConfigFlags(src, dest, overrides = {}) {
     const val = Object.hasOwn(overrides, key) ? overrides[key] : (src?.[key] ?? def);
     Object.defineProperty(dest, key, { value: val, configurable: true });
   }
+  const epk = Object.hasOwn(overrides, '_explicitPathKeys') ? overrides._explicitPathKeys : (Array.isArray(src?._explicitPathKeys) ? [...src._explicitPathKeys] : []);
+  Object.defineProperty(dest, '_explicitPathKeys', { value: epk, configurable: true });
   return dest;
 }
 
@@ -1308,7 +1337,7 @@ export function resolveConfigPath(repoRoot, explicitConfigPath = null) {
       return { ok: false, found: false, abs, rel: null, error: err.message };
     }
     const rel = path.relative(rootResolved, abs).split(path.sep).join('/');
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
       return { ok: false, found: false, abs, rel: null, error: `Config path escapes repository root: ${explicitConfigPath}` };
     }
     let found = false;

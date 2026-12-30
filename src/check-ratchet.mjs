@@ -136,31 +136,35 @@ function refExists(repoRoot, ref) {
 }
 
 function baseDeclaresRatchetFile(repoRoot, ref, configRel = 'spina.toml') {
-  try {
-    execFileSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ref}:./${configRel}`], { stdio: 'ignore' });
-  } catch (err) {
-    if (err && typeof err.status === 'number' && err.status !== 0) {
-      // Only confirmed missing object authorizes onboarding; probe rev/path explicitly.
-      try {
-        const ls = execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', configRel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-        return ls.length > 0;
-      } catch { return true; }
+  const cands = [...new Set([configRel, 'spina.toml', '.spina/spina.toml'])];
+  for (const rel of cands) {
+    try {
+      execFileSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ref}:./${rel}`], { stdio: 'ignore' });
+    } catch (err) {
+      if (err && typeof err.status === 'number' && err.status !== 0) {
+        try {
+          const ls = execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+          if (ls.length > 0) return true;
+          continue;
+        } catch { return true; }
+      }
+      return true;
     }
-    return true;
+    let text;
+    try {
+      text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${rel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return true;
+    }
+    try {
+      const parsed = parseToml(text);
+      const rf = parsed?.guards?.ratchet_file ?? parsed?.ratchet_file;
+      if (typeof rf === 'string' && rf.trim().length > 0) return true;
+    } catch {
+      return true;
+    }
   }
-  let text;
-  try {
-    text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${configRel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    return true;
-  }
-  try {
-    const parsed = parseToml(text);
-    const rf = parsed?.guards?.ratchet_file ?? parsed?.ratchet_file;
-    return typeof rf === 'string' && rf.trim().length > 0;
-  } catch {
-    return true;
-  }
+  return false;
 }
 
 function readGitRatchetHistory(repoRoot, relPosix) {

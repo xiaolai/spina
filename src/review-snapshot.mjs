@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { SPINA_VERSION } from './constants.mjs';
+import { SPINA_VERSION, contractsDirRel } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runStatus } from './ops.mjs';
@@ -61,8 +61,8 @@ export const CHECK_EXPLAIN = Object.freeze({
   INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
 });
 
-function readVariancesReadOnly(repoRoot) {
-  const rel = 'contracts/variances.json';
+function readVariancesReadOnly(repoRoot, config = null) {
+  const rel = `${contractsDirRel(config)}/variances.json`;
   const abs = path.join(repoRoot, rel);
   try {
     assertNoSymlinkEscape(repoRoot, abs);
@@ -139,21 +139,21 @@ export function buildReviewSnapshot(repoRoot, { mode = 'dev', configPath = null 
     config = cfgRes.config;
     const gs = gitState(repoRoot);
     const ctx = { config, inventory: null, bundle: null, diff: null, ratchet: null, abi: null, adaptiveGuard: null };
-    const check = attachExplanations(runCheck(repoRoot, { mode, _ctx: ctx }));
+    const check = attachExplanations(runCheck(repoRoot, { mode, configPath, _ctx: ctx }));
     if (check.invariants?.INV_ADAPTIVE_NO_DEVICE_HARDCODE?.ok !== undefined && !ctx.adaptiveGuard) {
       // Reuse adaptive invariant findings only when enabled; runAdaptiveStatus caches cleanly otherwise.
       if (config.adaptive?.enabled && Array.isArray(check.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE.findings)) {
         ctx.adaptiveGuard = check.invariants.INV_ADAPTIVE_NO_DEVICE_HARDCODE;
       }
     }
-    const diff = runDiff(repoRoot, { _ctx: ctx });
+    const diff = runDiff(repoRoot, { configPath, _ctx: ctx });
     ctx.diff = diff;
-    const status = runStatus(repoRoot, { _ctx: ctx });
-    const adaptive = runAdaptiveStatus(repoRoot, { _ctx: ctx });
+    const status = runStatus(repoRoot, { configPath, _ctx: ctx });
+    const adaptive = runAdaptiveStatus(repoRoot, { configPath, _ctx: ctx });
     const ratchet = ctx.ratchet ?? ratchetStatus(repoRoot, { configPath });
     ctx.ratchet = ratchet;
-    const doctor = runDoctor(repoRoot, { _ctx: ctx });
-    const variances = readVariancesReadOnly(repoRoot);
+    const doctor = runDoctor(repoRoot, { configPath, _ctx: ctx });
+    const variances = readVariancesReadOnly(repoRoot, config);
 
     const rawBody = {
       schema: REVIEW_SNAPSHOT_SCHEMA,

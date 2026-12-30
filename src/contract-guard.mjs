@@ -1624,7 +1624,7 @@ function hashContractsAtGitRef(repoRoot, ref, env, config = null) {
     if (type !== 'blob') continue;
     const cat = classifyContractDomain(rel, adaptiveRel, cDir);
     if (cat === 0) continue;
-    if (cat === 7 && !isContractPathIncluded(rel, config)) continue;
+    if (cat === 7 && rel !== `${cDir}/coverage.json` && !isContractPathIncluded(rel, config)) continue;
     let buf;
     try {
       buf = execFileSync('git', ['-C', repoRoot, 'cat-file', 'blob', oid], {
@@ -1662,7 +1662,16 @@ function stripGitPrefix(repoRel, gitPrefix) {
 }
 
 function loadConfigAtRef(repoRoot, ref, env, { required = false, configPath = null } = {}) {
-  const cands = configPath ? [configPath.replace(/\\/g, '/')] : ['spina.toml', '.spina/spina.toml'];
+  let cands = ['spina.toml', '.spina/spina.toml'];
+  if (configPath) {
+    const rootResolved = path.resolve(repoRoot);
+    const abs = path.isAbsolute(configPath) ? path.resolve(configPath) : path.resolve(rootResolved, configPath);
+    const normRel = path.relative(rootResolved, abs).split(path.sep).join('/');
+    if (!normRel || normRel === '..' || normRel.startsWith('../') || path.isAbsolute(normRel)) {
+      return { ok: false, missing: false, config: null, errors: [`Config path escapes repository root: ${configPath}`] };
+    }
+    cands = [normRel];
+  }
   for (const rel of cands) {
     const info = isRegularGitBlob(repoRoot, ref, rel, env);
     if (!info.exists) continue;
@@ -1842,6 +1851,7 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     ? `${baseCDir}/adaptive.json`
     : (baseConfig?.adaptive?.contract ?? `${baseCDir}/adaptive.json`);
   const semanticFiles = [];
+  const changedSet = new Set(changedFiles);
   for (const rel of changedFiles) {
     if ((!isUnderContractsDir(rel, config) && (!baseConfig || !isUnderContractsDir(rel, baseConfig))) || rel.toLowerCase().endsWith('.md') || !rel.toLowerCase().endsWith('.json')) continue;
     // Waivers in contracts/variances.json are governed by Exemption 2 (INV_VARIANCE_HONESTY), not Exemption 1.
@@ -1853,7 +1863,17 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
     if (!ownedHead && !ownedBase) continue;
     const baseInfo = isRegularGitBlob(repoRoot, baseSha, rel, env);
     const headInfo = isRegularGitBlob(repoRoot, headSha, rel, env);
-    if (baseInfo.exists && !headInfo.exists) {
+    // When contracts dir moves (e.g. contracts/ -> core/contracts/), pair unchanged files across roots so pure relocations never count as semantic changes.
+    let baseRelForCmp = rel;
+    if (baseCDir !== cDir && !baseInfo.exists && headInfo.regular && rel.startsWith(`${cDir}/`)) {
+      const counterpart = `${baseCDir}/${rel.slice(cDir.length + 1)}`;
+      if (changedSet.has(counterpart)) baseRelForCmp = counterpart;
+    } else if (baseCDir !== cDir && baseInfo.exists && !headInfo.exists && rel.startsWith(`${baseCDir}/`)) {
+      const counterpart = `${cDir}/${rel.slice(baseCDir.length + 1)}`;
+      if (changedSet.has(counterpart) && isRegularGitBlob(repoRoot, headSha, counterpart, env).regular) continue;
+    }
+    const cmpBaseInfo = baseRelForCmp === rel ? baseInfo : isRegularGitBlob(repoRoot, baseSha, baseRelForCmp, env);
+    if (cmpBaseInfo.exists && !headInfo.exists) {
       semanticFiles.push(rel);
       continue;
     }
@@ -1870,13 +1890,13 @@ export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today
       errors.push(`Invalid JSON in ${rel} at ${headSha.slice(0, 12)}: ${err.message}`);
       continue;
     }
-    if (!baseInfo.exists || !baseInfo.regular) {
+    if (!cmpBaseInfo.exists || !cmpBaseInfo.regular) {
       semanticFiles.push(rel);
       continue;
     }
     let baseVal;
     try {
-      baseVal = JSON.parse(readGitBlobText(repoRoot, baseSha, rel, env));
+      baseVal = JSON.parse(readGitBlobText(repoRoot, baseSha, baseRelForCmp, env));
     } catch {
       semanticFiles.push(rel);
       continue;

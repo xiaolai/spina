@@ -269,7 +269,9 @@ export function compactLiteralPolicy(doc, { repoRoot = null, keepHashes = false,
     inputSites += entries.length;
     const merged = new Map();
     for (const e of entries) {
-      const k = `${e.symbol}\0${e.kind}\0${e.value}\0${e.reason}`;
+      const k = keepHashes
+        ? `${e.symbol}\0${e.kind}\0${e.value}\0${e.reason}\0${e.hash ?? ''}`
+        : `${e.symbol}\0${e.kind}\0${e.value}\0${e.reason}`;
       const prev = merged.get(k);
       if (prev) {
         prev.count += e.count;
@@ -360,6 +362,14 @@ function symbolAppearsInText(symbol, text) {
   return new RegExp(`(?<![A-Za-z0-9_])${esc}(?![A-Za-z0-9_])`).test(text);
 }
 
+function valueAppearsInText(kind, value, text) {
+  if (kind === 'number' || kind === 'int' || kind === 'float') {
+    const esc = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![A-Za-z0-9_.])${esc}(?![A-Za-z0-9_.])`).test(text);
+  }
+  return text.includes(value);
+}
+
 /**
  * Prune dead entries from a literal policy against live repository files:
  *   - missing files on disk
@@ -376,6 +386,7 @@ export function pruneLiteralPolicy(repoRoot, doc, { keepHashes = false } = {}) {
   const prunedSites = [];
   const prunedRules = [];
   const prunedReasons = [];
+  const errors = [];
   const keptSites = {};
   const keptRules = [];
   const usedReasons = new Set();
@@ -441,19 +452,24 @@ export function pruneLiteralPolicy(repoRoot, doc, { keepHashes = false } = {}) {
     let text;
     try {
       assertNoSymlinkEscape(repoRoot, abs);
-      if (!fs.lstatSync(abs).isFile()) {
+      const st = fs.lstatSync(abs);
+      if (!st.isFile()) {
         prunedFiles.push(rel);
         continue;
       }
       text = fs.readFileSync(abs, 'utf8');
-    } catch {
-      prunedFiles.push(rel);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        prunedFiles.push(rel);
+        continue;
+      }
+      errors.push(`Failed reading "${rel}" during prune: ${err.message}`);
       continue;
     }
     const alive = [];
     for (const e of entries) {
       const symOk = symbolAppearsInText(e.symbol, text);
-      const valOk = text.includes(e.value);
+      const valOk = valueAppearsInText(e.kind, e.value, text);
       if (symOk && valOk) {
         alive.push(e);
         usedReasons.add(e.reason);
@@ -463,6 +479,9 @@ export function pruneLiteralPolicy(repoRoot, doc, { keepHashes = false } = {}) {
     }
     if (alive.length > 0) keptSites[rel] = alive;
     else if (entries.length > 0) prunedFiles.push(rel);
+  }
+  if (errors.length > 0) {
+    return { ok: false, errors, policy: null, pruned: null };
   }
 
   const keptReasons = {};
@@ -608,7 +627,7 @@ export function runLiteralPolicy(repoRoot, config, { action, policyPath = null, 
   const targetRel = outPath ?? loc.rel;
   const targetAbs = path.isAbsolute(targetRel) ? path.resolve(targetRel) : path.resolve(repoRoot, targetRel);
   const relOut = path.relative(path.resolve(repoRoot), targetAbs).split(path.sep).join('/');
-  if (!relOut || relOut.startsWith('..') || path.isAbsolute(relOut)) {
+  if (!relOut || relOut === '..' || relOut.startsWith('../') || path.isAbsolute(relOut)) {
     return { ok: false, action, path: loc.rel, errors: [`Output path escapes repository root: ${targetRel}`] };
   }
   if (write && !dryRun) {

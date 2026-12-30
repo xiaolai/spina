@@ -221,10 +221,43 @@ export function buildAllArtifacts(repoRoot, config) {
   return { outputs, lockObj, lockContent: JSON.stringify(lockObj, null, 2) + '\n', contractSha256, docsSha256, domains, existingLock, previousGeneratedMap, previousPaths };
 }
 
+function isOwnedLockFile(abs, lockRel) {
+  let st;
+  try {
+    st = fs.lstatSync(abs);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { owned: true };
+    return { owned: false, reason: `cannot stat ${lockRel}: ${err.message}` };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { owned: false, reason: `${lockRel} is not a regular file` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  } catch (err) {
+    return { owned: false, reason: `refusing to overwrite unowned existing file "${lockRel}" (invalid JSON: ${err.message})` };
+  }
+  if (!isPlainObject(parsed) || !Number.isInteger(parsed.lock_schema_version) || !isPlainObject(parsed.generated) || typeof parsed.contract_sha256 !== 'string') {
+    return { owned: false, reason: `refusing to overwrite unowned existing file "${lockRel}" (not a Spina lockfile)` };
+  }
+  return { owned: true };
+}
+
 export function runGen(repoRoot, { check = false, configPath = null } = {}) {
   const cfgResult = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors, written: [], drifted: [] };
   const lockRel = lockFileRel(cfgResult.config);
+
+  if (!check) {
+    try {
+      const lockAbsPre = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, lockRel));
+      const lockOwn = isOwnedLockFile(lockAbsPre, lockRel);
+      if (!lockOwn.owned) return { ok: false, errors: [lockOwn.reason], written: [], drifted: [] };
+    } catch (err) {
+      return { ok: false, errors: [err.message], written: [], drifted: [] };
+    }
+  }
 
   let bundle;
   try {

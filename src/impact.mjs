@@ -28,6 +28,7 @@ import { resolveSurfaceRoots } from './ownership.mjs';
 import {
   classifyContractDomain,
   cmpCodeUnit,
+  assertNoSymlinkEscape,
   isAbiSurfaceIgnored,
   isContractPathIncluded,
 } from './hash.mjs';
@@ -46,12 +47,27 @@ function stripGitPrefix(repoRel, gitPrefix) {
   return null;
 }
 
+function normalizeRepoRelConfigPath(repoRoot, configPath) {
+  const rootResolved = path.resolve(repoRoot);
+  const abs = path.isAbsolute(configPath) ? path.resolve(configPath) : path.resolve(rootResolved, configPath);
+  const rel = path.relative(rootResolved, abs).split(path.sep).join('/');
+  if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+    return { ok: false, rel: null, error: `Config path escapes repository root: ${configPath}` };
+  }
+  return { ok: true, rel, error: null };
+}
+
 function loadConfigForImpact(repoRoot, headSha, includeWorkingTree, env, configPath = null) {
   if (includeWorkingTree) {
     const res = loadSpinaConfig(repoRoot, { configPath });
     return { ...res, useWorkingTree: true };
   }
-  const cands = configPath ? [configPath.replace(/\\/g, '/')] : ['spina.toml', '.spina/spina.toml'];
+  let cands = ['spina.toml', '.spina/spina.toml'];
+  if (configPath) {
+    const norm = normalizeRepoRelConfigPath(repoRoot, configPath);
+    if (!norm.ok) return { ok: false, errors: [norm.error], config: null, useWorkingTree: false };
+    cands = [norm.rel];
+  }
   for (const rel of cands) {
     const blob = readGitBlob(repoRoot, headSha, rel, env);
     if (!blob.exists) continue;
@@ -141,6 +157,7 @@ function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env, con
   if (useWorkingTree) {
     const abs = path.join(repoRoot, varRel);
     try {
+      assertNoSymlinkEscape(repoRoot, abs);
       if (!fs.existsSync(abs)) return { files: new Set(), invalid: false };
       text = fs.readFileSync(abs, 'utf8');
     } catch {
@@ -172,6 +189,7 @@ function loadPrebuiltArtifactPaths(repoRoot, headSha, useWorkingTree, env, confi
   if (useWorkingTree) {
     const abs = path.join(repoRoot, lockRel);
     try {
+      assertNoSymlinkEscape(repoRoot, abs);
       if (!fs.existsSync(abs)) return { files: new Set(), invalid: false };
       text = fs.readFileSync(abs, 'utf8');
     } catch {
@@ -428,7 +446,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       }
     }
 
-    if (rel === cfgRel) {
+    if (rel === cfgRel || rel === 'spina.toml' || rel === '.spina/spina.toml') {
       changedDomains.add('config');
       addAllPlatforms();
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');

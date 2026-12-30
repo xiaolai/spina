@@ -559,12 +559,12 @@ function main() {
     });
     return;
   }
-  if (fullCmd === 'gate install-hooks') { const res = installHooks(dir, { preCommit: Boolean(opts.preCommit), prePush: Boolean(opts.prePush) }); emit(fullCmd, opts, res, () => console.log(`OK installed hooks: ${res.installed.join(', ')}`)); return; }
-  if (fullCmd === 'gate init-ci') { const res = initCi(dir, { provider: opts.provider ?? 'github' }); emit(fullCmd, opts, res, () => console.log(`OK initialized ${res.provider} CI: ${res.path}`)); return; }
+  if (fullCmd === 'gate install-hooks') { const res = installHooks(dir, { preCommit: Boolean(opts.preCommit), prePush: Boolean(opts.prePush), configPath }); emit(fullCmd, opts, res, () => console.log(`OK installed hooks: ${res.installed.join(', ')}`)); return; }
+  if (fullCmd === 'gate init-ci') { const res = initCi(dir, { provider: opts.provider ?? 'github', configPath }); emit(fullCmd, opts, res, () => console.log(`OK initialized ${res.provider} CI: ${res.path}`)); return; }
   if (fullCmd === 'ledger') {
     const limit = opts.limit !== undefined ? Number(opts.limit) : 20;
     if (!Number.isInteger(limit) || limit <= 0) { failUsage('--limit must be a positive integer', opts.json); return; }
-    const res = readLedger(dir, { limit });
+    const res = readLedger(dir, { limit, configPath });
     emit(fullCmd, opts, res, () => { for (const ev of res.events) console.log(`${ev.sha.slice(0, 8)} ${ev.date.slice(0, 10)} spina=${ev.spina_version ?? '-'} ${ev.subject}`); });
     return;
   }
