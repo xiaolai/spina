@@ -1051,7 +1051,7 @@ function gitIsIgnoredNoIndex(repoRoot, rel, env) {
  * Evaluate `INV_HERMETIC_GATE`: reject gitignored/untracked/missing/symlinked
  * baseline files referenced by `.legion/verification.yaml` or `[evidence_targets]`.
  */
-export function checkHermeticGate(repoRoot, config) {
+export function checkHermeticGate(repoRoot, config, { enforce = true } = {}) {
   const yamlRel = '.legion/verification.yaml';
   const yamlAbs = path.join(repoRoot, yamlRel);
   const hasEvidenceTargets = Boolean(config?.evidence_targets && Object.keys(config.evidence_targets).length > 0);
@@ -1179,6 +1179,17 @@ export function checkHermeticGate(repoRoot, config) {
   }
 
   const ok = errors.length === 0;
+  if (!ok && !enforce) {
+    return {
+      invariant: 'INV_HERMETIC_GATE',
+      ok: true,
+      verdict: 'UNPROVISIONED',
+      checked_refs: seen.size,
+      violations,
+      errors: [],
+      warnings: errors,
+    };
+  }
   return {
     invariant: 'INV_HERMETIC_GATE',
     ok,

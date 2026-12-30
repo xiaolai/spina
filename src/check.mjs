@@ -236,8 +236,12 @@ export function runCheck(repoRoot, {
   const proofDiffBoundedRes = need('INV_PROOF_DIFF_BOUNDED')
     ? checkProofDiffBounded(repoRoot, config, { base, head, includeWorkingTree: includeWT })
     : skipResult('INV_PROOF_DIFF_BOUNDED');
+  const hermeticEnforce = Boolean(config.proofs?.enabled)
+    || Boolean(config.evidence?.strict)
+    || mode === 'release'
+    || Boolean(onlySet?.has('INV_HERMETIC_GATE'));
   const hermeticGateRes = need('INV_HERMETIC_GATE')
-    ? checkHermeticGate(repoRoot, config)
+    ? checkHermeticGate(repoRoot, config, { enforce: hermeticEnforce })
     : skipResult('INV_HERMETIC_GATE');
 
   const invariantResults = {

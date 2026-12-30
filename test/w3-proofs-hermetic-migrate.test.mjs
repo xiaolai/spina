@@ -536,6 +536,14 @@ test('W3 (4): INV_HERMETIC_GATE rejects gitignored/untracked/missing/symlinked b
     assert.equal(symYamlRes.ok, false);
     assert.equal(symYamlRes.violations[0].verdict_code, 1);
 
+    // Opt-in compatibility: enforce=false surfaces UNPROVISIONED warnings on gitignored baselines without breaking unmodified 0.5.x/0.6.x dev checks.
+    fs.rmSync(path.join(root, '.legion/verification.yaml'));
+    wf(root, '.legion/verification.yaml', 'version: 1\nverifiers:\n  bad_gate:\n    command: "node scripts/gate.mjs --baseline .legion/local-baseline.json"\n');
+    const warnOnly = checkHermeticGate(root, cfg, { enforce: false });
+    assert.equal(warnOnly.ok, true);
+    assert.equal(warnOnly.verdict, 'UNPROVISIONED');
+    assert.ok(warnOnly.warnings.length > 0);
+
     // Direct Rattle verdict edge check: symlink escape overrides ephemeral exemption.
     assert.equal(hermeticGateVerdict(1, 0, 1, 1, 1), 1);
     assert.equal(hermeticGateVerdict(0, 1, 0, 1, 0), 0);
