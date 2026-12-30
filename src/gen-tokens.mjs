@@ -353,7 +353,7 @@ export function generateTokens(config, tokensDoc, tokensSha256, options = {}) {
       seenGtk.add(name);
       return `@define-color ${name} ${parseHexColor(v, `color.dark.${k}`)};`;
     });
-    const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ...renderCssVars(parsed, appPrefix, { ...cssOpts, darkWindowSelector: `window.${appPrefix}-dark` })].join('\n');
+    const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ''].join('\n');
     outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
   }
   if (platforms.has('web')) {
@@ -1073,7 +1073,7 @@ function generateExtendedTokens(config, tokensDoc, tokensSha256, options = {}) {
       seenGtk.add(name);
       return `@define-color ${name} ${c.css};`;
     });
-    const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ...renderExtendedCssVars(parsed, appPrefix, { darkWindowSelector: `window.${appPrefix}-dark` })].join('\n');
+    const gtk = [generatedBanner(tokensSha256, 'css', 'tokens'), ...lightLines, ...darkLines, ''].join('\n');
     outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
   }
   if (platforms.has('web')) {

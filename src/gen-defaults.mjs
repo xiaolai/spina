@@ -177,6 +177,16 @@ function fmtVal(lang, type, val) {
   return escapeTargetString(val, lang);
 }
 
+function renderGoDefaults(entries, banner) {
+  return [
+    banner,
+    'package generated',
+    '',
+    ...entries.map((e) => `${e.defaultValue === null ? 'var' : 'const'} Default${toPascal(e.key)} ${fmtType('go', e)} = ${fmtVal('go', e.type, e.defaultValue)} // owner: ${e.owner}`),
+    '',
+  ].join('\n');
+}
+
 export function generateDefaults(config, schemaDoc, schemaSha256) {
   const entries = validateSchemaDoc(schemaDoc);
   const banner = generatedBanner(schemaSha256, 'slash', 'schema');
@@ -192,7 +202,7 @@ export function generateDefaults(config, schemaDoc, schemaSha256) {
   } else {
     outputs.push({
       relPath: `${p.daemon}/internal/generated/defaults_gen.go`,
-      content: [banner, 'package generated', '', ...entries.map((e) => `${e.defaultValue === null ? 'var' : 'const'} Default${toPascal(e.key)} ${fmtType('go', e)} = ${fmtVal('go', e.type, e.defaultValue)} // owner: ${e.owner}`), ''].join('\n'),
+      content: renderGoDefaults(entries, banner),
     });
   }
   if (platforms.has('macos') || platforms.has('ios')) {
@@ -230,6 +240,11 @@ export function generateDefaults(config, schemaDoc, schemaSha256) {
       outputs.push({
         relPath: `${p.linux}/generated/spina-defaults.generated.ts`,
         content: [banner, 'export const SPINA_DEFAULTS = {', ...entries.map((e) => `  ${toCamel(e.key)}: ${fmtVal('ts', e.type, e.defaultValue)}, // owner: ${e.owner}`), '} as const;', ''].join('\n'),
+      });
+    } else if (linuxTarget === 'go') {
+      outputs.push({
+        relPath: `${p.linux}/generated/spina_defaults.go`,
+        content: renderGoDefaults(entries, banner),
       });
     }
   }

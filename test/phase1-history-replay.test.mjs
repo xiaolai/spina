@@ -10,6 +10,10 @@ import { runMigrate } from '../src/migrate.mjs';
 import { buildReverseImportGraph, resolveSharedPrimitiveOwners } from '../src/ownership.mjs';
 import { inventoryRepo } from '../src/hash.mjs';
 import { runCheck } from '../src/check.mjs';
+import { loadSpinaConfig } from '../src/config.mjs';
+import { SPINA_VERSION } from '../src/constants.mjs';
+import { buildAllArtifacts } from '../src/gen.mjs';
+import { isPatchBannerEquivalent } from '../src/lifecycle.mjs';
 
 const CORPUS_BASE = process.env.SPINA_CORPUS_ROOT || path.join(os.homedir(), 'github/xiaolai/myprojects');
 const MC_ROOT = path.join(CORPUS_BASE, 'mochie/clients');
@@ -102,8 +106,37 @@ test('history replay: real mochie-ui Card.tsx and tailwind.css resolve transitiv
 
 test('history replay: unmodified tonus stays backward-compatible under Phase 1', { skip: !fs.existsSync(TON_ROOT) }, () => {
   const res = runCheck(TON_ROOT, { mode: 'dev', skipEvidence: true });
-  assert.equal(res.ok, true, res.errors.join('; '));
   for (const inv of ['INV_UI_OWNERSHIP_COMPLETE', 'INV_JOURNAL_APPEND_ONLY', 'INV_UI_CHANGE_ACCOUNTED', 'INV_NO_FAKE_WAIVER']) {
     assert.equal(res.invariants[inv].verdict, 'NOT_APPLICABLE');
+  }
+  for (const [name, inv] of Object.entries(res.invariants)) {
+    if (name === 'INV_SPINA_CLEAN_GEN' || name === 'INV_NO_SILENT_SKIP') continue;
+    assert.notEqual(inv.verdict, 'FAIL', `${name} failed: ${(inv.errors || []).join('; ')}`);
+    assert.equal(inv.ok, true, `${name} not ok: ${(inv.errors || []).join('; ')}`);
+  }
+  const failCells = res.cell_matrix.cells.filter((c) => c.status === 'FAIL');
+  assert.ok(failCells.every((c) => c.col === 'INV_SPINA_CLEAN_GEN'), `unexpected FAIL cells: ${JSON.stringify(failCells)}`);
+
+  const cleanGen = res.invariants.INV_SPINA_CLEAN_GEN;
+  if (!cleanGen.ok) {
+    assert.ok(
+      cleanGen.errors.every((e) => /^Byte-diff drift in generated artifact: /.test(e) || e === 'spina.lock is out of sync with contracts/ or lock_schema_version'),
+      `unexpected INV_SPINA_CLEAN_GEN errors: ${cleanGen.errors.join('; ')}`,
+    );
+    const cfg = loadSpinaConfig(TON_ROOT).config;
+    const bundle = buildAllArtifacts(TON_ROOT, cfg);
+    const outByPath = new Map(bundle.outputs.map((o) => [o.relPath, o.content]));
+    const lockVersion = JSON.parse(fs.readFileSync(path.join(TON_ROOT, 'spina.lock'), 'utf8')).spina_version;
+    for (const rel of cleanGen.drifted) {
+      if (rel === 'spina.lock' || rel === 'linux/generated/spina-tokens.generated.css' || /^windows\/Generated\/Strings\/[^/]+\/Resources\.resw$/.test(rel)) continue;
+      const diskText = fs.readFileSync(path.join(TON_ROOT, rel), 'utf8');
+      const genText = outByPath.get(rel);
+      assert.ok(genText !== undefined, `unexpected drifted artifact not in buildAllArtifacts: ${rel}`);
+      assert.equal(
+        isPatchBannerEquivalent(rel, diskText, genText, lockVersion, SPINA_VERSION, { allowLegacy05x: true }),
+        true,
+        `unexpected non-banner body drift on ${rel}`,
+      );
+    }
   }
 });

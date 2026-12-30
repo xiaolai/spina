@@ -82,7 +82,7 @@ export const ALLOWED_TIMELINE_DIFFS = Object.freeze(['none', 'vector-diff']);
 export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'dtcg-extended', 'none']);
 export const ALLOWED_I18N = Object.freeze(['json', 'none']);
 export const ALLOWED_SCHEMAS = Object.freeze(['json-lossless', 'protobuf']);
-export const ALLOWED_LINUX_TARGETS = Object.freeze(['rust', 'ts', 'none']);
+export const ALLOWED_LINUX_TARGETS = Object.freeze(['rust', 'ts', 'go', 'none']);
 export const CONTRACT_DOMAINS = Object.freeze([
   'tokens',
   'i18n',
@@ -181,7 +181,7 @@ export const FORBIDDEN_TIER2_TOKEN_PREFIXES = Object.freeze([
 ]);
 
 /** Canonical managed output path patterns (never bare basenames — Task #3095 P0). */
-export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|spina-(?:defaults|adaptive|kernel-bridge)\.generated\.ts|po\/(?:[a-zA-Z0-9-]+\.po|embed\.go))|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|tui\/generated\/spina_tokens\.go|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
+export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|spina_(?:defaults|kernel_bridge)\.go|spina-(?:defaults|adaptive|kernel-bridge)\.generated\.ts|po\/(?:[a-zA-Z0-9-]+\.po|embed\.go))|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|tui\/generated\/spina_tokens\.go|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
 
 /** Map a generated output repo-relative path to its owning contract domain. */
 export function artifactDomainKey(relPath) {
@@ -201,6 +201,7 @@ export function artifactDomainKey(relPath) {
   if (
     base === 'spina_kernel.h' || base.startsWith('SpinaKernelBridge')
     || base === 'spina-kernel-bridge.generated.ts'
+    || base === 'spina_kernel_bridge.go'
     || base === 'ffi-coverage.json' || base === 'ffi-profile.json'
   ) return 'abi';
   if (base.includes('Defaults') || base.includes('defaults')) return 'schema';

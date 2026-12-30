@@ -513,6 +513,60 @@ test('[targets].linux = rust|ts|none controls Linux code emission and updates ge
     assert.equal(runGen(tsDaemon).ok, true);
     const tsDaemonChk = runCheck(tsDaemon, { mode: 'dev' });
     assert.equal(tsDaemonChk.cell_matrix.cells.some((c) => c.axis === 'platform_x_verifier' && c.row === 'linux' && c.status === 'UNPROVISIONED'), false);
+
+    // targets.linux = "go" emits spina_defaults.go + spina_kernel_bridge.go, compiles cleanly in pure Go, and evaluates Linux C-ABI cells honestly
+    const goDir = initGitApp(root, 'linux-go-abi', ['--platforms', 'linux,web']);
+    const schemaPath = path.join(goDir, 'contracts/schema_v1.json');
+    const schemaDoc = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+    schemaDoc.settings.nullable_note = { type: 'string', nullable: true, owner: 'shell', default: null };
+    fs.writeFileSync(schemaPath, JSON.stringify(schemaDoc, null, 2) + '\n');
+    fs.appendFileSync(path.join(goDir, 'spina.toml'), '\n[targets]\nlinux = "go"\n');
+    const gGo = runGen(goDir);
+    assert.equal(gGo.ok, true, JSON.stringify(gGo.errors));
+    assert.equal(fs.existsSync(path.join(goDir, 'linux/generated/spina_defaults.rs')), false);
+    const goDefsPath = path.join(goDir, 'linux/generated/spina_defaults.go');
+    const goBridgePath = path.join(goDir, 'linux/generated/spina_kernel_bridge.go');
+    assert.ok(fs.existsSync(goDefsPath));
+    assert.ok(fs.existsSync(goBridgePath));
+    const goDefsText = fs.readFileSync(goDefsPath, 'utf8');
+    const goBridgeText = fs.readFileSync(goBridgePath, 'utf8');
+    assert.match(goDefsText, /^package generated$/m);
+    assert.match(goDefsText, /var DefaultNullableNote \*string = nil/);
+    assert.match(goBridgeText, /^package generated$/m);
+    assert.doesNotMatch(goBridgeText, /import\s+"C"/);
+    for (const sym of CABI_BYTES_SYMBOLS) assert.ok(goBridgeText.includes(`"${sym}"`), `missing ${sym} in spina_kernel_bridge.go`);
+    const goManifest = JSON.parse(fs.readFileSync(path.join(goDir, 'generated/manifest.json'), 'utf8'));
+    assert.equal(goManifest.outputs.find((o) => o.path === 'linux/generated/spina_defaults.go')?.domain, 'schema');
+    assert.equal(goManifest.outputs.find((o) => o.path === 'linux/generated/spina_kernel_bridge.go')?.domain, 'abi');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(goDir, 'generated/ffi-coverage.json'), 'utf8')).platforms.includes('linux'), true);
+    assert.equal(runGen(goDir, { check: true }).ok, true);
+
+    // Verify generated Go package compiles with `go build` / `go vet` when Go is installed
+    try {
+      execFileSync('which', ['go'], { stdio: 'ignore' });
+      wf(goDir, 'linux/go.mod', 'module example.com/linuxgoabi\n\ngo 1.22\n');
+      execFileSync('go', ['build', './generated'], { cwd: path.join(goDir, 'linux'), stdio: 'pipe' });
+      execFileSync('go', ['vet', './generated'], { cwd: path.join(goDir, 'linux'), stdio: 'pipe' });
+    } catch (err) {
+      if (err?.status !== undefined && err.cmd && String(err.cmd).includes('go ')) throw err;
+    }
+
+    // cell-matrix evaluates Linux C-ABI cells honestly as UNPROVISIONED (DECLARED) until compiled manifest is present, and FAIL if stub is deleted
+    const goChk = runCheck(goDir, { mode: 'dev', toolchains: { linux: true, web: true } });
+    const goLinuxCabiCells = goChk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'linux');
+    assert.equal(goLinuxCabiCells.length, CABI_BYTES_SYMBOLS.length);
+    assert.ok(goLinuxCabiCells.every((c) => c.status === 'UNPROVISIONED' && c.declaration_status === 'DECLARED'));
+
+    fs.rmSync(goBridgePath);
+    const goMissingChk = runCheck(goDir, { mode: 'dev', toolchains: { linux: true, web: true } });
+    assert.ok(goMissingChk.cell_matrix.cells.some((c) => c.axis === 'cabi_x_platform' && c.col === 'linux' && c.status === 'FAIL' && c.declaration_status === 'MISSING'));
+
+    // Real toolchain detection for Go Linux daemon
+    const goDaemon = initGitApp(root, 'linux-go-daemon', ['--archetype', 'daemon', '--platforms', 'linux']);
+    fs.appendFileSync(path.join(goDaemon, 'spina.toml'), '\n[targets]\nlinux = "go"\n');
+    assert.equal(runGen(goDaemon).ok, true);
+    const goDaemonChk = runCheck(goDaemon, { mode: 'dev' });
+    assert.equal(goDaemonChk.cell_matrix.cells.some((c) => c.axis === 'platform_x_verifier' && c.row === 'linux' && c.status === 'UNPROVISIONED'), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

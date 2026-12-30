@@ -18,7 +18,7 @@ const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const XML_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/u;
 
 const extractPlaceholders = (str) => [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort();
-const extractPrintfSpecs = (str) => [...str.replace(/%%/g, '').matchAll(/%(?:\d+\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp]/g)].map((m) => m[0]).sort();
+const extractPrintfSpecs = (str) => [...str.replace(/%%/g, '').matchAll(/%(?:\d+\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp@]/g)].map((m) => m[0]).sort();
 
 const PLURAL_CATEGORIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
 const LEAF_FIELDS = new Set(['value', 'plural', 'description', '$leaf']);
@@ -276,11 +276,23 @@ function renderAndroidStringsXml(dict, keys, banner) {
   return `<?xml version="1.0" encoding="utf-8"?>\n${banner}\n<resources>\n${rows.join('\n')}\n</resources>\n`;
 }
 
+function printfToDotnet(str) {
+  let idx = 0;
+  return str.replace(
+    /%%|%([1-9]\d*\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaAsScp@]/g,
+    (match, pos) => {
+      if (match === '%%') return '%';
+      if (pos) return `{${Number(pos.slice(0, -1)) - 1}}`;
+      return `{${idx++}}`;
+    },
+  );
+}
+
 function renderResw(dict, keys, banner) {
   const rows = keys.map((k) => {
     const safeKey = xmlEscape(k).replace(/--/g, '&#45;&#45;');
     const note = dict[k].plural ? `\n    <comment>UNSUPPORTED_PLURAL: ${safeKey} plural forms omitted in .resw</comment>` : '';
-    return `  <data name="${xmlEscape(normalizeResourceId(k))}" xml:space="preserve">\n    <value>${xmlEscape(dict[k].value)}</value>${note}\n  </data>`;
+    return `  <data name="${xmlEscape(normalizeResourceId(k))}" xml:space="preserve">\n    <value>${xmlEscape(printfToDotnet(dict[k].value))}</value>${note}\n  </data>`;
   });
   return `<?xml version="1.0" encoding="utf-8"?>\n${banner}\n<root>\n  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>\n  <resheader name="version"><value>2.0</value></resheader>\n${rows.join('\n')}\n</root>\n`;
 }
@@ -374,7 +386,7 @@ function renderWebJson(locales, keys, dicts, i18nSha256) {
   }, null, 2) + '\n';
 }
 
-function goIdentForLocale(loc) {
+export function goIdentForLocale(loc) {
   return String(loc)
     .split(/[^a-zA-Z0-9]+/)
     .filter(Boolean)

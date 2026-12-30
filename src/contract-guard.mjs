@@ -30,6 +30,7 @@ import {
 import { langForPath, maskStrings, stripComments } from './lexer.mjs';
 import { extractJsAstFacts, isDeclarationFile, isJsAstPath } from './js-ast.mjs';
 import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
+import { goIdentForLocale } from './gen-i18n.mjs';
 import {
   findDuplicateJsonKey,
   isPlainObject,
@@ -162,7 +163,7 @@ const POLICY_MAP = Object.freeze({ unprovisioned: 0, warn: 1, enforce: 2 });
 const GENERATED_DIR_RE = /(?:^|\/)[Gg]enerated\//;
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|androidTest|cypress|e2e|integrationTest|uiTest|ohosTest)\//i;
 const TEST_FILE_RE = /(?:\.(?:test|spec|cy|e2e)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_test\.(?:go|rs))$/;
-const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|mts|cts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|toml|po|resw)$/;
+const SCANNABLE_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|java|xml|gradle|kts|ets|ts|mts|cts|tsx|js|jsx|mjs|cjs|css|html|json|json5|cs|xaml|csproj|props|rs|go|toml|po|resw)$/;
 const CODE_LANG_EXT_RE = /\.(?:swift|m|mm|h|hpp|c|cpp|cc|kt|kts|java|gradle|ets|ts|mts|cts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
 const APPLE_CODE_EXT_RE = /\.(?:swift|m|mm|h|hpp)$/;
 const XML_EXT_RE = /\.(?:xml|xaml|html|csproj|props|resw)$/;
@@ -846,8 +847,65 @@ function countAstIdentifiers(ast, names) {
   return total;
 }
 
+function extractGoEmbeds(raw) {
+  const masked = maskStrings(raw, { lang: 'go' });
+  const patterns = [];
+  for (const m of masked.matchAll(/^[ \t]*\/\/go:embed[ \t]+([^\r\n]+)/gm)) {
+    for (const tok of m[1].trim().split(/\s+/)) {
+      if (tok) patterns.push(tok.replace(/^["`]|["`]$/g, ''));
+    }
+  }
+  return patterns;
+}
+
+function extractGoImportEntries(stripped) {
+  const entries = [];
+  for (const bm of stripped.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
+    for (const em of bm[1].matchAll(/(?:^|[;\n])\s*(?:([A-Za-z_][A-Za-z0-9_]*|\.)\s+)?["`]([^"`\n]+)["`]/g)) {
+      const impPath = em[2];
+      const alias = em[1] ?? path.posix.basename(impPath);
+      if (alias !== '_') entries.push({ alias, path: impPath });
+    }
+  }
+  for (const sm of stripped.matchAll(/\bimport\s+(?:([A-Za-z_][A-Za-z0-9_]*|\.)\s+)?["`]([^"`\n]+)["`]/g)) {
+    const impPath = sm[2];
+    const alias = sm[1] ?? path.posix.basename(impPath);
+    if (alias !== '_') entries.push({ alias, path: impPath });
+  }
+  return entries;
+}
+
+function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe) {
+  if (!codeOnly || !goImports?.length) return 0;
+  let total = 0;
+  for (const { alias, path: impPath } of goImports) {
+    if (!pkgPathRe.test(impPath)) continue;
+    if (alias === '.') {
+      for (const m of codeOnly.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+        if (memberRe.test(m[1])) total++;
+      }
+    } else {
+      const rx = new RegExp(`\\b${escapeRe(alias)}\\.([A-Za-z_][A-Za-z0-9_]*)\\b`, 'g');
+      for (const m of codeOnly.matchAll(rx)) {
+        if (memberRe.test(m[1])) total++;
+      }
+    }
+  }
+  return total;
+}
+
+function countGoCssRefs(goEmbeds, lits, cssBase) {
+  const tailRe = new RegExp(`(?:^|\\/)${escapeRe(cssBase)}$`);
+  const embedHits = (goEmbeds ?? []).filter((pat) => tailRe.test(pat) || pat.endsWith('*.css')).length;
+  const litHits = lits.filter((h) => (
+    tailRe.test(h.value)
+    && /(?:ReadFile|Open|OpenFile|LoadFromPath|LoadFromFile|LoadFromResource|LoadFromData|Join|Load\w*|Read\w*)\s*\([^)\n]*$/i.test(h.before)
+  )).length;
+  return embedHits + litHits;
+}
+
 function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
-  const { rel, stripped, codeOnly, lang, lits, ast = null } = fileRec;
+  const { rel, stripped, codeOnly, lang, lits, ast = null, goEmbeds = [], goImports = [] } = fileRec;
   const base = path.posix.basename(relArtifact);
   const typeName = escapeRe(safeTypeName(config.app_name));
   const appPrefix = escapeRe(safeAppPrefix(config.app_name));
@@ -883,6 +941,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     }
     if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-tokens\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
+    if (rel.endsWith('.go')) return countGoCssRefs(goEmbeds, lits, 'spina-tokens.generated.css');
     return 0;
   }
   if (base === 'spina-adaptive.generated.css') {
@@ -895,6 +954,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     }
     if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-adaptive\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-adaptive\.generated\.css$/.test(h.value)).length;
+    if (rel.endsWith('.go')) return countGoCssRefs(goEmbeds, lits, 'spina-adaptive.generated.css');
     return 0;
   }
   if (base === 'Localizable.xcstrings') {
@@ -948,9 +1008,29 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return 0;
   }
   if (base.endsWith('.po')) {
-    return codeOnly && /\.(?:c|cpp|cc|h|hpp|rs)$/.test(rel)
-      ? countRegex(codeOnly, /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(/)
-      : 0;
+    if (codeOnly && /\.(?:c|cpp|cc|h|hpp|rs)$/.test(rel)) {
+      return countRegex(codeOnly, /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(/);
+    }
+    if (rel.endsWith('.go')) {
+      const locIdent = goIdentForLocale(base.slice(0, -3));
+      const embedHit = goEmbeds.filter((pat) => {
+        const pBase = path.posix.basename(pat);
+        return pBase === base || pBase === '*.po' || pat.endsWith('/');
+      }).length;
+      const litHit = lits.filter((h) => (
+        /(?:^|\/)[^/]+\.po$/.test(h.value)
+        && (path.posix.basename(h.value) === base || h.value.endsWith('*.po'))
+        && /(?:ReadFile|Open|OpenFile|LoadFromPath|LoadFromFile|Join|Load\w*|Parse\w*)\s*\([^)\n]*$/i.test(h.before)
+      )).length;
+      const pkgHit = locIdent ? countGoPkgRefs(goImports, codeOnly, /(?:^|\/)generated\/po$/, new RegExp(`^${escapeRe(locIdent)}$`)) : 0;
+      const fnHit = codeOnly ? countRegex(codeOnly, /\b(?:gettext|dgettext|ngettext|dngettext|bindtextdomain)\s*\(|\bgotext\.\w+\s*\(/) : 0;
+      return embedHit + litHit + pkgHit + fnHit;
+    }
+    return 0;
+  }
+  if (base === 'embed.go') {
+    if (!rel.endsWith('.go') || !codeOnly) return 0;
+    return countGoPkgRefs(goImports, codeOnly, /(?:^|\/)generated\/po$/, /^[A-Z][a-zA-Z0-9]*$/);
   }
   if (base === 'i18n.generated.json') {
     return ast ? countAstModuleImports(ast, /(?:^|\/)i18n\.generated\.json$/) : 0;
@@ -964,6 +1044,11 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     return codeOnly ? countRegex(codeOnly, /\bSpinaDefaults\b/) : 0;
   }
   if (base === 'spina_defaults.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_defaults\b/) : 0;
+  if (base === 'spina_defaults.go') {
+    return rel.endsWith('.go')
+      ? countGoPkgRefs(goImports, codeOnly, /(?:^|\/)generated$/, /^Default[A-Z][A-Za-z0-9_]*$/)
+      : 0;
+  }
   if (base === 'spina-defaults.generated.ts') {
     if (!ast) return 0;
     return countAstIdentifiers(ast, SPINA_DEFAULTS_RT)
@@ -984,6 +1069,11 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
     if (!ast) return 0;
     return countAstIdentifiers(ast, SPINA_WEB_BRIDGE_RT)
       + countAstModuleImports(ast, /(?:^|\/)spina-kernel-bridge\.generated(?:\.[cm]?[jt]s)?$/, { runtimeExports: SPINA_WEB_BRIDGE_RT });
+  }
+  if (base === 'spina_kernel_bridge.go') {
+    return rel.endsWith('.go')
+      ? countGoPkgRefs(goImports, codeOnly, /(?:^|\/)generated$/, /^(?:SpinaKernelABIVersion|SpinaKernelSymbols|VerifyABIVersion|SpinaBuf)$/)
+      : 0;
   }
   if (base === 'SpinaAdaptive.generated.ets') {
     if (!ast) return 0;
@@ -1106,7 +1196,9 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       const lits = (lang !== 'toml' && lang !== 'data' && lang !== 'po' && lang !== 'xml' && lang !== 'css')
         ? scanCodeStringLiterals(stripped, lang)
         : [];
-      records.push({ rel, stripped, codeOnly, lang, lits, ast: null });
+      const goEmbeds = rel.endsWith('.go') ? extractGoEmbeds(raw) : [];
+      const goImports = rel.endsWith('.go') ? extractGoImportEntries(stripped) : [];
+      records.push({ rel, stripped, codeOnly, lang, lits, ast: null, goEmbeds, goImports });
     }
     filesByPlatform.set(cacheKey, records);
     return records;

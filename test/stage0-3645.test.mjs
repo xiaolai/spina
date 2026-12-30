@@ -310,3 +310,67 @@ test('Stage 0 (8): spina check --max-errors caps JSON output errors while --full
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Stage 0A (1): .resw converts printf specifiers (%%, %%d, %@, %d, positional, multi-arg, XML-special) to .NET placeholders while preserving %@ in xcstrings and enforcing %@ parity', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'reswfmt', platforms: ['macos', 'windows'] }).ok, true);
+    const enCatalog = {
+      app: {
+        title: 'ReswFmt',
+        pct_only: '100%% ready',
+        pct_literal_d: 'literal %%d stays escaped',
+        obj_and_int: 'User %@ has %d items',
+        positional: '%2$d of %1$@ (%1$lld, %2$.2f)',
+        multi_len: '%ld %lld %lu %llu %.2f %s',
+        xml_special: '<%@> & %d',
+      },
+    };
+    const zhCatalog = {
+      app: {
+        title: 'ReswFmt',
+        pct_only: '100%% 就绪',
+        pct_literal_d: '字面量 %%d',
+        obj_and_int: '用户 %@ 拥有 %d 项',
+        positional: '%1$@ 共 %2$d (%1$lld, %2$.2f)',
+        multi_len: '%ld %lld %lu %llu %.2f %s',
+        xml_special: '<%@> & %d',
+      },
+    };
+    wf(root, 'contracts/i18n/en.json', JSON.stringify(enCatalog, null, 2) + '\n');
+    wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(zhCatalog, null, 2) + '\n');
+    const g = runGen(root);
+    assert.equal(g.ok, true, g.errors.join('\n'));
+
+    const reswEn = fs.readFileSync(path.join(root, 'windows/Generated/Strings/en-US/Resources.resw'), 'utf8');
+    const reswZh = fs.readFileSync(path.join(root, 'windows/Generated/Strings/zh-Hans/Resources.resw'), 'utf8');
+    assert.match(reswEn, /<data name="app_pct_only" xml:space="preserve">\s*<value>100% ready<\/value>/);
+    assert.match(reswEn, /<data name="app_pct_literal_d" xml:space="preserve">\s*<value>literal %d stays escaped<\/value>/);
+    assert.match(reswEn, /<data name="app_obj_and_int" xml:space="preserve">\s*<value>User \{0\} has \{1\} items<\/value>/);
+    assert.match(reswEn, /<data name="app_positional" xml:space="preserve">\s*<value>\{1\} of \{0\} \(\{0\}, \{1\}\)<\/value>/);
+    assert.match(reswZh, /<data name="app_positional" xml:space="preserve">\s*<value>\{0\} 共 \{1\} \(\{0\}, \{1\}\)<\/value>/);
+    assert.match(reswEn, /<data name="app_multi_len" xml:space="preserve">\s*<value>\{0\} \{1\} \{2\} \{3\} \{4\} \{5\}<\/value>/);
+    assert.match(reswEn, /<data name="app_xml_special" xml:space="preserve">\s*<value>&lt;\{0\}&gt; &amp; \{1\}<\/value>/);
+
+    // Swift .xcstrings MUST continue preserving %@ and printf specifiers verbatim.
+    const xcs = JSON.parse(fs.readFileSync(path.join(root, 'apple/Generated/Localizable.xcstrings'), 'utf8'));
+    assert.equal(xcs.strings['app.obj_and_int'].localizations.en.stringUnit.value, 'User %@ has %d items');
+    assert.equal(xcs.strings['app.positional'].localizations.en.stringUnit.value, '%2$d of %1$@ (%1$lld, %2$.2f)');
+
+    // %@ parity mismatch across locales MUST fail closed!
+    const badZh = structuredClone(zhCatalog);
+    badZh.app.obj_and_int = '用户 %s 拥有 %d 项';
+    wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(badZh, null, 2) + '\n');
+    const badGen = runGen(root);
+    assert.equal(badGen.ok, false);
+    assert.match(badGen.errors.join('\n'), /printf specifier mismatch.*%@/);
+
+    badZh.app.obj_and_int = '用户 拥有 %d 项';
+    wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(badZh, null, 2) + '\n');
+    const missingAtGen = runGen(root);
+    assert.equal(missingAtGen.ok, false);
+    assert.match(missingAtGen.errors.join('\n'), /printf specifier mismatch.*%@/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

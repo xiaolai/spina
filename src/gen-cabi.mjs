@@ -149,6 +149,31 @@ function renderWebStub(banner) {
   ].join('\n');
 }
 
+function renderGoStub(banner) {
+  return [
+    banner,
+    '// Pure Go (zero cgo) contract constants & symbol inventory matching core/include/spina_kernel.h.',
+    'package generated',
+    '',
+    `const SpinaKernelABIVersion uint32 = ${CABI_BYTES_ABI_VERSION}`,
+    '',
+    'var SpinaKernelSymbols = []string{',
+    ...CABI_BYTES_SYMBOLS.map((s) => `\t"${s}",`),
+    '}',
+    '',
+    'type SpinaBuf struct {',
+    '\tPtr uintptr',
+    '\tLen uintptr',
+    '\tCap uintptr',
+    '}',
+    '',
+    'func VerifyABIVersion(actual uint32) bool {',
+    '\treturn actual == SpinaKernelABIVersion',
+    '}',
+    '',
+  ].join('\n');
+}
+
 export function generateCabi(config, abiSha256) {
   if (config.archetype !== 'inproc') return [];
   const banner = generatedBanner(abiSha256, 'slash', 'abi');
@@ -203,6 +228,9 @@ export function generateCabi(config, abiSha256) {
   }
   if (platforms.has('linux') && (config.targets?.linux ?? 'rust') === 'ts') {
     outputs.push({ relPath: `${p.linux}/generated/spina-kernel-bridge.generated.ts`, content: renderWebStub(banner) });
+  }
+  if (platforms.has('linux') && (config.targets?.linux ?? 'rust') === 'go') {
+    outputs.push({ relPath: `${p.linux}/generated/spina_kernel_bridge.go`, content: renderGoStub(banner) });
   }
   return outputs;
 }

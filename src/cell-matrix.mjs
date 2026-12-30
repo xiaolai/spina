@@ -376,7 +376,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   const detected = injected ? { map: toolchains, overrideActive: true } : detectToolchains();
   const tc = detected.overrideActive ? detected.map : { ...detected.map };
   if (!detected.overrideActive && (config.targets?.linux ?? 'rust') !== 'rust') {
-    tc.linux = config.targets.linux === 'ts' ? hasBinary('node') : true;
+    tc.linux = config.targets.linux === 'ts' ? hasBinary('node')
+      : config.targets.linux === 'go' ? hasBinary('go')
+        : true;
   }
   const cells = [];
   const errors = [];
@@ -473,16 +475,18 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       abiHashFailed = true;
       errors.push(`INV_NO_SILENT_SKIP: failed hashing contract/core inputs for ABI verification: ${err.message}`);
     }
+    const linuxTarget = config.targets?.linux ?? 'rust';
     const bridgeFiles = {
       macos: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`,
       ios: `${p.apple}/Generated/SpinaKernelBridge.generated.swift`,
       android: `${p.android}/generated/SpinaKernelBridge.generated.kt`,
       harmony: `${p.harmony}/generated/SpinaKernelBridge.generated.ets`,
       windows: `${p.windows}/Generated/SpinaKernelBridge.g.cs`,
-      linux: `${p.linux}/generated/spina-kernel-bridge.generated.ts`,
+      linux: linuxTarget === 'go'
+        ? `${p.linux}/generated/spina_kernel_bridge.go`
+        : `${p.linux}/generated/spina-kernel-bridge.generated.ts`,
       web: `${p.web}/generated/spina-kernel-bridge.generated.ts`,
     };
-    const linuxTarget = config.targets?.linux ?? 'rust';
     for (const sym of CABI_BYTES_SYMBOLS) {
       const hdrProtoRe = CABI_PROTO_RES[sym];
       const stubRe = new RegExp(`["']${sym}["']|\\b${sym}\\s*\\(`);

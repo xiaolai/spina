@@ -856,8 +856,98 @@ test('Regression [WEB-COLOR-SCHEME]: web CSS emits color-scheme: light dark and 
     assert.match(webAdp, /:root\[data-theme="light"\]\s*\{\s*color-scheme:\s*light;\s*\}/);
     assert.match(webAdp, /:root\[data-theme="dark"\]\s*\{\s*color-scheme:\s*dark;\s*\}/);
     assert.match(webAdp, /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{\s*color-scheme:\s*dark;\s*\}\s*\}/);
-    assert.doesNotMatch(gtkTok, /color-scheme|@media/);
+    assert.doesNotMatch(gtkTok, /color-scheme|@media|:root|--/);
+    assert.match(gtkTok, /@define-color\s+css_scheme_app_/);
     assert.doesNotMatch(gtkAdp, /color-scheme|@media/);
+
+    // Verify dtcg-extended GTK 4 CSS also emits pure @define-color with zero :root / -- custom properties, while Web CSS retains :root + -- + color-scheme.
+    const extDir = initGitApp(root, 'css-ext-app', ['--archetype', 'daemon', '--platforms', 'linux,web']);
+    fs.writeFileSync(path.join(extDir, 'spina.toml'), fs.readFileSync(path.join(extDir, 'spina.toml'), 'utf8').replace('tokens = "dtcg"', 'tokens = "dtcg-extended"'));
+    assert.equal(runGen(extDir).ok, true);
+    const extGtkTok = fs.readFileSync(path.join(extDir, 'linux/generated/spina-tokens.generated.css'), 'utf8');
+    const extWebTok = fs.readFileSync(path.join(extDir, 'web/generated/spina-tokens.generated.css'), 'utf8');
+    assert.match(extGtkTok, /^\/\* @generated /);
+    assert.match(extGtkTok, /@define-color\s+css_ext_app_/);
+    assert.doesNotMatch(extGtkTok, /:root|--|color-scheme|@media/);
+    assert.match(extWebTok, /:root\s*\{[^}]*color-scheme:\s*light dark;/);
+    assert.match(extWebTok, /--css-ext-app-/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Regression [STAGE0A-GO-CONSUMPTION]: Go consumption checks spina_defaults.go, spina_kernel_bridge.go, GTK CSS, and embedded .po / embed.go', () => {
+  const root = mkTmp();
+  try {
+    const dir = initGitApp(root, 'go-cons-app', ['--archetype', 'inproc', '--platforms', 'linux']);
+    const baseToml = fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8');
+    wf(dir, 'spina.toml', `${baseToml}\n[targets]\nlinux = "go"\n\n[i18n]\ngo_embed = true\n\n[renderers.linux]\nconsumption_check = "enforce"\n`);
+    assert.equal(runGen(dir).ok, true);
+    const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'))).config;
+
+    // 1. Bare locals, blank imports, comments, and inert strings must NOT satisfy consumption
+    wf(dir, 'linux/main.go', [
+      'package main',
+      'import _ "example.com/go-cons-app/linux/generated"',
+      'import _ "example.com/go-cons-app/linux/generated/po"',
+      '// generated.DefaultTimeoutMs spina-tokens.generated.css en.po embed.go SpinaKernelABIVersion',
+      'const DefaultTimeoutMs = 1',
+      'const inertCSS = "generated/spina-tokens.generated.css"',
+      'const inertPO = "generated/po/en.po"',
+      'func main() { _ = DefaultTimeoutMs; _ = inertCSS; _ = inertPO }',
+    ].join('\n'));
+    const failRes = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(failRes.ok, false);
+    for (const art of [
+      'linux/generated/spina_defaults.go',
+      'linux/generated/spina_kernel_bridge.go',
+      'linux/generated/spina-tokens.generated.css',
+      'linux/generated/po/en.po',
+      'linux/generated/po/embed.go',
+    ]) {
+      assert.ok(failRes.errors.some((e) => e.includes(art)), `expected missing-ref error for ${art}: ${failRes.errors.join('; ')}`);
+    }
+
+    // 2. Consuming only spina_defaults.go does NOT falsely satisfy spina_kernel_bridge.go (and missing zh-Hans.po / adaptive CSS is caught)
+    wf(dir, 'linux/main.go', [
+      'package main',
+      'import (',
+      '  "os"',
+      '  gen "example.com/go-cons-app/linux/generated"',
+      '  "example.com/go-cons-app/linux/generated/po"',
+      ')',
+      '//go:embed generated/spina-tokens.generated.css',
+      'var tokensCSS string',
+      'func main() {',
+      '  _ = gen.DefaultTimeoutMs',
+      '  _ = po.En',
+      '  _ = tokensCSS',
+      '  _, _ = os.ReadFile("generated/spina-tokens.generated.css")',
+      '}',
+    ].join('\n'));
+    const partialRes = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(partialRes.ok, false);
+    assert.equal(partialRes.errors.some((e) => e.includes('spina_defaults.go')), false);
+    assert.equal(partialRes.errors.some((e) => e.includes('spina-tokens.generated.css')), false);
+    assert.equal(partialRes.errors.some((e) => e.includes('po/en.po')), false);
+    assert.equal(partialRes.errors.some((e) => e.includes('po/embed.go')), false);
+    assert.ok(partialRes.errors.some((e) => e.includes('po/zh-Hans.po')));
+    assert.ok(partialRes.errors.some((e) => e.includes('spina-adaptive.generated.css')));
+    assert.ok(partialRes.errors.some((e) => e.includes('spina_kernel_bridge.go')));
+
+    // 3. Full real Go consumption passes in release mode (while _test.go is ignored)
+    wf(dir, 'linux/app_bridge.go', [
+      'package main',
+      'import (',
+      '  "os"',
+      '  "example.com/go-cons-app/linux/generated"',
+      '  "example.com/go-cons-app/linux/generated/po"',
+      ')',
+      'func abiOK(v uint32) bool { _, _ = os.ReadFile("generated/spina-adaptive.generated.css"); _ = po.ZhHans; return generated.VerifyABIVersion(v) }',
+    ].join('\n'));
+    const passRes = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(passRes.ok, true, JSON.stringify(passRes.errors));
+    assert.equal(passRes.verdict, 'PASS');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
