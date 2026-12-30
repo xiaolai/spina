@@ -324,6 +324,12 @@ test('Stage 0A (1): .resw converts printf specifiers (%%, %%d, %@, %d, positiona
         positional: '%2$d of %1$@ (%1$lld, %2$.2f)',
         multi_len: '%ld %lld %lu %llu %.2f %s',
         xml_special: '<%@> & %d',
+        scena_loaded: 'Loaded %d videos from %@%@',
+        scena_vol: 'Vol %d%%',
+        scena_reorder: '%2$@ before %1$d',
+        scena_skipped: 'No MP4/MOV/M4V videos in %@ (%d other video files like MKV/WEBM skipped — Video Wall uses native AVPlayer tiles)%@',
+        mixed_braces: 'Set {x} = %@',
+        named_only: 'User channels live in {path}/Channels/.',
       },
     };
     const zhCatalog = {
@@ -335,6 +341,12 @@ test('Stage 0A (1): .resw converts printf specifiers (%%, %%d, %@, %d, positiona
         positional: '%1$@ 共 %2$d (%1$lld, %2$.2f)',
         multi_len: '%ld %lld %lu %llu %.2f %s',
         xml_special: '<%@> & %d',
+        scena_loaded: '已从 %@%@ 加载 %d 个视频',
+        scena_vol: '音量 %d%%',
+        scena_reorder: '%1$d 之前为 %2$@',
+        scena_skipped: '%@ 中没有 MP4/MOV/M4V 视频（已跳过 %d 个其他视频文件）%@',
+        mixed_braces: '设置 {x} = %@',
+        named_only: '用户频道保存在 {path}/Channels/。',
       },
     };
     wf(root, 'contracts/i18n/en.json', JSON.stringify(enCatalog, null, 2) + '\n');
@@ -351,6 +363,14 @@ test('Stage 0A (1): .resw converts printf specifiers (%%, %%d, %@, %d, positiona
     assert.match(reswZh, /<data name="app_positional" xml:space="preserve">\s*<value>\{0\} 共 \{1\} \(\{0\}, \{1\}\)<\/value>/);
     assert.match(reswEn, /<data name="app_multi_len" xml:space="preserve">\s*<value>\{0\} \{1\} \{2\} \{3\} \{4\} \{5\}<\/value>/);
     assert.match(reswEn, /<data name="app_xml_special" xml:space="preserve">\s*<value>&lt;\{0\}&gt; &amp; \{1\}<\/value>/);
+    assert.match(reswEn, /<data name="app_scena_loaded" xml:space="preserve">\s*<value>Loaded \{0\} videos from \{1\}\{2\}<\/value>/);
+    assert.match(reswEn, /<data name="app_scena_vol" xml:space="preserve">\s*<value>Vol \{0\}%<\/value>/);
+    assert.match(reswEn, /<data name="app_scena_reorder" xml:space="preserve">\s*<value>\{1\} before \{0\}<\/value>/);
+    assert.match(reswEn, /<data name="app_scena_skipped" xml:space="preserve">\s*<value>No MP4\/MOV\/M4V videos in \{0\} \(\{1\} other video files like MKV\/WEBM skipped — Video Wall uses native AVPlayer tiles\)\{2\}<\/value>/);
+    assert.match(reswEn, /<data name="app_mixed_braces" xml:space="preserve">\s*<value>Set \{\{x\}\} = \{0\}<\/value>/);
+    assert.match(reswEn, /<data name="app_named_only" xml:space="preserve">\s*<value>User channels live in \{path\}\/Channels\/\.<\/value>/);
+    assert.equal(reswEn.includes('%@'), false);
+    assert.equal(reswZh.includes('%@'), false);
 
     // Swift .xcstrings MUST continue preserving %@ and printf specifiers verbatim.
     const xcs = JSON.parse(fs.readFileSync(path.join(root, 'apple/Generated/Localizable.xcstrings'), 'utf8'));

@@ -847,27 +847,106 @@ function countAstIdentifiers(ast, names) {
   return total;
 }
 
-function extractGoEmbeds(raw) {
-  const masked = maskStrings(raw, { lang: 'go' });
-  const patterns = [];
-  for (const m of masked.matchAll(/^[ \t]*\/\/go:embed[ \t]+([^\r\n]+)/gm)) {
-    for (const tok of m[1].trim().split(/\s+/)) {
-      if (tok) patterns.push(tok.replace(/^["`]|["`]$/g, ''));
+function tokenizeGoEmbedArgs(argText) {
+  const tokens = [];
+  let i = 0;
+  const n = argText.length;
+  while (i < n) {
+    while (i < n && (argText[i] === ' ' || argText[i] === '\t')) i++;
+    if (i >= n) break;
+    if (argText[i] === '"') {
+      let j = i + 1;
+      let val = '';
+      while (j < n && argText[j] !== '"') {
+        if (argText[j] === '\\' && j + 1 < n) { val += argText[j + 1]; j += 2; continue; }
+        val += argText[j++];
+      }
+      if (val) tokens.push(val);
+      i = j < n ? j + 1 : n;
+    } else if (argText[i] === '`') {
+      const end = argText.indexOf('`', i + 1);
+      const val = end === -1 ? argText.slice(i + 1) : argText.slice(i + 1, end);
+      if (val) tokens.push(val);
+      i = end === -1 ? n : end + 1;
+    } else {
+      let j = i;
+      while (j < n && argText[j] !== ' ' && argText[j] !== '\t') j++;
+      tokens.push(argText.slice(i, j));
+      i = j;
     }
+  }
+  return tokens;
+}
+
+function extractGoEmbeds(raw) {
+  const patterns = [];
+  let i = 0;
+  const n = raw.length;
+  let atLineStart = true;
+  while (i < n) {
+    const c = raw[i];
+    const next = raw[i + 1];
+    if (c === '\n') { atLineStart = true; i++; continue; }
+    if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
+    if (c === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i = Math.min(n, i + 2);
+      atLineStart = false;
+      continue;
+    }
+    if (c === '/' && next === '/') {
+      const lineEnd = raw.indexOf('\n', i);
+      const end = lineEnd === -1 ? n : lineEnd;
+      if (atLineStart && /^\/\/go:embed[ \t]+/.test(raw.slice(i, end))) {
+        const rest = raw.slice(i + '//go:embed'.length, end).replace(/\r$/, '');
+        patterns.push(...tokenizeGoEmbedArgs(rest));
+      }
+      i = end;
+      continue;
+    }
+    atLineStart = false;
+    if (c === '"') {
+      i++;
+      while (i < n && raw[i] !== '"') { if (raw[i] === '\\' && i + 1 < n) i += 2; else i++; }
+      i++;
+      continue;
+    }
+    if (c === '`') {
+      const end = raw.indexOf('`', i + 1);
+      i = end === -1 ? n : end + 1;
+      continue;
+    }
+    if (c === '\'') {
+      i++;
+      while (i < n && raw[i] !== '\'') { if (raw[i] === '\\' && i + 1 < n) i += 2; else i++; }
+      i++;
+      continue;
+    }
+    i++;
   }
   return patterns;
 }
 
 function extractGoImportEntries(stripped) {
   const entries = [];
-  for (const bm of stripped.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
+  // Restrict to Go's import header (before the first top-level non-import decl)
+  // so string literals inside const/var/func bodies can never mimic imports.
+  const declRe = /(?:^|[;\n])[ \t]*(?:import|const|var|type|func)\b/g;
+  let headerEnd = stripped.length;
+  for (const m of stripped.matchAll(declRe)) {
+    const kw = m[0].trimStart().replace(/^;[ \t]*/, '');
+    if (!kw.startsWith('import')) { headerEnd = m.index; break; }
+  }
+  const header = stripped.slice(0, headerEnd);
+  for (const bm of header.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
     for (const em of bm[1].matchAll(/(?:^|[;\n])\s*(?:([A-Za-z_][A-Za-z0-9_]*|\.)\s+)?["`]([^"`\n]+)["`]/g)) {
       const impPath = em[2];
       const alias = em[1] ?? path.posix.basename(impPath);
       if (alias !== '_') entries.push({ alias, path: impPath });
     }
   }
-  for (const sm of stripped.matchAll(/\bimport\s+(?:([A-Za-z_][A-Za-z0-9_]*|\.)\s+)?["`]([^"`\n]+)["`]/g)) {
+  for (const sm of header.matchAll(/\bimport\s+(?:([A-Za-z_][A-Za-z0-9_]*|\.)\s+)?["`]([^"`\n]+)["`]/g)) {
     const impPath = sm[2];
     const alias = sm[1] ?? path.posix.basename(impPath);
     if (alias !== '_') entries.push({ alias, path: impPath });
@@ -896,7 +975,9 @@ function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe) {
 
 function countGoCssRefs(goEmbeds, lits, cssBase) {
   const tailRe = new RegExp(`(?:^|\\/)${escapeRe(cssBase)}$`);
-  const embedHits = (goEmbeds ?? []).filter((pat) => tailRe.test(pat) || pat.endsWith('*.css')).length;
+  const embedHits = (goEmbeds ?? []).filter((pat) => (
+    tailRe.test(pat) || pat === '*.css' || /(?:^|\/)generated\/\*\.css$/.test(pat)
+  )).length;
   const litHits = lits.filter((h) => (
     tailRe.test(h.value)
     && /(?:ReadFile|Open|OpenFile|LoadFromPath|LoadFromFile|LoadFromResource|LoadFromData|Join|Load\w*|Read\w*)\s*\([^)\n]*$/i.test(h.before)
@@ -1015,7 +1096,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config) {
       const locIdent = goIdentForLocale(base.slice(0, -3));
       const embedHit = goEmbeds.filter((pat) => {
         const pBase = path.posix.basename(pat);
-        return pBase === base || pBase === '*.po' || pat.endsWith('/');
+        return pBase === base || pat === '*.po' || /(?:^|\/)po(?:\/(?:\*\.po)?)?$/.test(pat);
       }).length;
       const litHit = lits.filter((h) => (
         /(?:^|\/)[^/]+\.po$/.test(h.value)

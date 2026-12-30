@@ -885,16 +885,26 @@ test('Regression [STAGE0A-GO-CONSUMPTION]: Go consumption checks spina_defaults.
     assert.equal(runGen(dir).ok, true);
     const cfg = validateAndExpandConfig(parseToml(fs.readFileSync(path.join(dir, 'spina.toml'), 'utf8'))).config;
 
-    // 1. Bare locals, blank imports, comments, and inert strings must NOT satisfy consumption
+    // 1. Bare locals, blank imports, comments, block-commented //go:embed, unrelated globs, and raw-string imports must NOT satisfy consumption
     wf(dir, 'linux/main.go', [
       'package main',
       'import _ "example.com/go-cons-app/linux/generated"',
       'import _ "example.com/go-cons-app/linux/generated/po"',
       '// generated.DefaultTimeoutMs spina-tokens.generated.css en.po embed.go SpinaKernelABIVersion',
+      '/*',
+      '//go:embed generated/spina-tokens.generated.css',
+      '//go:embed generated/po/*.po',
+      '*/',
+      '//go:embed assets/*.css',
+      '//go:embed vendor/*.po',
       'const DefaultTimeoutMs = 1',
       'const inertCSS = "generated/spina-tokens.generated.css"',
       'const inertPO = "generated/po/en.po"',
-      'func main() { _ = DefaultTimeoutMs; _ = inertCSS; _ = inertPO }',
+      'const fakeDoc = `',
+      'import gen "example.com/go-cons-app/linux/generated"',
+      'import "example.com/go-cons-app/linux/generated/po"',
+      '`',
+      'func main() { _ = DefaultTimeoutMs; _ = inertCSS; _ = inertPO; _ = fakeDoc }',
     ].join('\n'));
     const failRes = checkConsumption(dir, cfg, { mode: 'release' });
     assert.equal(failRes.ok, false);
@@ -908,7 +918,7 @@ test('Regression [STAGE0A-GO-CONSUMPTION]: Go consumption checks spina_defaults.
       assert.ok(failRes.errors.some((e) => e.includes(art)), `expected missing-ref error for ${art}: ${failRes.errors.join('; ')}`);
     }
 
-    // 2. Consuming only spina_defaults.go does NOT falsely satisfy spina_kernel_bridge.go (and missing zh-Hans.po / adaptive CSS is caught)
+    // 2. Consuming only spina_defaults.go + quoted //go:embed does NOT falsely satisfy spina_kernel_bridge.go (and missing zh-Hans.po / adaptive CSS is caught)
     wf(dir, 'linux/main.go', [
       'package main',
       'import (',
@@ -916,7 +926,7 @@ test('Regression [STAGE0A-GO-CONSUMPTION]: Go consumption checks spina_defaults.
       '  gen "example.com/go-cons-app/linux/generated"',
       '  "example.com/go-cons-app/linux/generated/po"',
       ')',
-      '//go:embed generated/spina-tokens.generated.css',
+      '//go:embed "generated/spina-tokens.generated.css"',
       'var tokensCSS string',
       'func main() {',
       '  _ = gen.DefaultTimeoutMs',
@@ -934,6 +944,24 @@ test('Regression [STAGE0A-GO-CONSUMPTION]: Go consumption checks spina_defaults.
     assert.ok(partialRes.errors.some((e) => e.includes('po/zh-Hans.po')));
     assert.ok(partialRes.errors.some((e) => e.includes('spina-adaptive.generated.css')));
     assert.ok(partialRes.errors.some((e) => e.includes('spina_kernel_bridge.go')));
+
+    // 2b. Quoted //go:embed alone (without os.ReadFile) satisfies spina-tokens.generated.css
+    wf(dir, 'linux/main.go', [
+      'package main',
+      'import (',
+      '  gen "example.com/go-cons-app/linux/generated"',
+      '  "example.com/go-cons-app/linux/generated/po"',
+      ')',
+      '//go:embed "generated/spina-tokens.generated.css"',
+      'var tokensCSS string',
+      'func main() {',
+      '  _ = gen.DefaultTimeoutMs',
+      '  _ = po.En',
+      '  _ = tokensCSS',
+      '}',
+    ].join('\n'));
+    const quotedEmbedRes = checkConsumption(dir, cfg, { mode: 'release' });
+    assert.equal(quotedEmbedRes.errors.some((e) => e.includes('spina-tokens.generated.css')), false, quotedEmbedRes.errors.join('; '));
 
     // 3. Full real Go consumption passes in release mode (while _test.go is ignored)
     wf(dir, 'linux/app_bridge.go', [
