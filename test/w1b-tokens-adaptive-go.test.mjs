@@ -277,7 +277,7 @@ test('W1B (2): dtcg-extended v2 palettes/, $meta/summary, densityTiers, pure GTK
     assert.doesNotMatch(tuiGo, /DensityRadiusPx/);
     assert.equal(fs.existsSync(path.join(root, 'harmony/entry/src/main/resources/theme-alabaster/element/color.json')), true);
 
-    // Full spina check (incl. INV_SPINA_CLEAN_GEN & INV_SINGLE_TOKEN_SOT) passes cleanly.
+    // INV_SPINA_CLEAN_GEN & INV_SINGLE_TOKEN_SOT pass cleanly (skipping evidence).
     const chk = runCheck(root, { mode: 'dev', skipEvidence: true });
     assert.equal(chk.invariants.INV_SPINA_CLEAN_GEN.ok, true, chk.invariants.INV_SPINA_CLEAN_GEN.errors.join('; '));
     assert.equal(chk.invariants.INV_SINGLE_TOKEN_SOT.ok, true, chk.invariants.INV_SINGLE_TOKEN_SOT.errors.join('; '));
@@ -700,6 +700,50 @@ test('W1B (5): INV_CONTRACT_CONSUMPTION recognizes Go/Rust spina_tokens & spina_
       }
     }
 
+    // Post-reset P1 #2: Go dot import must NOT let selector field `.Density` satisfy spina_tokens.go.
+    const dotRoot = mkTmp();
+    try {
+      writeMinimalProject(dotRoot, { appName: 'dotapp', platforms: ['linux'], tokensMode: 'dtcg-extended', linuxTarget: 'go', adaptive: true });
+      fs.appendFileSync(path.join(dotRoot, 'spina.toml'), '\n[renderers.linux]\nconsumption_check = "enforce"\n');
+      wf(dotRoot, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
+      assert.equal(runGen(dotRoot).ok, true);
+      wf(dotRoot, 'linux/main.go', [
+        'package main',
+        'import (',
+        '\t_ "embed"',
+        '\t. "example.com/dotapp/linux/generated"',
+        ')',
+        '//go:embed generated/spina-tokens.generated.css generated/spina-adaptive.generated.css',
+        'var _ string',
+        'func main() { _ = DefaultVolume; _ = SpinaKernelABIVersion; _ = ClassifyAdaptive(840, 900, SpinaPostureFlat).Density }',
+        '',
+      ].join('\n'));
+      const dotFail = checkConsumption(dotRoot, loadSpinaConfig(dotRoot).config, { mode: 'dev' });
+      assert.equal(dotFail.ok, false);
+      assert.deepEqual(dotFail.checks.filter((c) => c.verdict === 'FAIL').map((c) => path.posix.basename(c.artifact)), ['spina_tokens.go']);
+    } finally {
+      fs.rmSync(dotRoot, { recursive: true, force: true });
+    }
+
+    // Post-reset P1 #3: HarmonyOS DensityCompactTokens & DensityTier satisfy SpinaTokens.generated.ets.
+    const hRoot = mkTmp();
+    try {
+      writeMinimalProject(hRoot, { appName: 'harmapp', platforms: ['harmony'], tokensMode: 'dtcg-extended', linuxTarget: null, adaptive: false });
+      fs.appendFileSync(path.join(hRoot, 'spina.toml'), '\n[renderers.harmony]\nconsumption_check = "enforce"\n');
+      wf(hRoot, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
+      assert.equal(runGen(hRoot).ok, true);
+      wf(hRoot, 'harmony/entry/src/main/ets/Page.ets', [
+        "import { HarmappDensityCompactTokens, HarmappDensityTier } from '../../../generated/SpinaTokens.generated';",
+        'export const v = HarmappDensityCompactTokens.space_sm;',
+        'export const t = HarmappDensityTier.COMPACT;',
+        '',
+      ].join('\n'));
+      const hRes = checkConsumption(hRoot, loadSpinaConfig(hRoot).config, { mode: 'dev' });
+      assert.equal(hRes.checks.find((c) => c.artifact.endsWith('SpinaTokens.generated.ets'))?.verdict, 'PASS', hRes.errors.join('; '));
+    } finally {
+      fs.rmSync(hRoot, { recursive: true, force: true });
+    }
+
     // Rust spina_tokens.rs consumption check.
     const tomlPath = path.join(root, 'spina.toml');
     fs.writeFileSync(tomlPath, fs.readFileSync(tomlPath, 'utf8').replace('linux = "go"', 'linux = "rust"'));
@@ -719,6 +763,19 @@ test('W1B (6): backward compatibility — implicit dtcg+rust emits NO spina_toke
     assert.equal(initProject(root, { name: 'compat060', platforms: ['linux', 'web'] }).ok, true);
     assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.rs')), false);
     assert.equal(fs.existsSync(path.join(root, 'linux/generated/spina_tokens.go')), false);
+
+    // Post-reset P1 #1: implicit dtcg-extended (no [targets] section) emits NO spina_tokens.rs.
+    const extCompatRoot = mkTmp();
+    try {
+      writeMinimalProject(extCompatRoot, { appName: 'extcompat', platforms: ['linux'], tokensMode: 'dtcg-extended', linuxTarget: null, adaptive: false });
+      wf(extCompatRoot, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
+      const gExt = runGen(extCompatRoot);
+      assert.equal(gExt.ok, true, gExt.errors.join('\n'));
+      assert.equal(fs.existsSync(path.join(extCompatRoot, 'linux/generated/spina_tokens.rs')), false);
+      assert.equal(fs.existsSync(path.join(extCompatRoot, 'linux/generated/spina_tokens.go')), false);
+    } finally {
+      fs.rmSync(extCompatRoot, { recursive: true, force: true });
+    }
 
     // Explicit [targets] linux = "rust" in dtcg mode emits typed spina_tokens.rs.
     const baseToml = fs.readFileSync(path.join(root, 'spina.toml'), 'utf8');

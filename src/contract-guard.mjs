@@ -990,6 +990,7 @@ function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe) {
     if (!pkgPathRe.test(impPath)) continue;
     if (alias === '.') {
       for (const m of codeOnly.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+        if (codeOnly.slice(0, m.index).trimEnd().endsWith('.')) continue;
         if (memberRe.test(m[1])) total++;
       }
     } else {
@@ -1090,7 +1091,10 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   if (base === 'SpinaTokens.generated.ets') {
     if (!ast) return 0;
     const rawType = safeTypeName(config.app_name);
-    const tokenExports = ['Color', 'Space', 'Radius', 'Shadow', 'Font', 'Motion'].map((s) => `${rawType}${s}Tokens`);
+    const tokenExports = [
+      ...['Color', 'Space', 'Radius', 'Shadow', 'Font', 'Motion', 'Layout', 'DensityCompact', 'DensityBalanced', 'DensityComfortable'].map((s) => `${rawType}${s}Tokens`),
+      `${rawType}DensityTier`,
+    ];
     return countAstIdentifiers(ast, tokenExports)
       + countAstModuleImports(ast, /(?:^|\/)SpinaTokens\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { runtimeExports: new Set(tokenExports) });
   }

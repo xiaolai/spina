@@ -1578,7 +1578,7 @@ function generateExtendedTokens(config, tokensDoc, tokensSha256, options = {}) {
     outputs.push({ relPath: `${p.linux}/generated/spina-tokens.generated.css`, content: gtk });
     if (linuxTarget === 'go') {
       outputs.push({ relPath: `${p.linux}/generated/spina_tokens.go`, content: renderGoLinuxScalars(parsed, generatedBanner(tokensSha256, 'slash', 'tokens')) });
-    } else if (linuxTarget === 'rust') {
+    } else if (linuxTarget === 'rust' && Boolean(config._hasTargetsSec)) {
       outputs.push({ relPath: `${p.linux}/generated/spina_tokens.rs`, content: renderRustLinuxScalars(parsed, generatedBanner(tokensSha256, 'slash', 'tokens')) });
     }
   }
