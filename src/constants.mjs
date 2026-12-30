@@ -182,7 +182,7 @@ export const FORBIDDEN_TIER2_TOKEN_PREFIXES = Object.freeze([
 ]);
 
 /** Canonical managed output path patterns (never bare basenames — Task #3095 P0). */
-export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|LocalizedStrings\.g\.cs|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:defaults|adaptive)\.rs|spina_(?:defaults|kernel_bridge)\.go|spina-(?:defaults|adaptive|kernel-bridge)\.generated\.ts|po\/(?:[a-zA-Z0-9-]+\.po|embed\.go))|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|tui\/generated\/spina_tokens\.go|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
+export const MANAGED_OUTPUT_RE = /^(?:apple\/Generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.swift|Localizable\.xcstrings)|android\/generated\/(?:Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.kt|res\/values(?:-[a-zA-Z0-9+-]+)?\/strings\.xml)|harmony\/(?:generated\/Spina(?:Tokens|Defaults|KernelBridge|Adaptive)\.generated\.ets|entry\/src\/main\/resources\/(?:base|dark|[a-zA-Z0-9-]+)\/element\/(?:color|string)\.json)|windows\/Generated\/(?:SpinaTokens\.generated\.xaml|SpinaDefaults\.g\.cs|SpinaAdaptive\.generated\.cs|SpinaKernelBridge\.(?:g\.cs|props)|LocalizedStrings\.g\.cs|Strings\/[a-zA-Z0-9-]+\/Resources\.resw)|linux\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina_(?:tokens|defaults|adaptive)\.rs|spina_(?:tokens|defaults|adaptive|kernel_bridge)\.go|spina-(?:defaults|adaptive|kernel-bridge)\.generated\.ts|po\/(?:[a-zA-Z0-9-]+\.po|embed\.go))|web\/generated\/(?:spina-(?:tokens|adaptive)\.generated\.css|spina-(?:defaults|kernel-bridge|adaptive)\.generated\.ts|i18n\.generated\.json)|tui\/generated\/spina_tokens\.go|core\/generated\/spina_defaults\.rs|core\/include\/spina_kernel\.h|daemon\/internal\/generated\/defaults_gen\.go|generated\/(?:ffi-(?:coverage|profile)|manifest)\.json)$/;
 
 /** Map a generated output repo-relative path to its owning contract domain. */
 export function artifactDomainKey(relPath) {
@@ -192,7 +192,7 @@ export function artifactDomainKey(relPath) {
   if (
     base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt'
     || base === 'SpinaTokens.generated.ets' || base === 'SpinaTokens.generated.xaml'
-    || base === 'spina-tokens.generated.css' || base === 'spina_tokens.go' || base === 'color.json'
+    || base === 'spina-tokens.generated.css' || base === 'spina_tokens.go' || base === 'spina_tokens.rs' || base === 'color.json'
   ) return 'tokens';
   if (
     base === 'Localizable.xcstrings' || base === 'strings.xml' || base === 'Resources.resw'

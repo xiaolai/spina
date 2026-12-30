@@ -1253,7 +1253,28 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
   }
+  if (base === 'spina_tokens.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_tokens\b/) : 0;
+  if (base === 'spina_tokens.go') {
+    return rel.endsWith('.go')
+      ? countGoPkgRefs(
+          goImports,
+          codeOnly,
+          /(?:^|\/)generated$/,
+          /^(?:SpacePx|RadiusPx|FontSizePx|MotionMs|ZIndex|BreakpointsPx|BorderPx|ShadowPx|TypographyFontSizePx|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|DensityRadiusPx|DensityFontSizePx|LightColors|DarkColors|HighContrastColors|Theme[A-Z][A-Za-z0-9_]*Colors|FontWeight)$/,
+        )
+      : 0;
+  }
   if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
+  if (base === 'spina_adaptive.go') {
+    return rel.endsWith('.go')
+      ? countGoPkgRefs(
+          goImports,
+          codeOnly,
+          /(?:^|\/)generated$/,
+          /^(?:ClassifyAdaptive|SpinaTierSpec|SpinaAdaptiveBreakpointsPx|SpinaCompactHeightMaxPx|SpinaSizeClass(?:Cover|Compact|MediumFold|Expanded|Wide)?|SpinaPosture(?:Flat|Tabletop|Book)?|SpinaDensity(?:Compact|Regular|Comfortable)?|SpinaNavPattern(?:BottomBarSinglePane|NavigationRailTwoPane|SplitViewTwoPane|PermanentSidebarThreePane|TabletopTopStageBottomControls)?|SpinaAdaptiveTierSpec|SpinaAdaptiveLayout)$/,
+        )
+      : 0;
+  }
   if (base === 'spina-adaptive.generated.ts') {
     if (!ast) return 0;
     return countAstIdentifiers(ast, SPINA_ADAPTIVE_RT)
