@@ -397,7 +397,10 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   const infraFile = normDir(config.ownership?.infra_file, `${cDir}/ownership-infra.json`);
   const routesFile = normDir(config.ownership?.routes_file, `${cDir}/routes.json`);
   const journalDir = normDir(config.journal?.dir, '.spina/journal');
+  const proofsDir = normDir(config.proofs?.dir, `${cDir}/proofs`);
   const surfaceRoots = resolveSurfaceRoots(config);
+  const PROOF_SHARD_CAP_RE = /^[A-Z][A-Z0-9_-]{1,63}\.json$/;
+  const PROOF_BASELINE_RE = /(?:^|\/)(?:[^/]*-baseline[^/]*|[^/]*\.baseline\.[^/]+|abi-verified\.json|[^/]*\.policy\.json)$/i;
   const addPhase1Ownership = () => {
     if (config.ownership?.enabled) requiredInvariants.add('INV_UI_OWNERSHIP_COMPLETE');
   };
@@ -418,6 +421,17 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     }
     if (STORE_OR_GO_FILE_RE.test(path.posix.basename(rel))) {
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
+    }
+    if (rel === '.legion/verification.yaml' || rel === '.gitignore' || rel.startsWith('.legion/') || PROOF_BASELINE_RE.test(rel)) {
+      requiredInvariants.add('INV_HERMETIC_GATE');
+    }
+    if (rel === proofsDir || rel.startsWith(`${proofsDir}/`)) {
+      const inner = rel.startsWith(`${proofsDir}/`) ? rel.slice(proofsDir.length + 1) : '';
+      const segs = inner.split('/').filter(Boolean);
+      if (config.proofs?.enabled || (segs.length === 2 && PROOF_SHARD_CAP_RE.test(segs[1]))) {
+        changedDomains.add('proofs');
+        requiredInvariants.add('INV_PROOF_DIFF_BOUNDED');
+      }
     }
     if (rel === journalDir || rel.startsWith(`${journalDir}/`)) {
       changedDomains.add('journal');
@@ -460,6 +474,8 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (config.contracts?.i18n !== 'none') requiredInvariants.add('INV_I18N_PARITY');
       addPhase1Ownership();
       addPhase1Journal();
+      if (config.proofs?.enabled) requiredInvariants.add('INV_PROOF_DIFF_BOUNDED');
+      requiredInvariants.add('INV_HERMETIC_GATE');
       requiredInvariants.add('INV_EVIDENCE_COVERAGE');
       abiContractChanged = true;
       continue;

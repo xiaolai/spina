@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  ALL_PLATFORMS,
   BANNED_PROOF_KEYS,
   PROOF_FILE_MAX_BYTES,
   PROOF_SHARD_MAX_BYTES,
@@ -24,6 +25,7 @@ import {
   RECEIPT_STATUSES,
   contractsDirRel,
 } from './constants.mjs';
+import { gitCatFileBatch, resolveCommit } from './git.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo } from './hash.mjs';
 import { langForPath, stripComments } from './lexer.mjs';
 import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
@@ -179,20 +181,58 @@ export function findBannedProofKeys(val, prefix = '') {
  * runs strictly outside quoted literals so formatting refactors yield an
  * identical semantic digest.
  */
-const TIGHT_PUNCT = new Set(['(', ')', '{', '}', '[', ']', ',', ';', '=']);
+const KNOWN_PROOF_SURFACES = new Set([...ALL_PLATFORMS, 'browser-mv3', 'cli', 'backend', 'core']);
+const TIGHT_PUNCT = new Set(['(', ')', '{', '}', '[', ']', ',', ';', '=', ':', '?', '*', '<', '>']);
+const ASI_KEYWORDS = new Set(['return', 'throw', 'break', 'continue', 'yield']);
+
+function isCapabilityShardRel(dirRel, rel) {
+  const inside = rel.startsWith(`${dirRel}/`) ? rel.slice(dirRel.length + 1) : '';
+  const parts = inside.split('/');
+  if (parts.length !== 2) return false;
+  if (!KNOWN_PROOF_SURFACES.has(parts[0])) return false;
+  return /^[A-Z][A-Z0-9_-]{1,63}\.json$/.test(parts[1]);
+}
+
+function clampCeil(val, hardMax) {
+  if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) return hardMax;
+  if (val === 0) return 0;
+  return Math.min(val, hardMax);
+}
+
+function isSafeTightOp(prev, next) {
+  if (TIGHT_PUNCT.has(prev) || TIGHT_PUNCT.has(next)) return true;
+  if (prev === '+' && next !== '+') return true;
+  if (next === '+' && prev !== '+') return true;
+  if (prev === '-' && next !== '-' && next !== '>') return true;
+  if (next === '-' && prev !== '-' && prev !== '<') return true;
+  return false;
+}
 
 export function normalizeCodeForSemanticHash(source, filePath = 'file.js') {
-  const stripped = stripComments(String(source ?? ''), { lang: langForPath(String(filePath ?? 'file.js')) });
+  const lang = langForPath(String(filePath ?? 'file.js'));
+  const stripped = stripComments(String(source ?? ''), { lang });
+  const asiLang = lang === 'js' || lang === 'go';
   let out = '';
   let pendingSpace = false;
+  let pendingNewline = false;
   let lastChar = '';
+  let lastWord = '';
   let i = 0;
   const n = stripped.length;
+  const flushSep = (nextChar) => {
+    if (out.length === 0) { pendingSpace = false; pendingNewline = false; return; }
+    if (asiLang && pendingNewline && ASI_KEYWORDS.has(lastWord) && nextChar !== ';' && nextChar !== '}') {
+      out += '\n';
+    } else if ((pendingSpace || pendingNewline) && !isSafeTightOp(lastChar, nextChar)) {
+      out += ' ';
+    }
+    pendingSpace = false;
+    pendingNewline = false;
+  };
   while (i < n) {
     const ch = stripped[i];
     if (ch === '"' || ch === "'" || ch === '`') {
-      if (pendingSpace && out.length > 0 && !TIGHT_PUNCT.has(lastChar)) out += ' ';
-      pendingSpace = false;
+      flushSep(ch);
       const quote = ch;
       out += stripped[i++];
       while (i < n) {
@@ -205,6 +245,13 @@ export function normalizeCodeForSemanticHash(source, filePath = 'file.js') {
         }
       }
       lastChar = quote;
+      lastWord = '';
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') {
+      pendingNewline = true;
+      pendingSpace = true;
+      i++;
       continue;
     }
     if (/\s/.test(ch)) {
@@ -212,12 +259,20 @@ export function normalizeCodeForSemanticHash(source, filePath = 'file.js') {
       i++;
       continue;
     }
-    if (pendingSpace && out.length > 0 && !TIGHT_PUNCT.has(lastChar) && !TIGHT_PUNCT.has(ch)) {
-      out += ' ';
+    flushSep(ch);
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let w = '';
+      while (i < n && /[A-Za-z0-9_$]/.test(stripped[i])) {
+        w += stripped[i++];
+      }
+      out += w;
+      lastWord = w;
+      lastChar = w[w.length - 1];
+      continue;
     }
-    pendingSpace = false;
     out += ch;
     lastChar = ch;
+    lastWord = '';
     i++;
   }
   return out.trim();
@@ -279,9 +334,10 @@ export function validateProofShard(doc, {
   expectedCapId = null,
   byteSize = null,
 } = {}) {
+  const effectiveMax = clampCeil(maxShardBytes, PROOF_SHARD_MAX_BYTES);
   const errors = [];
   if (!isPlainObject(doc)) {
-    const code = proofShardVerdict(byteSize ?? 0, maxShardBytes, 0, 0, 0);
+    const code = proofShardVerdict(byteSize ?? 0, effectiveMax, 0, 0, 0);
     return { ok: false, verdict_code: code, errors: [`${relPath}: proof shard must be a JSON object`], banned_keys: [], byte_size: byteSize ?? 0 };
   }
   const serialized = serializeProofShard(doc);
@@ -353,11 +409,11 @@ export function validateProofShard(doc, {
   if (bannedKeys.length > 0) {
     errors.unshift(`${relPath}: banned ephemeral/timestamp key(s) in committed proof shard: ${bannedKeys.join(', ')}`);
   }
-  if (maxShardBytes === 0 || actualBytes > maxShardBytes) {
-    errors.unshift(`${relPath}: proof shard size ${actualBytes} bytes exceeds ${maxShardBytes}-byte limit`);
+  if (effectiveMax === 0 || actualBytes > effectiveMax) {
+    errors.unshift(`${relPath}: proof shard size ${actualBytes} bytes exceeds ${effectiveMax}-byte limit (strict <4 KB)`);
   }
 
-  const verdictCode = proofShardVerdict(actualBytes, maxShardBytes, bannedKeys.length, schemaValid, statusValid);
+  const verdictCode = proofShardVerdict(actualBytes, effectiveMax, bannedKeys.length, schemaValid, statusValid);
   return {
     ok: verdictCode === 0 && errors.length === 0,
     verdict_code: verdictCode,
@@ -369,7 +425,7 @@ export function validateProofShard(doc, {
 
 /** Write a validated, canonical, `<4 KB` per-capability proof shard atomically. */
 export function writeProofShard(repoRoot, config, shard, { maxShardBytes = null } = {}) {
-  const limit = maxShardBytes ?? config?.proofs?.max_shard_bytes ?? PROOF_SHARD_MAX_BYTES;
+  const limit = clampCeil(maxShardBytes ?? config?.proofs?.max_shard_bytes ?? PROOF_SHARD_MAX_BYTES, PROOF_SHARD_MAX_BYTES);
   const dirRel = proofsDirRel(config);
   const surface = isPlainObject(shard) ? shard.surface : '';
   const capId = isPlainObject(shard) ? shard.capability_id : '';
@@ -447,6 +503,49 @@ function measureGitDiffBytesByFile(repoRoot, dirRel, base, head, includeWorkingT
  *     shard schema, single proof file ceiling (`<= 32 KB`), and git diff byte
  *     budget (`<= 32 KB`) when `--base` is supplied.
  */
+function loadProofFilesFromGit(repoRoot, dirRel, ref) {
+  const env = cleanGitEnv();
+  const refRes = resolveCommit(repoRoot, ref, '--head', env);
+  if (!refRes.ok) {
+    return { ok: false, exists: false, files: [], symlinks: [], error: refRes.error };
+  }
+  let listed = '';
+  try {
+    listed = execFileSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', refRes.sha, '--', dirRel], {
+      env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    return { ok: false, exists: false, files: [], symlinks: [], error: `git ls-tree failed for ${dirRel} at ${refRes.sha.slice(0, 12)}: ${err.message}` };
+  }
+  const recs = listed.split('\0').filter(Boolean);
+  if (recs.length === 0) return { ok: true, exists: false, files: [], symlinks: [], error: null };
+  const symlinks = [];
+  const jsonPaths = [];
+  for (const rec of recs) {
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const [mode, type] = rec.slice(0, tabIdx).split(/\s+/);
+    const rel = normPosix(rec.slice(tabIdx + 1));
+    if (mode === '120000') symlinks.push(rel);
+    else if (type === 'blob' && rel.endsWith('.json')) jsonPaths.push(rel);
+  }
+  if (symlinks.length > 0) {
+    return { ok: true, exists: true, files: [], symlinks, error: null };
+  }
+  let batch;
+  try {
+    batch = gitCatFileBatch(repoRoot, jsonPaths.sort(cmpCodeUnit).map((rel) => `${refRes.sha}:./${rel}`), { env, decodeUtf8: false });
+  } catch (err) {
+    return { ok: false, exists: true, files: [], symlinks: [], error: `git cat-file --batch failed at ${refRes.sha.slice(0, 12)}: ${err.message}` };
+  }
+  const files = [];
+  for (const rel of jsonPaths) {
+    const ent = batch.get(`${refRes.sha}:./${rel}`);
+    files.push({ rel, buf: ent?.exists && ent.type === 'blob' ? ent.buf : null });
+  }
+  return { ok: true, exists: true, files, symlinks: [], error: null };
+}
+
 export function checkProofDiffBounded(repoRoot, config, {
   base = null,
   head = 'HEAD',
@@ -455,16 +554,68 @@ export function checkProofDiffBounded(repoRoot, config, {
   const dirRel = proofsDirRel(config);
   const dirAbs = path.join(repoRoot, dirRel);
   const explicitEnabled = Boolean(config?.proofs?.enabled);
-  const maxShardBytes = config?.proofs?.max_shard_bytes ?? PROOF_SHARD_MAX_BYTES;
-  const maxFileBytes = config?.proofs?.max_file_bytes ?? PROOF_FILE_MAX_BYTES;
+  const maxShardBytes = clampCeil(config?.proofs?.max_shard_bytes ?? PROOF_SHARD_MAX_BYTES, PROOF_SHARD_MAX_BYTES);
+  const maxFileBytes = clampCeil(config?.proofs?.max_file_bytes ?? PROOF_FILE_MAX_BYTES, PROOF_FILE_MAX_BYTES);
+  const useGitTree = head !== 'HEAD' || (Boolean(base) && !includeWorkingTree);
 
   let dirExists = false;
-  try {
-    fs.lstatSync(dirAbs);
-    dirExists = true;
-  } catch {}
+  let gitLoad = null;
+  let jsonFiles = [];
+  let symlinks = [];
+  let readErrors = [];
 
-  if (!explicitEnabled && !dirExists) {
+  if (useGitTree) {
+    gitLoad = loadProofFilesFromGit(repoRoot, dirRel, head);
+    if (!gitLoad.ok) {
+      return {
+        invariant: 'INV_PROOF_DIFF_BOUNDED',
+        ok: false,
+        verdict: 'FAIL',
+        proofs_dir: dirRel,
+        shard_count: 0,
+        file_count: 0,
+        max_shard_bytes: maxShardBytes,
+        max_file_bytes: maxFileBytes,
+        errors: [`INV_PROOF_DIFF_BOUNDED: ${gitLoad.error}`],
+        warnings: [],
+      };
+    }
+    dirExists = gitLoad.exists;
+    symlinks = gitLoad.symlinks;
+    jsonFiles = gitLoad.files.sort((a, b) => cmpCodeUnit(a.rel, b.rel));
+  } else {
+    try {
+      fs.lstatSync(dirAbs);
+      dirExists = true;
+    } catch {}
+    if (dirExists) {
+      try {
+        assertNoSymlinkEscape(repoRoot, dirAbs);
+      } catch (err) {
+        return {
+          invariant: 'INV_PROOF_DIFF_BOUNDED',
+          ok: false,
+          verdict: 'FAIL',
+          proofs_dir: dirRel,
+          shard_count: 0,
+          file_count: 0,
+          max_shard_bytes: maxShardBytes,
+          max_file_bytes: maxFileBytes,
+          errors: [`INV_PROOF_DIFF_BOUNDED: ${err.message}`],
+          warnings: [],
+        };
+      }
+      const inv = inventoryRepo(dirAbs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
+      symlinks = inv.symlinks;
+      readErrors = inv.readErrors;
+      jsonFiles = inv.files
+        .filter((abs) => abs.endsWith('.json'))
+        .map((abs) => ({ abs, rel: path.relative(repoRoot, abs).split(path.sep).join('/'), buf: null }))
+        .sort((a, b) => cmpCodeUnit(a.rel, b.rel));
+    }
+  }
+
+  if (!explicitEnabled && !dirExists && !base) {
     return {
       invariant: 'INV_PROOF_DIFF_BOUNDED',
       ok: true,
@@ -480,39 +631,7 @@ export function checkProofDiffBounded(repoRoot, config, {
     };
   }
 
-  if (dirExists) {
-    try {
-      assertNoSymlinkEscape(repoRoot, dirAbs);
-    } catch (err) {
-      return {
-        invariant: 'INV_PROOF_DIFF_BOUNDED',
-        ok: false,
-        verdict: 'FAIL',
-        proofs_dir: dirRel,
-        shard_count: 0,
-        file_count: 0,
-        max_shard_bytes: maxShardBytes,
-        max_file_bytes: maxFileBytes,
-        errors: [`INV_PROOF_DIFF_BOUNDED: ${err.message}`],
-        warnings: [],
-      };
-    }
-  }
-
-  const inv = dirExists
-    ? inventoryRepo(dirAbs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() })
-    : { files: [], symlinks: [], readErrors: [] };
-
-  const jsonFiles = inv.files
-    .filter((abs) => abs.endsWith('.json'))
-    .map((abs) => ({ abs, rel: path.relative(repoRoot, abs).split(path.sep).join('/') }))
-    .sort((a, b) => cmpCodeUnit(a.rel, b.rel));
-
-  const nestedShards = jsonFiles.filter(({ rel }) => {
-    const inside = rel.startsWith(`${dirRel}/`) ? rel.slice(dirRel.length + 1) : '';
-    const parts = inside.split('/');
-    return parts.length === 2;
-  });
+  const nestedShards = jsonFiles.filter(({ rel }) => isCapabilityShardRel(dirRel, rel));
 
   if (!explicitEnabled && nestedShards.length === 0) {
     return {
@@ -531,22 +650,27 @@ export function checkProofDiffBounded(repoRoot, config, {
   }
 
   const errors = [];
-  if (inv.symlinks.length > 0) {
+  if (symlinks.length > 0) {
     errors.push(`INV_PROOF_DIFF_BOUNDED: symlink rejected under ${dirRel}/`);
   }
-  for (const re of inv.readErrors) errors.push(`INV_PROOF_DIFF_BOUNDED: ${re}`);
+  for (const re of readErrors) errors.push(`INV_PROOF_DIFF_BOUNDED: ${re}`);
 
   let shardCount = 0;
-  for (const { abs, rel } of jsonFiles) {
-    const inside = rel.startsWith(`${dirRel}/`) ? rel.slice(dirRel.length + 1) : rel;
-    const parts = inside.split('/');
-    const isShard = parts.length === 2;
-    let rawBuf;
-    try {
-      rawBuf = fs.readFileSync(abs);
-    } catch (err) {
-      errors.push(`INV_PROOF_DIFF_BOUNDED (${rel}): unreadable file (${err.message})`);
-      continue;
+  for (const entry of jsonFiles) {
+    const { rel } = entry;
+    const isShard = isCapabilityShardRel(dirRel, rel);
+    let rawBuf = entry.buf;
+    if (rawBuf === null) {
+      if (useGitTree) {
+        errors.push(`INV_PROOF_DIFF_BOUNDED (${rel}): unreadable git blob at ${head}`);
+        continue;
+      }
+      try {
+        rawBuf = fs.readFileSync(entry.abs);
+      } catch (err) {
+        errors.push(`INV_PROOF_DIFF_BOUNDED (${rel}): unreadable file (${err.message})`);
+        continue;
+      }
     }
     const byteSize = rawBuf.length;
     if (byteSize > maxFileBytes) {
@@ -561,6 +685,8 @@ export function checkProofDiffBounded(repoRoot, config, {
     }
     if (isShard) {
       shardCount++;
+      const inside = rel.startsWith(`${dirRel}/`) ? rel.slice(dirRel.length + 1) : rel;
+      const parts = inside.split('/');
       const expSurface = parts[0];
       const expCapId = parts[1].replace(/\.json$/, '');
       const vr = validateProofShard(parsed, {
@@ -577,13 +703,12 @@ export function checkProofDiffBounded(repoRoot, config, {
         errors.push(`INV_PROOF_DIFF_BOUNDED (${rel}): banned ephemeral/timestamp key(s): ${banned.join(', ')}`);
       }
       if (byteSize > maxFileBytes) {
-        // Already reported above; preserve verdict consistency via Rattle helper.
         proofShardVerdict(byteSize, maxFileBytes, banned.length, 1, 1);
       }
     }
   }
 
-  if (base && dirExists) {
+  if (base) {
     const diffRes = measureGitDiffBytesByFile(repoRoot, dirRel, base, head, includeWorkingTree);
     if (!diffRes.ok) {
       errors.push(`INV_PROOF_DIFF_BOUNDED: ${diffRes.error}`);
@@ -775,16 +900,19 @@ function unquoteYamlScalar(raw) {
   return s;
 }
 
-/** Minimal zero-dep YAML extractor for `.legion/verification.yaml` `verifiers:` entries. */
+/** Minimal zero-dep YAML extractor for `.legion/verification.yaml` `verifiers:` & `rules:` entries. */
 export function parseVerificationYamlRefs(yamlText) {
   const refs = []; // { source, path, isBaselineField, isReceiptFlag }
   const lines = String(yamlText ?? '').split(/\r?\n/);
-  let inVerifiers = false;
+  let section = null; // 'verifiers' | 'rules' | null
   let verifiersIndent = -1;
   let curVerifier = null;
   let curVerifierIndent = -1;
   let curListKey = null;
   let curListIndent = -1;
+  let curRuleName = null;
+  let inRuleMatch = false;
+  let ruleMatchIndent = -1;
   let blockKey = null;
   let blockIndent = -1;
   let blockLines = [];
@@ -819,15 +947,50 @@ export function parseVerificationYamlRefs(yamlText) {
     if (indent === 0) {
       curVerifier = null;
       curListKey = null;
+      curRuleName = null;
+      inRuleMatch = false;
+      ruleMatchIndent = -1;
       if (body === 'verifiers:' || body.startsWith('verifiers:')) {
-        inVerifiers = true;
+        section = 'verifiers';
         verifiersIndent = 0;
+      } else if (body === 'rules:' || body.startsWith('rules:')) {
+        section = 'rules';
       } else {
-        inVerifiers = false;
+        section = null;
       }
       continue;
     }
-    if (!inVerifiers) continue;
+
+    if (section === 'rules') {
+      const nm = body.match(/^(?:-\s+)?name:\s*(.+)$/);
+      if (nm) {
+        curRuleName = unquoteYamlScalar(nm[1]);
+        inRuleMatch = false;
+        continue;
+      }
+      if (/^(?:-\s+)?match:\s*$/.test(body)) {
+        inRuleMatch = true;
+        ruleMatchIndent = indent;
+        continue;
+      }
+      if (inRuleMatch && indent <= ruleMatchIndent && !body.startsWith('- ')) {
+        inRuleMatch = false;
+      }
+      if (inRuleMatch && body.startsWith('- ')) {
+        const val = unquoteYamlScalar(body.slice(2));
+        if (isCandidateRepoPath(val) && isBaselineArtifactPath(val)) {
+          refs.push({
+            source: `verification.yaml:rules.${curRuleName ?? 'unnamed'}.match`,
+            path: val,
+            isBaselineField: true,
+            isReceiptFlag: false,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (section !== 'verifiers') continue;
 
     if (curListKey !== null && indent <= curListIndent && !body.startsWith('- ')) {
       curListKey = null;

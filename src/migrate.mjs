@@ -211,25 +211,41 @@ function writeJournalEventsPartitioned(repoRoot, journalDir, events) {
   return written;
 }
 
-function inferPlatformsFromText(text, fallbackPlatforms = ['macos']) {
-  const low = String(text ?? '').toLowerCase();
-  const found = [];
-  const checks = [
-    ['macos', /\b(?:macos|mac os|appkit|nswindow|nsfont|dock|finder|command-comma|darwin)\b/],
-    ['ios', /\b(?:ios|uikit|uifont|ipad|iphone)\b/],
-    ['android', /\b(?:android|kotlin|compose|gradle|aapt2)\b/],
-    ['harmony', /\b(?:harmony(?:os)?|arkts|ohos)\b/],
-    ['windows', /\b(?:windows|winui|win32|xaml|fluent)\b/],
-    ['linux', /\b(?:linux|gtk4?|adwaita|wayland)\b/],
-    ['web', /\b(?:web|browser|dom|css|mv3|firefox|chromium)\b/],
-    ['tui', /\b(?:tui|terminal|pty)\b/],
-  ];
-  for (const [plat, re] of checks) {
-    if (re.test(low)) found.push(plat);
+function loadJournalEventsAt(repoRoot, journalDir, todayIso) {
+  if (path.isAbsolute(journalDir)) {
+    const resolved = path.resolve(journalDir);
+    return loadJournalEvents(path.dirname(resolved), { journal: { dir: path.basename(resolved) } }, { today: todayIso });
   }
-  if (found.length > 0) return found;
-  const validFallback = fallbackPlatforms.filter((p) => ALL_PLATFORMS.includes(p));
-  return validFallback.length > 0 ? [validFallback[0]] : ['macos'];
+  return loadJournalEvents(repoRoot, { journal: { dir: journalDir } }, { today: todayIso });
+}
+
+function inferPlatformsFromText(heading, body, allowedPlatforms = ['macos']) {
+  const allowed = Array.isArray(allowedPlatforms) && allowedPlatforms.length > 0
+    ? allowedPlatforms.filter((p) => ALL_PLATFORMS.includes(p))
+    : ['macos'];
+  const allowedSet = new Set(allowed.length > 0 ? allowed : ['macos']);
+  const checks = [
+    ['macos', /\b(?:macos|mac os|appkit|nswindow|nsfont|command-comma|darwin)\b/i],
+    ['ios', /\b(?:ios|uikit|uifont|ipad|iphone)\b/i],
+    ['android', /\b(?:android|kotlin|jetpack compose|gradle|aapt2)\b/i],
+    ['harmony', /\b(?:harmony(?:os)?|arkts|ohos)\b/i],
+    ['windows', /\b(?:Windows|WinUI|Win32|XAML|Fluent)\b|\bwindows\s+(?:app|client|build|host|ui|shell|target)\b/],
+    ['linux', /\b(?:linux|gtk4?|adwaita|wayland)\b/i],
+    ['web', /\b(?:web|browser|mv3|firefox|chromium)\b/i],
+    ['tui', /\b(?:TUI|PTY)\b|\btui\s+(?:app|client|surface|pane|mode)\b/],
+  ];
+  const scan = (txt) => {
+    const hits = [];
+    for (const [plat, re] of checks) {
+      if (allowedSet.has(plat) && re.test(txt)) hits.push(plat);
+    }
+    return hits;
+  };
+  const fromHeading = scan(String(heading ?? ''));
+  if (fromHeading.length > 0) return fromHeading;
+  const fromBody = scan(String(body ?? ''));
+  if (fromBody.length > 0) return fromBody;
+  return allowed.length > 0 ? [allowed[0]] : ['macos'];
 }
 
 function inferOsBoundaryFromText(text, platforms) {
@@ -258,14 +274,23 @@ function parseVariancesMarkdownSections(mdText) {
   let inFence = false;
   let fenceChar = null;
   let fenceLen = 0;
+  let curH2 = null;
+  let curLevel = 0;
   let curHeading = null;
+  let curParent = null;
   let curBody = [];
 
   const flush = () => {
     if (curHeading !== null) {
-      sections.push({ heading: curHeading.trim(), body: curBody.join('\n').trim() });
+      const bodyStr = curBody.join('\n').trim();
+      // Keep every level-3 variance entry AND every level-2 heading that has standalone prose (or has no ### children).
+      if (curLevel === 3 || bodyStr.length > 0) {
+        sections.push({ heading: curHeading.trim(), parent: curParent, level: curLevel, body: bodyStr });
+      }
     }
     curHeading = null;
+    curParent = null;
+    curLevel = 0;
     curBody = [];
   };
 
@@ -287,7 +312,17 @@ function parseVariancesMarkdownSections(mdText) {
     }
     if (!inFence && /^##\s+/.test(line)) {
       flush();
-      curHeading = line.replace(/^##\s+/, '');
+      curH2 = line.replace(/^##\s+/, '').trim();
+      curHeading = curH2;
+      curParent = null;
+      curLevel = 2;
+      continue;
+    }
+    if (!inFence && /^###\s+/.test(line)) {
+      flush();
+      curHeading = line.replace(/^###\s+/, '').trim();
+      curParent = curH2;
+      curLevel = 3;
       continue;
     }
     if (curHeading !== null) curBody.push(line);
@@ -316,7 +351,7 @@ function migrateDriftQueue(repoRoot, {
   const maxOpenPerSurface = Number.isInteger(doc.max_open_per_surface) ? doc.max_open_per_surface : null;
   const defaultMaxAgeDays = Number.isInteger(doc.max_age_days) && doc.max_age_days > 0 ? doc.max_age_days : 14;
 
-  const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } }, { today: todayIso });
+  const existing = loadJournalEventsAt(repoRoot, journalDir, todayIso);
   const existingKeys = new Set(existing.events.map((ev) => ev.idempotency_key).filter((k) => typeof k === 'string'));
   const usedIds = new Set(existing.events.map((ev) => ev.event_id).filter((k) => typeof k === 'string'));
 
@@ -491,7 +526,7 @@ function migrateVariancesMd(repoRoot, {
     return { ok: false, errors: [`--review-by (${resolvedReviewBy}) must be within 0..${MAX_TEMP_VARIANCE_REVIEW_DAYS} days of ${todayIso} (got ${reviewDelta}d)`] };
   }
 
-  const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } }, { today: todayIso });
+  const existing = loadJournalEventsAt(repoRoot, journalDir, todayIso);
   const existingKeys = new Set(existing.events.map((ev) => ev.idempotency_key).filter((k) => typeof k === 'string'));
   const usedIds = new Set(existing.events.map((ev) => ev.event_id).filter((k) => typeof k === 'string'));
   const seenCapIds = new Set();
@@ -512,10 +547,9 @@ function migrateVariancesMd(repoRoot, {
     }
     seenCapIds.add(capId);
 
-    const combinedText = `${sec.heading}\n${sec.body}`;
-    const originPlats = inferPlatformsFromText(combinedText, fallbackPlatforms);
-    const osBoundary = inferOsBoundaryFromText(combinedText, originPlats);
-    const sectionSha = sha256String(`${sec.heading}\n---\n${sec.body.replace(/\r\n/g, '\n')}`);
+    const originPlats = inferPlatformsFromText(sec.heading, sec.body, fallbackPlatforms);
+    const osBoundary = inferOsBoundaryFromText(`${sec.heading}\n${sec.body}`, originPlats);
+    const sectionSha = sha256String(`${sec.parent ? `${sec.parent}\n` : ''}${sec.heading}\n---\n${sec.body.replace(/\r\n/g, '\n')}`);
     const eventDate = (dateMatch && isStrictIsoDate(dateMatch[1]))
       ? new Date(`${dateMatch[1]}T00:00:00.000Z`)
       : nowDate;
@@ -536,7 +570,7 @@ function migrateVariancesMd(repoRoot, {
       skippedExisting.push(capId);
       continue;
     }
-    const summaryRaw = `Variance: ${sec.heading}`;
+    const summaryRaw = sec.parent ? `Variance: ${sec.parent} > ${sec.heading}` : `Variance: ${sec.heading}`;
     const summary = summaryRaw.length >= 8 ? summaryRaw.slice(0, 500) : `${summaryRaw} (migrated)`;
     const ev = {
       schema_version: 1,
@@ -678,7 +712,7 @@ export function runMigrate(repoRoot, {
   const existingOpenByCap = new Map();
   const closedCountByCap = new Map();
   if (emitBaselineJournal) {
-    const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } });
+    const existing = loadJournalEventsAt(repoRoot, journalDir, nowDate.toISOString().slice(0, 10));
     for (const ev of existing.events) {
       if (typeof ev.idempotency_key === 'string') existingKeys.add(ev.idempotency_key);
     }

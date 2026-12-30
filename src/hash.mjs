@@ -1069,6 +1069,18 @@ export function formatSpinaToml(config) {
     if (jn.cache_dir && jn.cache_dir !== '.spina/cache') lines.push(`cache_dir = ${JSON.stringify(jn.cache_dir)}`);
     if (jn.strict === true) lines.push('strict = true');
   }
+  if ((config._hasProofsSec || config.proofs?.enabled === true) && config.proofs && typeof config.proofs === 'object') {
+    const pf = config.proofs;
+    const defDir = `${contractsDirRel(config)}/proofs`;
+    const defReceipts = `${config.journal?.cache_dir ?? '.spina/cache'}/receipts.jsonl`;
+    lines.push('');
+    lines.push('[proofs]');
+    lines.push(`enabled = ${pf.enabled ? 'true' : 'false'}`);
+    if (pf.dir && pf.dir !== defDir) lines.push(`dir = ${JSON.stringify(pf.dir)}`);
+    if (typeof pf.max_shard_bytes === 'number' && pf.max_shard_bytes !== 4095) lines.push(`max_shard_bytes = ${pf.max_shard_bytes}`);
+    if (typeof pf.max_file_bytes === 'number' && pf.max_file_bytes !== 32768) lines.push(`max_file_bytes = ${pf.max_file_bytes}`);
+    if (pf.receipts_file && pf.receipts_file !== defReceipts) lines.push(`receipts_file = ${JSON.stringify(pf.receipts_file)}`);
+  }
   if (config._hasUiSpecSec && config.ui_spec && typeof config.ui_spec === 'object') {
     const us = config.ui_spec;
     lines.push('');

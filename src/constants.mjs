@@ -76,8 +76,8 @@ export const DEFAULT_MAX_PERMANENT_VARIANCES = 20;
 export const MAX_TEMP_VARIANCE_REVIEW_DAYS = 90;
 
 /** Content-addressed per-capability proof shard limits & banned ephemeral keys (W3 / Pillar 1). */
-export const PROOF_SHARD_MAX_BYTES = 4096;
-export const PROOF_FILE_MAX_BYTES = 32768;
+export const PROOF_SHARD_MAX_BYTES = 4095; // strict < 4 KB (4096 bytes)
+export const PROOF_FILE_MAX_BYTES = 32768; // inclusive <= 32 KB
 export const BANNED_PROOF_KEYS = Object.freeze([
   'timestamp',
   'generated_at',

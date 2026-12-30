@@ -188,20 +188,20 @@ def build_scenarios() -> list[tuple[str, int, list[int], int]]:
                         out.append((f"acc_{n}{ap}{uc}{vv}{vr}", 4, [n, ap, uc, vv, vr], expected_change_accounted_verdict(n, ap, uc, vv, vr)))
     for extra in ([2, 0, 0, 0, 0], [0, 2, 0, 0, 0], [0, 0, 2, 0, 0], [0, 0, 0, 2, 0], [0, 0, 0, 0, 2]):
         out.append((f"acc_nb_{''.join(map(str, extra))}", 4, extra, expected_change_accounted_verdict(*extra)))
-    # Tag 5: proof shard boundary + non-binary matrix (4096 / 4097 / 0 ceiling)
-    for bs in (0, 512, 4096, 4097):
-        for mb in (0, 4096):
+    # Tag 5: proof shard boundary + non-binary matrix (strict <4 KB: 4095 PASS, 4096 FAIL; file ceiling 32768 inclusive)
+    for bs in (0, 512, 4095, 4096):
+        for mb in (0, 4095):
             for bk in (0, 1):
                 for sv in (0, 1, 2):
                     for st in (0, 1, 2):
                         if mb == 0 and (bk or sv != 1 or st != 1):
                             continue
-                        if bs == 4097 and mb == 4096 and (bk or sv != 1 or st != 1):
+                        if bs == 4096 and mb == 4095 and (bk or sv != 1 or st != 1):
                             continue
-                        if bs in (0, 512) and mb == 4096 and bk == 1 and (sv != 1 or st != 1):
+                        if bs in (0, 512) and mb == 4095 and bk == 1 and (sv != 1 or st != 1):
                             continue
                         out.append((f"ps_{bs}_{mb}_{bk}_{sv}_{st}", 5, [bs, mb, bk, sv, st], expected_proof_shard_verdict(bs, mb, bk, sv, st)))
-    out.append(("ps_bk2", 5, [100, 4096, 2, 1, 1], expected_proof_shard_verdict(100, 4096, 2, 1, 1)))
+    out.append(("ps_bk2", 5, [100, 4095, 2, 1, 1], expected_proof_shard_verdict(100, 4095, 2, 1, 1)))
     out.append(("ps_32k_ok", 5, [32768, 32768, 0, 1, 1], expected_proof_shard_verdict(32768, 32768, 0, 1, 1)))
     out.append(("ps_32k_over", 5, [32769, 32768, 0, 1, 1], expected_proof_shard_verdict(32769, 32768, 0, 1, 1)))
     # Tag 6: exhaustive 32-row binary matrix + non-binary guards for INV_HERMETIC_GATE

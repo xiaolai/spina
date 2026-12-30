@@ -26,6 +26,7 @@ import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from '.
 import { gitCatFileBatch, resolveCommit } from './git.mjs';
 import { canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import { buildOwnershipGraph } from './ownership.mjs';
+import { validateReceiptEntry } from './proof-shards.mjs';
 import { rejectBannedCommitTrailers, validateJournalEventSchema } from './ui-bookkeeping.mjs';
 import { isPlainObject, isStrictIsoDate, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
@@ -238,6 +239,45 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
     if (Array.isArray(obj.entries)) scanJsonObj(obj.entries, defaultKind);
   };
 
+  const scanJsonlFile = (absFile, label, defaultKind) => {
+    let raw;
+    try {
+      raw = fs.readFileSync(absFile, 'utf8');
+    } catch (err) {
+      errors.push(`Evidence source "${label}" unreadable (${err.message})`);
+      return;
+    }
+    const latestBySig = new Map();
+    const anonEntries = [];
+    const lines = raw.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch (err) {
+        errors.push(`${label}:${i + 1}: invalid JSONL (${err.message})`);
+        continue;
+      }
+      const vr = validateReceiptEntry(entry);
+      if (!vr.ok) {
+        errors.push(`${label}:${i + 1}: invalid receipt (${vr.errors.join('; ')})`);
+        continue;
+      }
+      if (typeof entry.semantic_signature_sha256 === 'string') {
+        latestBySig.set(entry.semantic_signature_sha256, entry);
+      } else {
+        anonEntries.push(entry);
+      }
+    }
+    for (const entry of [...latestBySig.values(), ...anonEntries]) {
+      if (entry.status === 'pass') {
+        scanJsonObj(entry, defaultKind);
+      }
+    }
+  };
+
   const loadTarget = (p, kind) => {
     if (!p) return;
     const abs = path.resolve(p);
@@ -248,32 +288,13 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
       errors.push(`Evidence source "${p}" missing or unreadable (${err.message})`);
       return;
     }
+    if (st.isSymbolicLink()) {
+      errors.push(`Evidence source "${p}" symlink rejected`);
+      return;
+    }
     if (st.isFile()) {
       if (abs.endsWith('.jsonl')) {
-        let raw;
-        try {
-          raw = fs.readFileSync(abs, 'utf8');
-        } catch (err) {
-          errors.push(`Evidence source "${p}" unreadable (${err.message})`);
-          return;
-        }
-        const lines = raw.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i].trim();
-          if (!line) continue;
-          try {
-            const entry = JSON.parse(line);
-            if (!isPlainObject(entry)) {
-              errors.push(`${p}:${i + 1}: JSONL receipt line must be an object`);
-              continue;
-            }
-            if (entry.status === undefined || entry.status === 'pass') {
-              scanJsonObj(entry, kind);
-            }
-          } catch (err) {
-            errors.push(`${p}:${i + 1}: invalid JSONL (${err.message})`);
-          }
-        }
+        scanJsonlFile(abs, p, kind);
       } else {
         const loaded = readJsonSafe(abs, p, { requireObject: false });
         if (!loaded.ok) errors.push(loaded.error);
@@ -281,23 +302,9 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
       }
     } else if (st.isDirectory()) {
       const inv = inventoryRepo(abs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
-      for (const f of inv.files) {
+      for (const f of inv.files.sort(cmpCodeUnit)) {
         if (f.endsWith('.jsonl')) {
-          try {
-            const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
-            for (let i = 0; i < lines.length; i++) {
-              const line = lines[i].trim();
-              if (!line) continue;
-              try {
-                const entry = JSON.parse(line);
-                if (isPlainObject(entry) && (entry.status === undefined || entry.status === 'pass')) scanJsonObj(entry, kind);
-              } catch (err) {
-                errors.push(`${f}:${i + 1}: invalid JSONL (${err.message})`);
-              }
-            }
-          } catch (err) {
-            errors.push(`${f}: unreadable (${err.message})`);
-          }
+          scanJsonlFile(f, f, kind);
           continue;
         }
         if (!f.endsWith('.json')) continue;

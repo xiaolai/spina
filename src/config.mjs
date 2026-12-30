@@ -1049,16 +1049,16 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     }
     if (Object.hasOwn(proofsRaw, 'max_shard_bytes')) {
       const v = proofsRaw.max_shard_bytes;
-      if (!Number.isInteger(v) || v < 256 || v > 32768) {
-        errors.push(`proofs.max_shard_bytes must be an integer in [256, 32768] (got ${JSON.stringify(v)})`);
+      if (!Number.isInteger(v) || v < 256 || v > PROOF_SHARD_MAX_BYTES) {
+        errors.push(`proofs.max_shard_bytes must be an integer in [256, ${PROOF_SHARD_MAX_BYTES}] (strict <4 KB; got ${JSON.stringify(v)})`);
       } else {
         resolvedProofs.max_shard_bytes = v;
       }
     }
     if (Object.hasOwn(proofsRaw, 'max_file_bytes')) {
       const v = proofsRaw.max_file_bytes;
-      if (!Number.isInteger(v) || v < 256 || v > 65536) {
-        errors.push(`proofs.max_file_bytes must be an integer in [256, 65536] (got ${JSON.stringify(v)})`);
+      if (!Number.isInteger(v) || v < 256 || v > PROOF_FILE_MAX_BYTES) {
+        errors.push(`proofs.max_file_bytes must be an integer in [256, ${PROOF_FILE_MAX_BYTES}] (max 32 KB; got ${JSON.stringify(v)})`);
       } else {
         resolvedProofs.max_file_bytes = v;
       }

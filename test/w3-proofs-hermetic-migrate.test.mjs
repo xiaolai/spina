@@ -14,9 +14,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { initProject } from '../src/scaffold.mjs';
-import { loadSpinaConfig } from '../src/config.mjs';
+import { loadSpinaConfig, validateAndExpandConfig } from '../src/config.mjs';
+import { parseToml } from '../src/toml.mjs';
+import { formatSpinaToml } from '../src/hash.mjs';
 import { runGen } from '../src/gen.mjs';
 import { runCheck } from '../src/check.mjs';
+import { runImpact } from '../src/impact.mjs';
 import { checkJournalAppendOnly, checkNoFakeWaiver, loadJournalEvents, projectJournal } from '../src/journal.mjs';
 import { runMigrate } from '../src/migrate.mjs';
 import {
@@ -78,16 +81,18 @@ test('W3 (1): per-capability proof shards (<4 KB), banned keys, closed schema, a
     initGitRepo(root);
     const baseSha = git(root, ['rev-parse', 'HEAD']);
 
-    // Default unmodified 0.6.x repo with NO [proofs] and monolithic >32 KB legacy lock stays NOT_APPLICABLE.
+    // Default unmodified 0.6.x repo with NO [proofs] and monolithic >32 KB legacy lock + nested Rattle dir stays NOT_APPLICABLE.
     const bigLegacy = { capabilities: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`CAP-${i}`, { result: 'pass', note: 'x'.repeat(80) }])) };
     wf(root, 'contracts/proofs/macos.lock.json', JSON.stringify(bigLegacy, null, 2));
+    wf(root, 'contracts/proofs/conversation-switcher/proof_receipt.json', JSON.stringify({ target: 'conversation-switcher' }));
+    wf(root, 'contracts/proofs/conversation-switcher/vectors.json', JSON.stringify({ vectors: [] }));
     const legacyCfg = loadSpinaConfig(root).config;
     const legacyChk = checkProofDiffBounded(root, legacyCfg);
     assert.equal(legacyChk.ok, true);
     assert.equal(legacyChk.verdict, 'NOT_APPLICABLE');
 
-    // Remove legacy file, opt in via [proofs] enabled = true, write valid <4 KB shard.
-    fs.rmSync(path.join(root, 'contracts/proofs/macos.lock.json'));
+    // Remove legacy files, opt in via [proofs] enabled = true, write valid <4 KB shard.
+    fs.rmSync(path.join(root, 'contracts/proofs'), { recursive: true, force: true });
     fs.appendFileSync(path.join(root, 'spina.toml'), '\n[proofs]\nenabled = true\n');
     const cfg = loadSpinaConfig(root).config;
 
@@ -132,13 +137,66 @@ test('W3 (1): per-capability proof shards (<4 KB), banned keys, closed schema, a
     assert.equal(overShard.ok, false);
     assert.equal(overShard.verdict_code, 1);
 
+    // Exact strict <4 KB boundary: 4095 bytes PASS, 4096 bytes FAIL (even if caller tries maxShardBytes: 8192).
+    const mkSizedShard = (targetBytes) => {
+      const anchors = Array.from({ length: 24 }, (_, i) => `apple/Views/AuthViewPart_${String(i).padStart(2, '0')}_${'a'.repeat(100)}.swift#Body`);
+      const base = { ...shard, anchors, reason: '' };
+      const overhead = Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.keys(base).sort().map((k) => [k, base[k]])), null, 2) + '\n', 'utf8');
+      const pad = targetBytes - overhead;
+      assert.ok(pad >= 0 && pad <= 512, `expected reason pad in [0, 512], got ${pad}`);
+      return { ...base, reason: 'r'.repeat(pad) };
+    };
+    const s4095 = mkSizedShard(4095);
+    const s4096 = mkSizedShard(4096);
+    assert.equal(validateProofShard(s4095, { expectedSurface: 'macos', expectedCapId: 'AUTH-001' }).ok, true);
+    assert.equal(validateProofShard(s4095, { expectedSurface: 'macos', expectedCapId: 'AUTH-001' }).byte_size, 4095);
+    const fail4096 = validateProofShard(s4096, { expectedSurface: 'macos', expectedCapId: 'AUTH-001' });
+    assert.equal(fail4096.ok, false);
+    assert.equal(fail4096.byte_size, 4096);
+    assert.equal(fail4096.verdict_code, 1);
+    assert.equal(validateProofShard(s4096, { expectedSurface: 'macos', expectedCapId: 'AUTH-001', maxShardBytes: 8192 }).ok, false);
+
     // Schema & status negative controls.
     assert.equal(validateProofShard({ ...shard, extra_field: 1 }).verdict_code, 3);
     assert.equal(validateProofShard({ ...shard, surface: 'web' }, { expectedSurface: 'macos', expectedCapId: 'AUTH-001' }).verdict_code, 3);
     assert.equal(validateProofShard({ ...shard, status: 'maybe' }).verdict_code, 4);
     assert.equal(validateProofShard({ ...shard, result: 'yellow' }).verdict_code, 4);
-    assert.equal(proofShardVerdict(4097, 4096, 0, 1, 1), 1);
+    assert.equal(proofShardVerdict(4095, 4095, 0, 1, 1), 0);
+    assert.equal(proofShardVerdict(4096, 4095, 0, 1, 1), 1);
     assert.equal(proofShardVerdict(100, 0, 0, 1, 1), 1);
+
+    // Explicit --base/--head validates committed blobs at --head even after working tree is fixed or deleted.
+    const badHeadShard = { ...shard, capability_id: 'BAD-HEAD', runner_head_sha: '1'.repeat(40) };
+    wf(root, 'contracts/proofs/macos/BAD-HEAD.json', JSON.stringify(badHeadShard, null, 2) + '\n');
+    git(root, ['add', 'contracts/proofs/macos/BAD-HEAD.json']);
+    git(root, ['commit', '-m', 'add banned shard']);
+    const badHeadSha = git(root, ['rev-parse', 'HEAD']);
+    fs.rmSync(path.join(root, 'contracts/proofs'), { recursive: true, force: true });
+    const headChk = checkProofDiffBounded(root, cfg, { base: baseSha, head: badHeadSha, includeWorkingTree: false });
+    assert.equal(headChk.ok, false);
+    assert.match(headChk.errors.join('\n'), /runner_head_sha/);
+    const cliBadHead = runCli(['proofs', 'check', '--dir', root, '--base', baseSha, '--head', badHeadSha, '--json'], root);
+    assert.equal(cliBadHead.status, 1);
+
+    // runImpact schedules INV_PROOF_DIFF_BOUNDED on proof shard changes.
+    const impProofs = runImpact(root, { base: baseSha, head: badHeadSha });
+    assert.ok(impProofs.required_invariants.includes('INV_PROOF_DIFF_BOUNDED'));
+
+    // formatSpinaToml round-trips [proofs] cleanly without silently dropping settings.
+    const rtRoot = mkTmp();
+    try {
+      initProject(rtRoot, { name: 'roundtrip', platforms: ['macos', 'web'] });
+      fs.appendFileSync(path.join(rtRoot, 'spina.toml'), '\n[proofs]\nenabled = true\ndir = "contracts/per-cap"\nmax_shard_bytes = 2048\nmax_file_bytes = 16384\nreceipts_file = ".spina/cache/custom-receipts.jsonl"\n');
+      const loadedCfg = loadSpinaConfig(rtRoot).config;
+      const serialized = formatSpinaToml(loadedCfg);
+      const reparsed = validateAndExpandConfig(parseToml(serialized));
+      assert.equal(reparsed.ok, true, reparsed.errors.join('; '));
+      assert.deepEqual(reparsed.config.proofs, loadedCfg.proofs);
+    } finally {
+      fs.rmSync(rtRoot, { recursive: true, force: true });
+    }
+    fs.mkdirSync(path.join(root, 'contracts/proofs/macos'), { recursive: true });
+    writeProofShard(root, cfg, shard);
 
     // Monolithic >32 KB file inside proofs dir fails INV_PROOF_DIFF_BOUNDED when opted in (both file size and git diff delta).
     wf(root, 'contracts/proofs/macos.lock.json', JSON.stringify(bigLegacy, null, 2));
@@ -165,14 +223,15 @@ test('W3 (1): per-capability proof shards (<4 KB), banned keys, closed schema, a
     assert.match(symChk.errors.join('\n'), /symlink rejected/);
     fs.unlinkSync(path.join(root, 'contracts/proofs/macos/LINK-01.json'));
 
-    // [proofs] validation failures.
+    // [proofs] validation failures (rejects relaxing strict <4 KB / 32 KB ceilings and overlapping receipts path).
     const badCfgRoot = mkTmp();
     try {
       initProject(badCfgRoot, { name: 'badproof', platforms: ['web'] });
-      fs.appendFileSync(path.join(badCfgRoot, 'spina.toml'), '\n[proofs]\nenabled = true\nmax_shard_bytes = 5000\nmax_file_bytes = 4096\nreceipts_file = "contracts/receipts.jsonl"\n');
+      fs.appendFileSync(path.join(badCfgRoot, 'spina.toml'), '\n[proofs]\nenabled = true\nmax_shard_bytes = 4096\nmax_file_bytes = 65536\nreceipts_file = "contracts/receipts.jsonl"\n');
       const r = loadSpinaConfig(badCfgRoot);
       assert.equal(r.ok, false);
-      assert.match(r.errors.join('\n'), /max_shard_bytes.*cannot exceed/);
+      assert.match(r.errors.join('\n'), /max_shard_bytes.*4095/);
+      assert.match(r.errors.join('\n'), /max_file_bytes.*32768/);
       assert.match(r.errors.join('\n'), /receipts_file.*outside contracts/);
     } finally {
       fs.rmSync(badCfgRoot, { recursive: true, force: true });
@@ -189,14 +248,17 @@ test('W3 (2): .spina/cache/receipts.jsonl semantic hashing survives whitespace/c
     fs.appendFileSync(path.join(root, 'spina.toml'), '\n[journal]\nenabled = true\n[proofs]\nenabled = true\n');
     const cfg = loadSpinaConfig(root).config;
 
-    // Formatting & comment changes preserve semantic signature identically.
+    // Formatting & comment changes preserve semantic signature identically (isolated string-literal whitespace & JS operator/ASI checks).
     const bodyV1 = 'func greet() {\n  // old comment\n  let msg = "hello   world"\n  return msg\n}\n';
     const bodyV2 = 'func greet(){/* reformatted */let msg="hello   world"\n\nreturn msg}';
-    const bodyChangedStr = 'func greet() { let msg = "hello world"; return msg; }';
-    const bodyChangedLogic = 'func greet() { let msg = "hello   world"; return ""; }';
+    const bodyChangedStr = 'func greet() {\n  let msg = "hello world"\n  return msg\n}\n';
+    const bodyChangedLogic = 'func greet() { let msg = "hello   world"\n  return "" }';
 
     assert.equal(normalizeCodeForSemanticHash(bodyV1, 'Auth.swift'), normalizeCodeForSemanticHash(bodyV2, 'Auth.swift'));
     assert.notEqual(normalizeCodeForSemanticHash(bodyV1, 'Auth.swift'), normalizeCodeForSemanticHash(bodyChangedStr, 'Auth.swift'));
+    // JS operator spacing invariant + ASI newline preserved.
+    assert.equal(normalizeCodeForSemanticHash('return embedHits + litHits;', 'a.mjs'), normalizeCodeForSemanticHash('return embedHits+litHits;', 'a.mjs'));
+    assert.notEqual(normalizeCodeForSemanticHash('return embedHits;', 'a.mjs'), normalizeCodeForSemanticHash('return\nembedHits;', 'a.mjs'));
 
     const sig1 = computeSemanticSignature({
       capabilityId: 'UI-001',
@@ -291,6 +353,52 @@ test('W3 (2): .spina/cache/receipts.jsonl semantic hashing survives whitespace/c
     assert.equal(badProj.ok, false);
     assert.match(badProj.errors.join('\n'), /ERR_REFACTOR_HASH_MISMATCH/);
 
+    // Latest receipt per semantic signature wins: pass superseded by fail MUST NOT verify refactor.
+    const supSig = '5'.repeat(64);
+    const supDigest = '6'.repeat(64);
+    const supPath = path.join(root, '.spina/cache/superseded.jsonl');
+    wf(root, '.spina/cache/superseded.jsonl', [
+      JSON.stringify({ schema_version: 1, semantic_signature_sha256: supSig, status: 'pass', evidence_refs: { token_output_sha256: supDigest } }),
+      JSON.stringify({ schema_version: 1, semantic_signature_sha256: supSig, status: 'fail', evidence_refs: { token_output_sha256: supDigest } }),
+    ].join('\n') + '\n');
+    const supProj = projectJournal(root, cfg, {
+      receiptsPath: supPath,
+      strict: true,
+      events: [{
+        schema_version: 1,
+        event_id: '20261230T100002Z-CCCCCCCCCCCCCCCC',
+        idempotency_key: `sha256:${'7'.repeat(64)}`,
+        kind: 'refactor_verified',
+        created_at: '2026-12-30T10:00:02Z',
+        origin_platforms: ['macos'],
+        capability_ids: ['UI-001'],
+        summary: 'Superseded pass receipt must fail closed',
+        evidence_refs: { token_output_sha256: supDigest },
+      }],
+    });
+    assert.equal(supProj.ok, false);
+
+    // Statusless/invalid JSONL receipt line fails closed even under strict projection.
+    const invalidPath = path.join(root, '.spina/cache/invalid-receipt.jsonl');
+    wf(root, '.spina/cache/invalid-receipt.jsonl', JSON.stringify({ schema_version: 1, semantic_signature_sha256: supSig, evidence_refs: { token_output_sha256: supDigest } }) + '\n');
+    const invProj = projectJournal(root, cfg, {
+      receiptsPath: invalidPath,
+      strict: true,
+      events: [{
+        schema_version: 1,
+        event_id: '20261230T100003Z-DDDDDDDDDDDDDDDD',
+        idempotency_key: `sha256:${'8'.repeat(64)}`,
+        kind: 'refactor_verified',
+        created_at: '2026-12-30T10:00:03Z',
+        origin_platforms: ['macos'],
+        capability_ids: ['UI-001'],
+        summary: 'Invalid receipt line must fail closed',
+        evidence_refs: { token_output_sha256: supDigest },
+      }],
+    });
+    assert.equal(invProj.ok, false);
+    assert.match(invProj.errors.join('\n'), /invalid receipt/);
+
     // Corrupt JSONL line is reported honestly.
     fs.appendFileSync(path.join(root, '.spina/cache/receipts.jsonl'), '{broken json\n', 'utf8');
     const corruptIdx = loadReceiptIndex(root, cfg);
@@ -366,21 +474,26 @@ test('W3 (3): migrate --from-drift-queue & --from-variances-md reconcile cleanly
     assert.equal(dqRerun.baseline_events_count, 0);
     assert.equal(dqRerun.skipped_existing_events, 2);
 
-    // Migrate ui-variances.md (with fenced code block containing fake ## header).
+    // Migrate ui-variances.md (with fenced code block containing fake ## header, ### child entry, #### sub-step, and prose "compact windows").
     const varPath = wf(root, '.spina/ui-variances.md', [
       '# Native UI differences',
       '',
       '## macOS workspace header',
-      'Display bare brand mark in the macOS toolbar header slot.',
+      'Display bare brand mark in compact windows with UIKit fallback notes.',
       '',
       '```markdown',
       '## Not a real section inside fence',
+      '### Also ignored inside fence',
       '```',
       '',
-      '## 2026-12-28 · safe transcript media override (M01)',
-      'macOS AppKit bubble renderer preserves native spacing.',
+      '## Parent section with nested entries',
       '',
-      '## 2026-12-28 · duplicate heading check (M01)',
+      '### 2026-12-28 · safe transcript media override (M01)',
+      'macOS AppKit bubble renderer preserves native spacing.',
+      '#### Sub-step stays folded inside M01',
+      'Detail line.',
+      '',
+      '### 2026-12-28 · duplicate heading check (M01)',
       'Second section sharing tag M01 gets unique capability ID.',
       '',
     ].join('\n'));
@@ -390,28 +503,35 @@ test('W3 (3): migrate --from-drift-queue & --from-variances-md reconcile cleanly
     assert.equal(badReview.ok, false);
     assert.match(badReview.errors.join('\n'), /must be within 0\.\.90 days/);
 
-    // Dry-run & write via CLI.
-    const cliVar = runCli(['migrate', '--dir', root, '--from-variances-md', varPath, '--review-by', '2027-01-29', '--write', '--json'], root);
+    // Compute dynamic future review date so test never expires across calendar dates.
+    const futureDt = new Date(Date.now() + 30 * 86400000);
+    const futureReviewBy = futureDt.toISOString().slice(0, 10);
+
+    // Dry-run & write via CLI with absolute --journal-dir (tests idempotency across absolute paths).
+    const absJournalDir = path.join(root, '.spina/journal');
+    const cliVar = runCli(['migrate', '--dir', root, '--from-variances-md', varPath, '--journal-dir', absJournalDir, '--review-by', futureReviewBy, '--write', '--json'], root);
     assert.equal(cliVar.status, 0, cliVar.stderr || cliVar.stdout);
     const cliVarJson = JSON.parse(cliVar.stdout);
     assert.equal(cliVarJson.reconciled, true);
     assert.equal(cliVarJson.source_sections, 3);
     assert.equal(cliVarJson.baseline_events_count, 3);
 
-    // Rerunning variances-md is idempotent.
-    const cliVarRerun = runCli(['migrate', '--dir', root, '--from-variances-md', varPath, '--review-by', '2027-01-29', '--write', '--json'], root);
+    // Rerunning variances-md with absolute --journal-dir is strictly idempotent.
+    const cliVarRerun = runCli(['migrate', '--dir', root, '--from-variances-md', varPath, '--journal-dir', absJournalDir, '--review-by', futureReviewBy, '--write', '--json'], root);
     assert.equal(cliVarRerun.status, 0);
     assert.equal(JSON.parse(cliVarRerun.stdout).skipped_existing_events, 3);
 
-    // All 5 migrated journal events pass schema, append-only, and anti-fake-waiver checks (no permanent waivers minted).
-    const loaded = loadJournalEvents(root, cfg, { today: '2026-12-30' });
+    // All 5 migrated journal events pass schema, append-only, and anti-fake-waiver checks (no permanent waivers minted; no false windows/ios from prose).
+    const loaded = loadJournalEvents(root, cfg, { today: new Date().toISOString().slice(0, 10) });
     assert.equal(loaded.ok, true, loaded.errors.join('\n'));
     assert.equal(loaded.events.length, 5);
     const varianceEvs = loaded.events.filter((e) => e.kind === 'platform_variance');
     assert.equal(varianceEvs.length, 3);
-    assert.ok(varianceEvs.every((e) => e.permanent === false && e.review_by === '2027-01-29'));
-    assert.equal(checkJournalAppendOnly(root, cfg, { today: '2026-12-30' }).ok, true);
-    assert.equal(checkNoFakeWaiver(root, cfg, { journalEvents: loaded.events, today: '2026-12-30' }).ok, true);
+    assert.ok(varianceEvs.every((e) => e.permanent === false && e.review_by === futureReviewBy));
+    const headerEv = varianceEvs.find((e) => e.summary.includes('macOS workspace header'));
+    assert.deepEqual(headerEv.origin_platforms, ['macos']);
+    assert.equal(checkJournalAppendOnly(root, cfg, { today: new Date().toISOString().slice(0, 10) }).ok, true);
+    assert.equal(checkNoFakeWaiver(root, cfg, { journalEvents: loaded.events, today: new Date().toISOString().slice(0, 10) }).ok, true);
 
     // Deterministic projection omits generated_at and is byte-identical across calls.
     const p1 = runCli(['project', '--dir', root, '--deterministic', '--json'], root);
@@ -486,6 +606,30 @@ test('W3 (4): INV_HERMETIC_GATE rejects gitignored/untracked/missing/symlinked b
     assert.equal(ignRes.ok, false);
     assert.equal(ignRes.violations[0].verdict_code, 2);
     assert.match(ignRes.errors.join('\n'), /ERR_GITIGNORED_BASELINE/);
+
+    // Gitignored baseline referenced in rules[].match (matching mochie/clients/.legion/verification.yaml:947) -> ERR_GITIGNORED_BASELINE.
+    wf(root, '.legion/verification.yaml', [
+      'version: 1',
+      'rules:',
+      '  - name: spina-contracts',
+      '    match:',
+      '      - "apple/**"',
+      '      - ".legion/local-baseline.json"',
+      '    verifiers:',
+      '      - ok_gate',
+      '',
+    ].join('\n'));
+    const ruleIgnRes = checkHermeticGate(root, cfg);
+    assert.equal(ruleIgnRes.ok, false);
+    assert.equal(ruleIgnRes.violations[0].verdict_code, 2);
+    assert.match(ruleIgnRes.errors.join('\n'), /ERR_GITIGNORED_BASELINE.*local-baseline\.json/);
+
+    // runImpact schedules INV_HERMETIC_GATE when .legion/verification.yaml changes.
+    const prevSha = git(root, ['rev-parse', 'HEAD']);
+    git(root, ['add', '-f', '.legion/verification.yaml']);
+    git(root, ['commit', '-m', 'touch verification yaml']);
+    const nextSha = git(root, ['rev-parse', 'HEAD']);
+    assert.ok(runImpact(root, { base: prevSha, head: nextSha }).required_invariants.includes('INV_HERMETIC_GATE'));
 
     // Gitignored generated/abi-verified.json referenced via [evidence_targets].artifacts -> ERR_GITIGNORED_BASELINE.
     wf(root, '.legion/verification.yaml', 'version: 1\nverifiers:\n  ok_gate:\n    command: "node scripts/gate.mjs"\n');
