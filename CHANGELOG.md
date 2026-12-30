@@ -2,9 +2,9 @@
 
 All notable changes to Spina are documented in this file.
 
-## [1.0.0] - 2026-12-30
+## [0.7.0] - 2026-12-30
 
-Local `v1.0.0` release preparation (`#3850`, child of `#3787`) completing Stages 0A, 1, Tier 2, and 2 across Waves `W1A`–`W6B`. Generated code banners stay on `SPINA_GENERATOR_ABI_REV = '1'` (`spina-gen/1`), while `v1.0.0` introduces intentional codegen upgrades (`.resw` `{0}`, pure GTK 4 `@define-color`, compact `xcstrings`, Go GTK 4 scalars) that warrant a major version bump from `0.6.0`.
+Release `v0.7.0` (`#3851`, following `#3850` / `#3787`) completing Stages 0A, 1, Tier 2, and 2 across Waves `W1A`–`W6B`. Generated code banners stay on `SPINA_GENERATOR_ABI_REV = '1'` (`spina-gen/1`), while `v0.7.0` introduces intentional codegen upgrades (`.resw` `{0}`, pure GTK 4 `@define-color`, compact `xcstrings`, Go GTK 4 scalars). Existing `0.5.x`/`0.6.x` consumer repos fail closed on `upgrade --check` and `INV_SPINA_CLEAN_GEN` until migrated via `spina upgrade` (and `spina upgrade --pin` when `spina.toml` pins `spina_version`).
 
 ### Stage 0A — Cross-Platform Emitter Fixes (`#3708`, `#3733`, `#3734`)
 - Converted `.resw` printf specifiers to `.NET` `{0}` placeholders with `@` parity checks and escaped mixed braces.

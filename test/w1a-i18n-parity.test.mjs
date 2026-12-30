@@ -81,7 +81,7 @@ test('W1A (1): stable xcstrings drops fallback i18n_sha256 comment (1-key edit i
     assert.ok(changed > 0 && changed <= 17, `expected 1..17 diff lines for 2-locale added key stanza, got ${changed}`);
     assert.equal(after.includes('i18n_sha256'), false);
     assert.equal(SPINA_GENERATOR_ABI_REV, '1');
-    assert.equal(SPINA_VERSION, '1.0.0');
+    assert.equal(SPINA_VERSION, '0.7.0');
 
     // Single-locale (en.json only) 200-key catalog adding 1 key must be <= 15 diff lines.
     fs.rmSync(path.join(root, 'contracts/i18n/zh-Hans.json'), { force: true });

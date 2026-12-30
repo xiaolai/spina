@@ -170,7 +170,7 @@ function writeMinimalProject(root, { appName = 'w1bapp', platforms = ['macos', '
 }
 
 test('W1B (1): constants preserve ABI rev 1 and recognize spina_tokens.go/.rs and spina_adaptive.go', () => {
-  assert.equal(SPINA_VERSION, '1.0.0');
+  assert.equal(SPINA_VERSION, '0.7.0');
   assert.equal(SPINA_GENERATOR_ABI_REV, '1');
   for (const [rel, dom] of [
     ['linux/generated/spina_tokens.go', 'tokens'],

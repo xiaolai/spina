@@ -968,7 +968,7 @@ test('INV_SINGLE_TOKEN_SOT rejects duplicate token keys across files and undecla
   }
 });
 
-test('unmodified 0.5.0 non-opted-in repo stays 0.6.0-compatible while 1.0.0, opted-in, and drifted repos fail closed', () => {
+test('unmodified 0.5.0 non-opted-in repo stays 0.6.0-compatible while 0.7.0+, opted-in, and drifted repos fail closed', () => {
   const root = mkTmp();
   try {
     assert.equal(initProject(root, { name: 'compat', platforms: ['macos', 'web'] }).ok, true);
@@ -1005,7 +1005,7 @@ test('unmodified 0.5.0 non-opted-in repo stays 0.6.0-compatible while 1.0.0, opt
     assert.equal(isLockPatchCompatible(compatLock, lock060, bannerCheck, { allowLegacy05x: true }), true);
     assert.equal(isLockPatchCompatible(compatLock, lock060, (r, s, dv, bv) => bannerCheck(r, s, dv, bv, false), { allowLegacy05x: false }), false);
 
-    // Major 1.0.0 CLI MUST fail closed on legacy 0.5.0 banners while keeping INV_SINGLE_TOKEN_SOT NOT_APPLICABLE.
+    // CLI >= 0.7.0 MUST fail closed on legacy 0.5.0 banners while keeping INV_SINGLE_TOKEN_SOT NOT_APPLICABLE.
     const majorChk = runCheck(root, { mode: 'dev', toolchains: { macos: true, web: true } });
     assert.equal(majorChk.invariants.INV_SPINA_CLEAN_GEN.ok, false);
     assert.equal(majorChk.invariants.INV_SINGLE_TOKEN_SOT.verdict, 'NOT_APPLICABLE');

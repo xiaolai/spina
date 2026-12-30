@@ -137,7 +137,7 @@ test('history replay: unmodified tonus stays backward-compatible under Phase 1',
         assert.equal(diskText, genText, `unexpected non-comment body drift on ${rel}`);
         continue;
       }
-      // `isCompatLegacy05xBanner` scopes legacy 0.5.x banner equivalence strictly to 0.6.x (not major 1.0.0);
+      // `isCompatLegacy05xBanner` scopes legacy 0.5.x banner equivalence strictly to 0.6.x (not 0.7.0+);
       // compare against '0.6.0' here to verify zero non-banner body drift on unmodified tonus.
       assert.equal(
         isPatchBannerEquivalent(rel, diskText, genText, lockVersion, '0.6.0', { allowLegacy05x: true }),

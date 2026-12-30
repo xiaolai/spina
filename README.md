@@ -25,7 +25,7 @@ Pass `--config <path>` to target a custom config file; Spina also auto-discovers
 - **Scaffold & adopt:** `init <name>`, `adopt [--dry-run|--write]`, `platform list|add|remove` (alias: `add-platform`), `adaptive init|status`.
 - **Codegen & export:** `gen [--check] [--dry-run]`, `export --format faber-tokens [--out <file>]`, `diff`, `status`, `doctor`, `upgrade [--check] [--dry-run] [--pin]`, `review-snapshot [--mode dev|pr|release] [--out <file>] [--open]`.
 - **Checks & gates:** `check [--mode dev|pr|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--no-cache | --write-cache] [--explain]`, `impact --base <ref> [--head <ref>]`, `ratchet init|status|tighten`, `gate run|diff|install-hooks|init-ci`, `ledger [--limit <N>]`, `evidence status`, `proofs check [--base <ref>] [--head <ref>]`, `literal-policy check|prune|compact`, `abi build [--emit-index] | verify [--require <csv>] [--strict-platforms] [--index <file>] [--max-errors <N> | --full]`.
-- **UI/UX bookkeeping (opt-in via `[ownership]` / `[journal]`):** `ownership [--max-errors <N> | --full]`, `classify --base <ref>`, `record --base <ref> --summary "..."`, `project [--deterministic] [--write-cache]`, `drift [--emit-worklist] [--mode dev|release] [--max-errors <N> | --full]`, `migrate (--from-mochie-ledger | --from-capability-ledger | --from-drift-queue | --from-variances-md) [--dry-run|--write]`.
+- **UI/UX bookkeeping (opt-in via `[ownership]` / `[journal]`):** `ownership [--max-errors <N> | --full]`, `classify --base <ref>`, `record --base <ref> --summary "..."`, `project [--deterministic] [--write-cache]`, `drift [--emit-worklist] [--mode dev|release] [--max-errors <N> | --full]`, `migrate (--from-mochie-ledger <path> | --from-capability-ledger <path> | --from-drift-queue <path> | --from-variances-md <path>) [--dry-run|--write]`.
 
 `spina abi verify` returns exit code `0` on pass, `2` on missing/stale/invalid manifest or config error, and `3` when required platforms (via `--require` or `--strict-platforms`) are missing or unprovisioned.
 
@@ -48,7 +48,7 @@ Pass `--config <path>` to target a custom config file; Spina also auto-discovers
 15. `INV_UI_CHANGE_ACCOUNTED` — opt-in diff-to-journal accounting with `file#Symbol` causal attribution.
 16. `INV_NO_FAKE_WAIVER` — blocks banned waiver trailers (`Parity-Scope:`, `Spina-Scope:`, `os_hig_only:`) and invalid `platform_variance` events.
 17. `INV_PROOF_DIFF_BOUNDED` — `<4 KB` per-capability proof shards (no timestamps or `runner_head_sha`) and `<= 32 KB` proof file/diff cap.
-18. `INV_HERMETIC_GATE` — rejects gitignored, untracked, or symlinked baselines referenced by `.legion/verification.yaml` or `[evidence_targets]`.
+18. `INV_HERMETIC_GATE` — flags gitignored, untracked, or symlinked baselines referenced by `.legion/verification.yaml` or `[evidence_targets]` (warns as `UNPROVISIONED` in dev when `enforce = false`; fails closed when enforced).
 19. `INV_EVIDENCE_COVERAGE` — executable evidence receipts when `contracts/coverage.json`, `contracts/capabilities.json`, or `[evidence_targets]` is enabled.
 20. `INV_NO_SILENT_SKIP` — explicit `PASS | FAIL | NOT_APPLICABLE | UNPROVISIONED` cell matrix (`pr` and `release` fail on `UNPROVISIONED` required cells).
 
