@@ -266,6 +266,7 @@ function main() {
   if (!parsed.ok) { failUsage(parsed.error, wantJson); return; }
   const { opts, positionals } = parsed;
   const dir = opts.dir ? path.resolve(cwd, opts.dir) : cwd;
+  const resolveCwdPath = (p) => (p ? path.resolve(cwd, p) : null);
   const configPath = opts.config ?? null;
 
   if (fullCmd === 'init') {
@@ -367,9 +368,9 @@ function main() {
       base: opts.base ?? null,
       head: opts.head ?? 'HEAD',
       only: onlySet,
-      evidenceReceiptsPath: opts.evidenceReceipts ?? null,
-      receiptsPath: opts.receipts ?? null,
-      faberEvidencePath: opts.faberEvidence ?? null,
+      evidenceReceiptsPath: resolveCwdPath(opts.evidenceReceipts),
+      receiptsPath: resolveCwdPath(opts.receipts),
+      faberEvidencePath: resolveCwdPath(opts.faberEvidence),
       configPath,
       useCache: !opts.noCache,
       writeCache: opts.writeCache ? true : null,
@@ -383,10 +384,11 @@ function main() {
       res.explanations = Object.fromEntries(Object.entries(res.invariants).filter(([, v]) => !v.ok).map(([k]) => [k, EXPLAIN[k] ?? 'Inspect error details above.']));
     }
     if (opts.receipt) {
+      const receiptPath = resolveCwdPath(opts.receipt);
       let sameInput = false;
       if (opts.evidenceReceipts) {
-        const ra = path.resolve(opts.receipt);
-        const rb = path.resolve(opts.evidenceReceipts);
+        const ra = receiptPath;
+        const rb = resolveCwdPath(opts.evidenceReceipts);
         if (resolvePathCanonical(ra) === resolvePathCanonical(rb)) {
           sameInput = true;
         } else {
@@ -435,7 +437,7 @@ function main() {
             rec = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
           }
           try {
-            res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir, config: cfgObj });
+            res.receipt_path = writeReceiptSafe(receiptPath, rec, { repoRoot: dir, config: cfgObj });
           } catch (err) {
             res.ok = false;
             res.errors.push(`Failed writing receipt: ${err.message}`);
@@ -557,7 +559,7 @@ function main() {
   if (fullCmd === 'project') {
     const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
-    const res = projectJournal(dir, cfgR.config, { receiptsPath: opts.receipts ?? null, faberEvidencePath: opts.faberEvidence ?? null, deterministic: Boolean(opts.deterministic), writeCache: Boolean(opts.writeCache) });
+    const res = projectJournal(dir, cfgR.config, { receiptsPath: resolveCwdPath(opts.receipts), faberEvidencePath: resolveCwdPath(opts.faberEvidence), deterministic: Boolean(opts.deterministic), writeCache: Boolean(opts.writeCache) });
     emit(fullCmd, opts, res, () => logLine(`OK project events=${res.event_count} open=${res.counts.open_obligations} closed=${res.counts.closed_obligations} overdue=${res.counts.overdue_obligations}`));
     return;
   }
@@ -568,10 +570,10 @@ function main() {
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}, { maxErrors }); return; }
     const res = runDrift(dir, cfgR.config, {
       emitWorklist: Boolean(opts.emitWorklist),
-      outPath: opts.out ?? null,
+      outPath: resolveCwdPath(opts.out),
       mode: opts.mode ?? 'dev',
-      receiptsPath: opts.receipts ?? null,
-      faberEvidencePath: opts.faberEvidence ?? null,
+      receiptsPath: resolveCwdPath(opts.receipts),
+      faberEvidencePath: resolveCwdPath(opts.faberEvidence),
     });
     emit(fullCmd, opts, res, () => logLine(`OK drift open=${res.worklist.counts.open_obligations} overdue=${res.worklist.counts.overdue_obligations}${res.out_path ? ` -> ${res.out_path}` : ''}`), { maxErrors });
     return;
@@ -661,7 +663,7 @@ function main() {
   if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin), configPath }); emit(fullCmd, opts, res, () => logLine(`OK upgrade (${res.mode})`)); return; }
   if (fullCmd === 'doctor') { const res = runDoctor(dir, { configPath }); emit(fullCmd, opts, res, () => logLine(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
   if (fullCmd === 'status') { const res = runStatus(dir, { configPath }); emit(fullCmd, opts, res, () => logLine(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status} coverage=${res.coverage.mode}(strict=${res.coverage.strict_coverage})`)); return; }
-  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', base: opts.base ?? null, head: opts.head ?? 'HEAD', receiptPath: opts.receipt ?? null, runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: opts.rendererReceipts ?? null, runEvidence: Boolean(opts.runEvidence), evidenceReceiptsPath: opts.evidenceReceipts ?? null, configPath }); emit(fullCmd, opts, res, () => logLine(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
+  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', base: opts.base ?? null, head: opts.head ?? 'HEAD', receiptPath: resolveCwdPath(opts.receipt), runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: resolveCwdPath(opts.rendererReceipts), runEvidence: Boolean(opts.runEvidence), evidenceReceiptsPath: resolveCwdPath(opts.evidenceReceipts), configPath }); emit(fullCmd, opts, res, () => logLine(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
   if (fullCmd === 'gate diff') {
     if (!opts.base) { failUsage('spina gate diff requires --base <ref>', opts.json); return; }
     const res = runGateDiff(dir, { base: opts.base, head: opts.head ?? 'HEAD', mode: opts.mode ?? 'dev', configPath });
@@ -681,7 +683,7 @@ function main() {
     return;
   }
   if (fullCmd === 'evidence status') {
-    const res = getEvidenceStatus(dir, { receiptsPath: opts.evidenceReceipts ?? null, configPath });
+    const res = getEvidenceStatus(dir, { receiptsPath: resolveCwdPath(opts.evidenceReceipts), configPath });
     emit(fullCmd, opts, res, () => {
       logLine(`${res.verdict} evidence mode=${res.mode} strict_coverage=${res.strict_coverage} declared=${res.counts.declared} implemented=${res.counts.implemented} fixture=${res.counts.fixture_verified} native=${res.counts.native_verified} unsupported=${res.counts.unsupported} gaps=${res.counts.gaps}`);
       for (const cap of res.capabilities) {
@@ -719,7 +721,7 @@ function main() {
       failUsage(`Invalid --mode "${mode}" (expected "dev", "pr", or "release")`, opts.json);
       return;
     }
-    const res = runReviewSnapshot(dir, { mode, outPath: opts.out ?? null, open: Boolean(opts.open), configPath });
+    const res = runReviewSnapshot(dir, { mode, outPath: resolveCwdPath(opts.out), open: Boolean(opts.open), configPath });
     if (opts.json) {
       if (!res.snapshot) {
         logLine(JSON.stringify(jsonEnvelope(fullCmd, false, { errors: res.errors }), null, 2));

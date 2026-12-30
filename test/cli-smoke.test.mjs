@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SPINA_VERSION } from '../src/kernel/constants.mjs';
+import { runCommand } from '../src/cli/main.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
@@ -65,6 +66,18 @@ test('CLI smoke: init -> check (exit 0), missing config (exit 1), abi verify mis
     const abi = runSubprocess(['abi', 'verify', '--dir', abiDir, '--strict-platforms', '--json'], root);
     assert.equal(abi.status, 2, abi.stdout || abi.stderr);
     assert.equal(JSON.parse(abi.stdout).ok, false);
+
+    // Regression: in-process runCommand resolves relative --receipt / --out against io.cwd, matching subprocess behavior.
+    const subCwd = path.join(root, 'rel-cwd');
+    fs.mkdirSync(subCwd);
+    const subProc = runSubprocess(['check', '--mode', 'dev', '--dir', appDir, '--receipt', '.', '--json'], subCwd);
+    const inProc = runCommand(['check', '--mode', 'dev', '--dir', appDir, '--receipt', '.', '--json'], { cwd: subCwd });
+    assert.equal(inProc.status, subProc.status);
+    assert.equal(JSON.parse(inProc.stdout).ok, false);
+    assert.ok(JSON.parse(inProc.stdout).errors.join(' ').includes(subCwd));
+    const snapIn = runCommand(['review-snapshot', '--dir', appDir, '--out', '.', '--json'], { cwd: subCwd });
+    assert.equal(snapIn.status, 1);
+    assert.ok(JSON.parse(snapIn.stdout).errors.join(' ').includes(subCwd));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
