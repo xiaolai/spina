@@ -85,7 +85,7 @@ test('B2: brownfield [paths] platform add & add-platform alias place files under
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('B3: ratchet allows schema_version 1, rejects unknown keys (tracked_shell_files) and schema_version 2', () => {
+test('B3: ratchet allows schema_version 1, rejects unknown keys (tracked_shell_files), schema_version 2 in v1 mode, and schema_version 3', () => {
   const root = mkTmp();
   const dir = path.join(root, 'b3');
   try {
@@ -108,9 +108,14 @@ test('B3: ratchet allows schema_version 1, rejects unknown keys (tracked_shell_f
     assert.equal(runCli(['ratchet', 'tighten', '--dry-run', '--dir', dir, '--json']).status, 1);
 
     fs.writeFileSync(path.join(dir, 'spina.ratchet.json'), JSON.stringify({ schema_version: 2, store_files: {}, store_aggregates: {}, go_files: {} }));
+    const v2InV1 = runCli(['check', '--mode', 'dev', '--json', '--dir', dir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos' } });
+    assert.equal(v2InV1.status, 1);
+    assert.match(JSON.parse(v2InV1.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /schema_version 2.*ratchet_mode = "v2"/i);
+
+    fs.writeFileSync(path.join(dir, 'spina.ratchet.json'), JSON.stringify({ schema_version: 3, store_files: {}, store_aggregates: {}, go_files: {} }));
     const badVer = runCli(['check', '--mode', 'dev', '--json', '--dir', dir], { env: { SPINA_TOOLCHAINS_OVERRIDE: 'macos' } });
     assert.equal(badVer.status, 1);
-    assert.match(JSON.parse(badVer.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /unsupported schema_version 2/i);
+    assert.match(JSON.parse(badVer.stdout).invariants.INV_ONE_OWNER_RATCHET.errors.join('\n'), /unsupported schema_version 3/i);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
