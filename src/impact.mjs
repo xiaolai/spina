@@ -22,6 +22,7 @@ import {
   resolvePaths,
 } from './constants.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from './config.mjs';
+import { parseVerificationYamlRefs } from './proof-shards.mjs';
 import { buildAllArtifacts } from './gen.mjs';
 import { readGitBlob, resolveCommit } from './git.mjs';
 import { resolveSurfaceRoots } from './ownership.mjs';
@@ -401,6 +402,20 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   const surfaceRoots = resolveSurfaceRoots(config);
   const PROOF_SHARD_CAP_RE = /^[A-Z][A-Z0-9_-]{1,63}\.json$/;
   const PROOF_BASELINE_RE = /(?:^|\/)(?:[^/]*-baseline[^/]*|[^/]*\.baseline\.[^/]+|abi-verified\.json|[^/]*\.policy\.json)$/i;
+  const hermeticRefSet = new Set();
+  try {
+    const vYamlAbs = path.join(repoRoot, '.legion/verification.yaml');
+    if (fs.existsSync(vYamlAbs) && !fs.lstatSync(vYamlAbs).isSymbolicLink()) {
+      for (const r of parseVerificationYamlRefs(fs.readFileSync(vYamlAbs, 'utf8'))) {
+        hermeticRefSet.add(path.posix.normalize(String(r.path).replace(/\\/g, '/')).replace(/^\.\//, ''));
+      }
+    }
+  } catch {}
+  for (const tCfg of Object.values(config?.evidence_targets ?? {})) {
+    for (const art of (Array.isArray(tCfg?.artifacts) ? tCfg.artifacts : [])) {
+      hermeticRefSet.add(path.posix.normalize(String(art).replace(/\\/g, '/')).replace(/^\.\//, ''));
+    }
+  }
   const addPhase1Ownership = () => {
     if (config.ownership?.enabled) requiredInvariants.add('INV_UI_OWNERSHIP_COMPLETE');
   };
@@ -422,7 +437,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     if (STORE_OR_GO_FILE_RE.test(path.posix.basename(rel))) {
       requiredInvariants.add('INV_ONE_OWNER_RATCHET');
     }
-    if (rel === '.legion/verification.yaml' || rel === '.gitignore' || rel.startsWith('.legion/') || PROOF_BASELINE_RE.test(rel)) {
+    if (rel === '.legion/verification.yaml' || rel === '.gitignore' || rel.startsWith('.legion/') || PROOF_BASELINE_RE.test(rel) || hermeticRefSet.has(rel)) {
       requiredInvariants.add('INV_HERMETIC_GATE');
     }
     if (rel === proofsDir || rel.startsWith(`${proofsDir}/`)) {

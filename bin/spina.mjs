@@ -556,7 +556,7 @@ function main() {
     const res = checkProofDiffBounded(dir, cfgR.config, {
       base: opts.base ?? null,
       head: opts.head ?? 'HEAD',
-      includeWorkingTree: (opts.head ?? 'HEAD') === 'HEAD',
+      includeWorkingTree: !opts.head,
     });
     emit(fullCmd, opts, res, () => console.log(`${res.verdict} proofs check dir=${res.proofs_dir} shards=${res.shard_count} files=${res.file_count}`));
     return;

@@ -181,14 +181,19 @@ export function findBannedProofKeys(val, prefix = '') {
  * runs strictly outside quoted literals so formatting refactors yield an
  * identical semantic digest.
  */
-const KNOWN_PROOF_SURFACES = new Set([...ALL_PLATFORMS, 'browser-mv3', 'cli', 'backend', 'core']);
-const TIGHT_PUNCT = new Set(['(', ')', '{', '}', '[', ']', ',', ';', '=', ':', '?', '*', '<', '>']);
+const KNOWN_PROOF_SURFACES = new Set([...ALL_PLATFORMS, 'harmonyos', 'ohos', 'win32', 'winui', 'gtk4', 'browser-mv3', 'cli', 'backend', 'core']);
+const TIGHT_PUNCT = new Set(['(', ')', '{', '}', '[', ']', ',', ';', '=', ':', '?', '*', '<', '>', '&', '|']);
 const ASI_KEYWORDS = new Set(['return', 'throw', 'break', 'continue', 'yield']);
+const REGEX_PREV_KEYWORDS = new Set(['return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'await', 'yield', 'else', 'do']);
+const REGEX_PREV_SIG = new Set(['', '(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '~', '^', '+', '-', '*', '%', '<', '>']);
 
-function isCapabilityShardRel(dirRel, rel) {
+function isCapabilityShardRel(dirRel, rel, { strictAnySurface = false } = {}) {
   const inside = rel.startsWith(`${dirRel}/`) ? rel.slice(dirRel.length + 1) : '';
   const parts = inside.split('/');
   if (parts.length !== 2) return false;
+  if (strictAnySurface) {
+    return SURFACE_RE.test(parts[0]) && /^[A-Z][A-Z0-9_-]{1,63}\.json$/.test(parts[1]);
+  }
   if (!KNOWN_PROOF_SURFACES.has(parts[0])) return false;
   return /^[A-Z][A-Z0-9_-]{1,63}\.json$/.test(parts[1]);
 }
@@ -201,6 +206,8 @@ function clampCeil(val, hardMax) {
 
 function isSafeTightOp(prev, next) {
   if (TIGHT_PUNCT.has(prev) || TIGHT_PUNCT.has(next)) return true;
+  if (prev === '/' && next !== '/' && next !== '*') return true;
+  if (next === '/' && prev !== '/' && prev !== '*') return true;
   if (prev === '+' && next !== '+') return true;
   if (next === '+' && prev !== '+') return true;
   if (prev === '-' && next !== '-' && next !== '>') return true;
@@ -245,6 +252,32 @@ export function normalizeCodeForSemanticHash(source, filePath = 'file.js') {
         }
       }
       lastChar = quote;
+      lastWord = '';
+      continue;
+    }
+    // Preserve JS/TS regex literals byte-for-byte (never collapse whitespace inside `/^diff --git/`).
+    if (lang === 'js' && ch === '/' && stripped[i + 1] !== '/' && stripped[i + 1] !== '*'
+      && (REGEX_PREV_KEYWORDS.has(lastWord) || (lastWord === '' && REGEX_PREV_SIG.has(lastChar)))) {
+      flushSep(ch);
+      out += stripped[i++];
+      let inClass = false;
+      while (i < n) {
+        const c = stripped[i++];
+        out += c;
+        if (c === '\\' && i < n) {
+          out += stripped[i++];
+        } else if (c === '[') {
+          inClass = true;
+        } else if (c === ']') {
+          inClass = false;
+        } else if (c === '/' && !inClass) {
+          while (i < n && /[a-z]/i.test(stripped[i])) out += stripped[i++];
+          break;
+        } else if (c === '\n') {
+          break;
+        }
+      }
+      lastChar = '/';
       lastWord = '';
       continue;
     }
@@ -482,11 +515,11 @@ function measureGitDiffBytesByFile(repoRoot, dirRel, base, head, includeWorkingT
   };
   try {
     if (base) {
-      const args = includeWorkingTree && head === 'HEAD'
+      const args = includeWorkingTree
         ? ['-C', repoRoot, '-c', 'diff.relative=false', 'diff', '--no-relative', '--no-renames', '--no-ext-diff', '-U0', base, '--', dirRel]
         : ['-C', repoRoot, '-c', 'diff.relative=false', 'diff', '--no-relative', '--no-renames', '--no-ext-diff', '-U0', base, head, '--', dirRel];
       const raw = execFileSync('git', args, { env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-      scanRaw(raw, `${base}..${includeWorkingTree && head === 'HEAD' ? 'WORKTREE' : head}`);
+      scanRaw(raw, `${base}..${includeWorkingTree ? 'WORKTREE' : head}`);
     }
   } catch (err) {
     return { ok: false, error: `git diff failed for ${dirRel}: ${err.message}`, diffs, oversized };
@@ -529,21 +562,21 @@ function loadProofFilesFromGit(repoRoot, dirRel, ref) {
     if (mode === '120000') symlinks.push(rel);
     else if (type === 'blob' && rel.endsWith('.json')) jsonPaths.push(rel);
   }
-  if (symlinks.length > 0) {
+  if (symlinks.length > 0 && jsonPaths.length === 0) {
     return { ok: true, exists: true, files: [], symlinks, error: null };
   }
   let batch;
   try {
     batch = gitCatFileBatch(repoRoot, jsonPaths.sort(cmpCodeUnit).map((rel) => `${refRes.sha}:./${rel}`), { env, decodeUtf8: false });
   } catch (err) {
-    return { ok: false, exists: true, files: [], symlinks: [], error: `git cat-file --batch failed at ${refRes.sha.slice(0, 12)}: ${err.message}` };
+    return { ok: false, exists: true, files: [], symlinks, error: `git cat-file --batch failed at ${refRes.sha.slice(0, 12)}: ${err.message}` };
   }
   const files = [];
   for (const rel of jsonPaths) {
     const ent = batch.get(`${refRes.sha}:./${rel}`);
     files.push({ rel, buf: ent?.exists && ent.type === 'blob' ? ent.buf : null });
   }
-  return { ok: true, exists: true, files, symlinks: [], error: null };
+  return { ok: true, exists: true, files, symlinks, error: null };
 }
 
 export function checkProofDiffBounded(repoRoot, config, {
@@ -556,7 +589,7 @@ export function checkProofDiffBounded(repoRoot, config, {
   const explicitEnabled = Boolean(config?.proofs?.enabled);
   const maxShardBytes = clampCeil(config?.proofs?.max_shard_bytes ?? PROOF_SHARD_MAX_BYTES, PROOF_SHARD_MAX_BYTES);
   const maxFileBytes = clampCeil(config?.proofs?.max_file_bytes ?? PROOF_FILE_MAX_BYTES, PROOF_FILE_MAX_BYTES);
-  const useGitTree = head !== 'HEAD' || (Boolean(base) && !includeWorkingTree);
+  const useGitTree = head !== 'HEAD' || !includeWorkingTree;
 
   let dirExists = false;
   let gitLoad = null;
@@ -631,9 +664,9 @@ export function checkProofDiffBounded(repoRoot, config, {
     };
   }
 
-  const nestedShards = jsonFiles.filter(({ rel }) => isCapabilityShardRel(dirRel, rel));
+  const nestedShards = jsonFiles.filter(({ rel }) => isCapabilityShardRel(dirRel, rel, { strictAnySurface: explicitEnabled }));
 
-  if (!explicitEnabled && nestedShards.length === 0) {
+  if (!explicitEnabled && symlinks.length === 0 && nestedShards.length === 0) {
     return {
       invariant: 'INV_PROOF_DIFF_BOUNDED',
       ok: true,
@@ -658,7 +691,7 @@ export function checkProofDiffBounded(repoRoot, config, {
   let shardCount = 0;
   for (const entry of jsonFiles) {
     const { rel } = entry;
-    const isShard = isCapabilityShardRel(dirRel, rel);
+    const isShard = isCapabilityShardRel(dirRel, rel, { strictAnySurface: explicitEnabled });
     let rawBuf = entry.buf;
     if (rawBuf === null) {
       if (useGitTree) {

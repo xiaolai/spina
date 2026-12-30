@@ -50,7 +50,7 @@ export const CHECK_EXPLAIN = Object.freeze({
   INV_JOURNAL_APPEND_ONLY: 'Never modify or delete committed events under .spina/journal/; append a new event via "spina record" instead.',
   INV_UI_CHANGE_ACCOUNTED: 'Cover every UI/UX change in base..head with matching multi-platform updates or run "spina record --base <ref> --summary ..." (pass --base in release/strict mode).',
   INV_NO_FAKE_WAIVER: 'Remove banned commit trailers (Parity-Scope:/Spina-Scope:/os_hig_only:) and record valid bounded platform_variance events.',
-  INV_PROOF_DIFF_BOUNDED: 'Keep per-capability proof shards under <proofs.dir>/<surface>/<CAP-ID>.json <=4 KB with zero banned timestamp/runner_head_sha keys, and every proof file/diff <=32 KB.',
+  INV_PROOF_DIFF_BOUNDED: 'Keep per-capability proof shards under <proofs.dir>/<surface>/<CAP-ID>.json <4 KB (<=4095 bytes) with zero banned timestamp/runner_head_sha keys, and every proof file/diff <=32 KB.',
   INV_HERMETIC_GATE: 'Commit baselines referenced by .legion/verification.yaml or [evidence_targets] in git (remove gitignored/untracked/symlinked local baselines).',
   INV_ONE_OWNER_RATCHET: 'Keep stores <=500 LOC/file (<=1200 aggregate) and Go <=1000 LOC, or shrink caps with "spina ratchet tighten".',
   INV_RT_AND_WIRING_ISOLATION: 'Ensure core-rt is #![no_std] with zero catch_unwind, AudioWorklet has zero DOM, and commands are wired.',

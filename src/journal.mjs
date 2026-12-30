@@ -239,7 +239,10 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
     if (Array.isArray(obj.entries)) scanJsonObj(obj.entries, defaultKind);
   };
 
-  const scanJsonlFile = (absFile, label, defaultKind) => {
+  const latestBySig = new Map();
+  const anonEntries = [];
+
+  const scanJsonlFile = (absFile, label) => {
     let raw;
     try {
       raw = fs.readFileSync(absFile, 'utf8');
@@ -247,8 +250,6 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
       errors.push(`Evidence source "${label}" unreadable (${err.message})`);
       return;
     }
-    const latestBySig = new Map();
-    const anonEntries = [];
     const lines = raw.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -271,11 +272,6 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
         anonEntries.push(entry);
       }
     }
-    for (const entry of [...latestBySig.values(), ...anonEntries]) {
-      if (entry.status === 'pass') {
-        scanJsonObj(entry, defaultKind);
-      }
-    }
   };
 
   const loadTarget = (p, kind) => {
@@ -294,7 +290,7 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
     }
     if (st.isFile()) {
       if (abs.endsWith('.jsonl')) {
-        scanJsonlFile(abs, p, kind);
+        scanJsonlFile(abs, p);
       } else {
         const loaded = readJsonSafe(abs, p, { requireObject: false });
         if (!loaded.ok) errors.push(loaded.error);
@@ -304,7 +300,7 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
       const inv = inventoryRepo(abs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
       for (const f of inv.files.sort(cmpCodeUnit)) {
         if (f.endsWith('.jsonl')) {
-          scanJsonlFile(f, f, kind);
+          scanJsonlFile(f, f);
           continue;
         }
         if (!f.endsWith('.json')) continue;
@@ -316,7 +312,15 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
   };
 
   loadTarget(receiptsPath, 'runner_receipt_sha256');
+  for (const entry of [...latestBySig.values(), ...anonEntries]) {
+    if (entry.status === 'pass') scanJsonObj(entry, 'runner_receipt_sha256');
+  }
+  latestBySig.clear();
+  anonEntries.length = 0;
   loadTarget(faberEvidencePath, 'faber_render_sha256');
+  for (const entry of [...latestBySig.values(), ...anonEntries]) {
+    if (entry.status === 'pass') scanJsonObj(entry, 'faber_render_sha256');
+  }
   return { supplied, digests, errors };
 }
 

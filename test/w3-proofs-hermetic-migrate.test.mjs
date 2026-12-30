@@ -178,6 +178,34 @@ test('W3 (1): per-capability proof shards (<4 KB), banned keys, closed schema, a
     const cliBadHead = runCli(['proofs', 'check', '--dir', root, '--base', baseSha, '--head', badHeadSha, '--json'], root);
     assert.equal(cliBadHead.status, 1);
 
+    // Explicit `--head HEAD` inspects committed HEAD tree (not deleted working tree).
+    const cliHeadTree = runCli(['proofs', 'check', '--dir', root, '--head', 'HEAD', '--json'], root);
+    assert.equal(cliHeadTree.status, 1);
+    assert.match(cliHeadTree.stdout, /runner_head_sha/);
+
+    // Committed symlink in auto-detect mode (even with no [proofs]) fails closed instead of returning NOT_APPLICABLE.
+    const symGitRoot = mkTmp();
+    try {
+      initProject(symGitRoot, { name: 'symgit', platforms: ['macos'] });
+      wf(symGitRoot, 'contracts/proofs/macos/BAD-HEAD.json', JSON.stringify(badHeadShard, null, 2) + '\n');
+      fs.symlinkSync('macos/BAD-HEAD.json', path.join(symGitRoot, 'contracts/proofs/link'));
+      initGitRepo(symGitRoot);
+      const symGitCfg = loadSpinaConfig(symGitRoot).config;
+      const symGitRes = checkProofDiffBounded(symGitRoot, symGitCfg, { head: 'HEAD', includeWorkingTree: false });
+      assert.equal(symGitRes.ok, false);
+      assert.match(symGitRes.errors.join('\n'), /symlink rejected/);
+    } finally {
+      fs.rmSync(symGitRoot, { recursive: true, force: true });
+    }
+
+    // Claviger's `harmonyos` surface is enforced under the strict <4 KB cap.
+    const harmOversize = { ...shard, surface: 'harmonyos', capability_id: 'I18N-22', anchors: Array.from({ length: 40 }, (_, i) => `harmony/Views/V${i}_${'z'.repeat(100)}.ets#Body`) };
+    wf(root, 'contracts/proofs/harmonyos/I18N-22.json', JSON.stringify(harmOversize, null, 2) + '\n');
+    const harmChk = checkProofDiffBounded(root, cfg);
+    assert.equal(harmChk.ok, false);
+    assert.match(harmChk.errors.join('\n'), /I18N-22.*exceeds 4095-byte/);
+    fs.rmSync(path.join(root, 'contracts/proofs/harmonyos'), { recursive: true, force: true });
+
     // runImpact schedules INV_PROOF_DIFF_BOUNDED on proof shard changes.
     const impProofs = runImpact(root, { base: baseSha, head: badHeadSha });
     assert.ok(impProofs.required_invariants.includes('INV_PROOF_DIFF_BOUNDED'));
@@ -256,9 +284,11 @@ test('W3 (2): .spina/cache/receipts.jsonl semantic hashing survives whitespace/c
 
     assert.equal(normalizeCodeForSemanticHash(bodyV1, 'Auth.swift'), normalizeCodeForSemanticHash(bodyV2, 'Auth.swift'));
     assert.notEqual(normalizeCodeForSemanticHash(bodyV1, 'Auth.swift'), normalizeCodeForSemanticHash(bodyChangedStr, 'Auth.swift'));
-    // JS operator spacing invariant + ASI newline preserved.
+    // JS operator spacing invariant + ASI newline preserved + regex literals never conflated.
     assert.equal(normalizeCodeForSemanticHash('return embedHits + litHits;', 'a.mjs'), normalizeCodeForSemanticHash('return embedHits+litHits;', 'a.mjs'));
+    assert.equal(normalizeCodeForSemanticHash('if (a && b) return c / d;', 'a.mjs'), normalizeCodeForSemanticHash('if(a&&b)return c/d;', 'a.mjs'));
     assert.notEqual(normalizeCodeForSemanticHash('return embedHits;', 'a.mjs'), normalizeCodeForSemanticHash('return\nembedHits;', 'a.mjs'));
+    assert.notEqual(normalizeCodeForSemanticHash('const m = line.match(/^diff --git /);', 'a.mjs'), normalizeCodeForSemanticHash('const m = line.match(/^diff--git /);', 'a.mjs'));
 
     const sig1 = computeSemanticSignature({
       capabilityId: 'UI-001',
@@ -377,6 +407,27 @@ test('W3 (2): .spina/cache/receipts.jsonl semantic hashing survives whitespace/c
       }],
     });
     assert.equal(supProj.ok, false);
+
+    // Latest receipt per semantic signature wins across multiple JSONL files in a directory too.
+    const supDir = path.join(root, '.spina/cache/sup-dir');
+    wf(root, '.spina/cache/sup-dir/01.jsonl', JSON.stringify({ schema_version: 1, semantic_signature_sha256: supSig, status: 'pass', evidence_refs: { token_output_sha256: supDigest } }) + '\n');
+    wf(root, '.spina/cache/sup-dir/02.jsonl', JSON.stringify({ schema_version: 1, semantic_signature_sha256: supSig, status: 'fail', evidence_refs: { token_output_sha256: supDigest } }) + '\n');
+    const supDirProj = projectJournal(root, cfg, {
+      receiptsPath: supDir,
+      strict: true,
+      events: [{
+        schema_version: 1,
+        event_id: '20261230T100004Z-EEEEEEEEEEEEEEEE',
+        idempotency_key: `sha256:${'9'.repeat(64)}`,
+        kind: 'refactor_verified',
+        created_at: '2026-12-30T10:00:04Z',
+        origin_platforms: ['macos'],
+        capability_ids: ['UI-001'],
+        summary: 'Directory superseded pass receipt must fail closed',
+        evidence_refs: { token_output_sha256: supDigest },
+      }],
+    });
+    assert.equal(supDirProj.ok, false);
 
     // Statusless/invalid JSONL receipt line fails closed even under strict projection.
     const invalidPath = path.join(root, '.spina/cache/invalid-receipt.jsonl');
@@ -655,13 +706,20 @@ test('W3 (4): INV_HERMETIC_GATE rejects gitignored/untracked/missing/symlinked b
     assert.equal(untrackedRes.violations[0].verdict_code, 3);
     assert.match(untrackedRes.errors.join('\n'), /ERR_UNTRACKED_BASELINE/);
 
-    // Tracked-then-deleted baseline file -> ERR_MISSING_BASELINE.
-    fs.rmSync(path.join(root, 'contracts/policy.json'));
+    // Tracked-then-deleted baseline file referenced via --policy (even without *-baseline* filename) triggers ERR_MISSING_BASELINE & runImpact INV_HERMETIC_GATE.
     wf(root, '.legion/verification.yaml', 'version: 1\nverifiers:\n  m:\n    command: "node scripts/gate.mjs --policy contracts/policy.json"\n');
+    git(root, ['add', '-f', '.legion/verification.yaml']);
+    git(root, ['commit', '-m', 'policy ref yaml']);
+    const beforeDelSha = git(root, ['rev-parse', 'HEAD']);
+    fs.rmSync(path.join(root, 'contracts/policy.json'));
     const missRes = checkHermeticGate(root, cfg);
     assert.equal(missRes.ok, false);
     assert.equal(missRes.violations[0].verdict_code, 4);
     assert.match(missRes.errors.join('\n'), /ERR_MISSING_BASELINE/);
+    git(root, ['add', '-A']);
+    git(root, ['commit', '-m', 'delete policy']);
+    const afterDelSha = git(root, ['rev-parse', 'HEAD']);
+    assert.ok(runImpact(root, { base: beforeDelSha, head: afterDelSha }).required_invariants.includes('INV_HERMETIC_GATE'));
 
     // Symlink baseline -> ERR_SYMLINK_ESCAPE.
     wf(root, 'real.json', '{}\n');
