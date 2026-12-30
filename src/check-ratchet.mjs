@@ -10,10 +10,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ALLOWED_RATCHET_KEYS, BUDGET_CODES, LIMITS, configFileRel, contractsDirRel, resolvePaths } from './constants.mjs';
+import {
+  ALLOWED_RATCHET_KEYS,
+  ALLOWED_RATCHET_V2_KEYS,
+  BUDGET_CODES,
+  LIMITS,
+  RATCHET_V2_DEFAULTS,
+  RATCHET_V2_METRICS,
+  configFileRel,
+  contractsDirRel,
+  isUnderContractsDir,
+  resolvePaths,
+} from './constants.mjs';
 import { validateSchemaDoc } from './gen-defaults.mjs';
 import { gitCatFileBatch } from './git.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
+import { extractLangSymbols, isUiShellImport, symbolLangForPath } from './lang-symbols.mjs';
 import { extractGoImports } from './lexer.mjs';
 import { parseToml } from './toml.mjs';
 import { findDuplicateJsonKey, isPlainObject, readJsonSafe } from './utils.mjs';
@@ -35,6 +47,20 @@ export function checkGoDaemonFile(fileLoc, hasRatchet, ratchetCap) {
 }
 
 export const checkRatchetMonotonic = (prevValue, nextValue) => nextValue <= prevValue;
+
+/** Pure model matching Rattle `ratchet_v2_metric_check` (tag 11). */
+export function checkRatchetV2Metric(measured, defaultCeiling, hasRatchet, ratchetCap) {
+  if (hasRatchet === 1) return ratchetCap < measured ? BUDGET_CODES.FAIL_RATCHET_REGRESSION : BUDGET_CODES.OK;
+  return defaultCeiling < measured ? BUDGET_CODES.FAIL_FILE_CEILING : BUDGET_CODES.OK;
+}
+
+/** Pure model matching Rattle `ratchet_v2_cluster_sum_check` (tag 12, overflow-free anti-evasion). */
+export function checkRatchetV2ClusterSum(baseVal, extVal, cap, hasRatchet) {
+  if (cap < baseVal || cap - baseVal < extVal) {
+    return hasRatchet === 1 ? BUDGET_CODES.FAIL_RATCHET_REGRESSION : BUDGET_CODES.FAIL_FILE_CEILING;
+  }
+  return BUDGET_CODES.OK;
+}
 
 function countLoc(absPath) {
   const text = fs.readFileSync(absPath, 'utf8');
@@ -72,18 +98,26 @@ function normalizeRatchetKey(section, key) {
 }
 
 const ALLOWED_RATCHET_SET = new Set(ALLOWED_RATCHET_KEYS);
+const ALLOWED_RATCHET_V2_SET = new Set(ALLOWED_RATCHET_V2_KEYS);
+const RATCHET_V2_METRIC_SET = new Set(RATCHET_V2_METRICS);
+const STORE_TYPE_RE = /^[\p{L}\p{N}_]*(?:Store|_store)$/u;
+const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|e2e|androidTest|uiTests?|snapshotTests?|fixtures?|__mocks__)\//i;
+const TEST_BASE_RE = /(?:\.(?:test|spec|stories)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs|ets)|_tests?\.rs|_test\.go)$/i;
 
 export function validateRatchetObject(obj, label, { strictKeys = true } = {}) {
   if (!isPlainObject(obj)) return `${label} must be a plain JSON object`;
+  const sv = Object.hasOwn(obj, 'schema_version') ? obj.schema_version : 1;
+  if (sv !== 1 && sv !== 2) {
+    return `unsupported schema_version ${JSON.stringify(obj.schema_version)} in ${label} (expected 1 or 2)`;
+  }
   if (strictKeys) {
+    const allowedSet = sv === 2 ? ALLOWED_RATCHET_V2_SET : ALLOWED_RATCHET_SET;
+    const allowedList = sv === 2 ? ALLOWED_RATCHET_V2_KEYS : ALLOWED_RATCHET_KEYS;
     for (const k of Object.keys(obj)) {
-      if (!ALLOWED_RATCHET_SET.has(k)) {
-        return `unknown key "${k}" in ${label} (allowed: ${ALLOWED_RATCHET_KEYS.join(', ')})`;
+      if (!allowedSet.has(k)) {
+        return `unknown key "${k}" in ${label} (allowed: ${allowedList.join(', ')})`;
       }
     }
-  }
-  if (Object.hasOwn(obj, 'schema_version') && obj.schema_version !== 1) {
-    return `unsupported schema_version ${JSON.stringify(obj.schema_version)} in ${label} (expected 1)`;
   }
   for (const section of ['store_files', 'store_aggregates', 'go_files']) {
     const map = obj[section];
@@ -102,6 +136,21 @@ export function validateRatchetObject(obj, label, { strictKeys = true } = {}) {
         return `${label}.${section} contains duplicate normalized key "${norm}" (from "${k}")`;
       }
       seen.add(norm);
+    }
+  }
+  if (obj.store_clusters !== undefined) {
+    if (sv !== 2) return `${label}.store_clusters requires schema_version 2`;
+    if (!isPlainObject(obj.store_clusters)) return `${label}.store_clusters must be a JSON object`;
+    for (const [clusterKey, metrics] of Object.entries(obj.store_clusters)) {
+      if (!isPlainObject(metrics)) return `${label}.store_clusters.${clusterKey} must be a JSON object`;
+      for (const [mk, mv] of Object.entries(metrics)) {
+        if (!RATCHET_V2_METRIC_SET.has(mk)) {
+          return `unknown metric "${mk}" in ${label}.store_clusters.${clusterKey} (allowed: ${RATCHET_V2_METRICS.join(', ')})`;
+        }
+        if (typeof mv !== 'number' || !Number.isInteger(mv) || mv < 0) {
+          return `${label}.store_clusters.${clusterKey}.${mk} must be a non-negative integer`;
+        }
+      }
     }
   }
   return null;
@@ -320,10 +369,15 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev', configRel = 'spina.tom
   return { data, prev, history, onboarding, errors: [], warnings };
 }
 
-function verifyRatchetMonotonic(prev, curr, errors, label = '') {
+function verifyRatchetMonotonic(prev, curr, errors, label = '', { ratchetMode = 'v1' } = {}) {
   if (!prev || !curr) return;
   const tag = label ? ` (vs ${label})` : '';
-  for (const section of ['store_files', 'store_aggregates', 'go_files']) {
+  const prevSv = prev.schema_version ?? 1;
+  const currSv = curr.schema_version ?? 1;
+  const sections = ratchetMode === 'v2' && currSv === 2 && prevSv === 1
+    ? ['go_files']
+    : (ratchetMode === 'v2' ? ['go_files'] : ['store_files', 'store_aggregates', 'go_files']);
+  for (const section of sections) {
     const prevMap = prev[section] ?? {};
     const currMap = curr[section] ?? {};
     for (const [k, val] of Object.entries(currMap)) {
@@ -333,6 +387,43 @@ function verifyRatchetMonotonic(prev, curr, errors, label = '') {
         errors.push(`INV_ONE_OWNER_RATCHET: ratchet regression "${section}.${k}": ${prevMap[k]} -> ${val} (delta must be <= 0)${tag}`);
       }
     }
+  }
+  const prevClusters = prevSv === 2 ? (prev.store_clusters ?? {}) : prev.store_clusters;
+  if (prevClusters && curr.store_clusters) {
+    for (const [ck, currMetrics] of Object.entries(curr.store_clusters)) {
+      if (!Object.hasOwn(prevClusters, ck)) {
+        errors.push(`INV_ONE_OWNER_RATCHET: new cluster exemption "store_clusters.${ck}" cannot be added to spina.ratchet.json${tag}`);
+        continue;
+      }
+      const prevMetrics = prevClusters[ck];
+      for (const [mk, mv] of Object.entries(currMetrics)) {
+        if (!Object.hasOwn(prevMetrics, mk)) {
+          errors.push(`INV_ONE_OWNER_RATCHET: new cluster metric exemption "store_clusters.${ck}.${mk}" (${mv}) cannot be added to spina.ratchet.json${tag}`);
+        } else if (!checkRatchetMonotonic(prevMetrics[mk], mv)) {
+          errors.push(`INV_ONE_OWNER_RATCHET: ratchet regression "store_clusters.${ck}.${mk}": ${prevMetrics[mk]} -> ${mv} (delta must be <= 0)${tag}`);
+        }
+      }
+    }
+  }
+}
+
+function verifyOnboardingCapsV2(curr, clusters, goFileLocs, errors) {
+  for (const [ck, metrics] of Object.entries(curr.store_clusters ?? {})) {
+    const grp = clusters.get(ck);
+    if (!grp) {
+      errors.push(`INV_ONE_OWNER_RATCHET: onboarding cap "store_clusters.${ck}" does not match an existing store cluster`);
+      continue;
+    }
+    for (const [mk, cap] of Object.entries(metrics)) {
+      if (cap > grp.metrics[mk]) {
+        errors.push(`INV_ONE_OWNER_RATCHET: onboarding cap "store_clusters.${ck}.${mk}" (${cap}) exceeds current measured value (${grp.metrics[mk]})`);
+      }
+    }
+  }
+  for (const [k, cap] of Object.entries(curr.go_files ?? {})) {
+    const norm = normalizeRatchetKey('go_files', k);
+    if (!goFileLocs.has(norm)) errors.push(`INV_ONE_OWNER_RATCHET: onboarding cap "go_files.${k}" does not match an existing Go file`);
+    else if (cap > goFileLocs.get(norm)) errors.push(`INV_ONE_OWNER_RATCHET: onboarding cap "go_files.${k}" (${cap}) exceeds current measured LOC (${goFileLocs.get(norm)})`);
   }
 }
 
@@ -499,6 +590,156 @@ export function scanStoreAndGoLocs(repoRoot, config, { inventory = null } = {}) 
   return { storeFileLocs, storeGroups, legacyGroups, goFileLocs, filesScanned, readErrors: inv.readErrors };
 }
 
+const NON_COUPLING_STDLIB_RE = /^(?:Foundation|Swift|Combine|Observation|Darwin|CoreFoundation|Dispatch|kotlin(?:\.|$)|java(?:\.|$)|System(?:\.(?:Collections|Linq|Text|Threading|IO|Generic|Runtime))?$|std::|core::|alloc::|node:)/;
+
+function isTrivialStdlibImport(imp, lang) {
+  if (!imp) return true;
+  if (lang === 'go' && isGoStdlib(imp)) return true;
+  return NON_COUPLING_STDLIB_RE.test(imp);
+}
+
+/**
+ * Scan store clusters with formatting-invariant semantic metrics (ratchet v2).
+ * Aggregates by type/extension/partial/receiver/impl ownership across the platform
+ * bucket so splitting methods into non-`*Store*` files (e.g. `AuthWorkspaceProbe.swift`)
+ * cannot evade budgets.
+ */
+export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {}) {
+  const inv = inventory ?? inventoryRepo(repoRoot);
+  const p = resolvePaths(config);
+  const fileFacts = [];
+  const knownStores = new Set(); // `${bucket}:${StoreName}`
+
+  for (const abs of inv.files) {
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (isUnderContractsDir(rel, config)) continue;
+    if (TEST_PATH_RE.test(rel) || TEST_BASE_RE.test(path.posix.basename(rel))) continue;
+    const lang = symbolLangForPath(rel);
+    if (!lang) continue;
+    let raw;
+    try { raw = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    const facts = extractLangSymbols(rel, raw);
+    const bucket = storePlatformBucket(rel, p);
+    const baseStore = storeBaseName(rel);
+    const baseStoreTypes = new Set();
+    if (baseStore) {
+      knownStores.add(`${bucket}:${baseStore}`);
+      baseStoreTypes.add(baseStore);
+    }
+    for (const t of facts.types) {
+      if (!t.isExtension && t.name && STORE_TYPE_RE.test(t.name)) {
+        knownStores.add(`${bucket}:${t.name}`);
+        baseStoreTypes.add(t.name);
+      }
+    }
+    fileFacts.push({ rel, lang, bucket, baseStore, baseStoreTypes, facts });
+  }
+
+  const clusters = new Map();
+  const ensureCluster = (key) => {
+    let c = clusters.get(key);
+    if (!c) {
+      c = {
+        key,
+        files: new Set(),
+        base_files: new Set(),
+        extension_files: new Set(),
+        imports: new Set(),
+        metrics: {
+          public_methods: 0,
+          mutated_state_fields: 0,
+          max_func_statements: 0,
+          max_cyclomatic: 1,
+          cross_module_couplings: 0,
+          shell_owned_in_core: 0,
+        },
+        base_metrics: { public_methods: 0, mutated_state_fields: 0 },
+        extension_metrics: { public_methods: 0, mutated_state_fields: 0 },
+      };
+      clusters.set(key, c);
+    }
+    return c;
+  };
+
+  for (const ff of fileFacts) {
+    const { rel, lang, bucket, baseStore, baseStoreTypes, facts } = ff;
+    const targetClusters = new Map(); // clusterKey -> 'base' | 'extension'
+    for (const st of baseStoreTypes) {
+      targetClusters.set(`${bucket}:${st}`, 'base');
+    }
+    for (const t of facts.types) {
+      if (t.isExtension && t.name && (knownStores.has(`${bucket}:${t.name}`) || STORE_TYPE_RE.test(t.name))) {
+        const ck = `${bucket}:${t.name}`;
+        if (!targetClusters.has(ck)) targetClusters.set(ck, 'extension');
+      }
+      for (const sup of t.extendsOrImplements ?? []) {
+        if (knownStores.has(`${bucket}:${sup}`) || STORE_TYPE_RE.test(sup)) {
+          const ck = `${bucket}:${sup}`;
+          if (!targetClusters.has(ck)) targetClusters.set(ck, 'extension');
+        }
+      }
+    }
+    if (targetClusters.size === 0) continue;
+
+    const nonStdImports = facts.imports.filter((imp) => !isTrivialStdlibImport(imp, lang));
+    const shellImportCount = facts.imports.filter((imp) => isUiShellImport(imp)).length;
+
+    for (const [ck, role] of targetClusters.entries()) {
+      const storeName = ck.slice(ck.indexOf(':') + 1);
+      const c = ensureCluster(ck);
+      c.files.add(rel);
+      if (role === 'base') c.base_files.add(rel);
+      else c.extension_files.add(rel);
+
+      for (const imp of nonStdImports) c.imports.add(imp);
+      c.metrics.shell_owned_in_core += shellImportCount;
+
+      const clusterTypeNames = new Set([storeName]);
+      for (const t of facts.types) {
+        if (t.name && (t.extendsOrImplements ?? []).includes(storeName)) clusterTypeNames.add(t.name);
+      }
+      const belongsToStore = (owner) => (
+        (typeof owner === 'string' && (clusterTypeNames.has(owner) || [...clusterTypeNames].some((tn) => owner.startsWith(`${tn}.`))))
+        || (role === 'base' && baseStore === storeName && !owner)
+      );
+
+      let pubMethods = 0;
+      let mutFields = 0;
+      for (const sym of facts.symbols) {
+        if (sym.kind !== 'method' && sym.kind !== 'function') continue;
+        if (!belongsToStore(sym.receiver) && !(role === 'base' && targetClusters.size === 1)) continue;
+        if (sym.exported) pubMethods++;
+        if (sym.statementCount > c.metrics.max_func_statements) c.metrics.max_func_statements = sym.statementCount;
+        if (sym.cyclomatic > c.metrics.max_cyclomatic) c.metrics.max_cyclomatic = sym.cyclomatic;
+      }
+      for (const fld of facts.fields) {
+        if (!fld.mutable) continue;
+        if (!belongsToStore(fld.owner) && !(role === 'base' && targetClusters.size === 1)) continue;
+        mutFields++;
+      }
+
+      c.metrics.public_methods += pubMethods;
+      c.metrics.mutated_state_fields += mutFields;
+      if (role === 'base') {
+        c.base_metrics.public_methods += pubMethods;
+        c.base_metrics.mutated_state_fields += mutFields;
+      } else {
+        c.extension_metrics.public_methods += pubMethods;
+        c.extension_metrics.mutated_state_fields += mutFields;
+      }
+    }
+  }
+
+  for (const c of clusters.values()) {
+    c.metrics.cross_module_couplings = c.imports.size;
+    c.files = [...c.files].sort();
+    c.base_files = [...c.base_files].sort();
+    c.extension_files = [...c.extension_files].sort();
+    delete c.imports;
+  }
+  return { clusters, filesScanned: fileFacts.length, readErrors: inv.readErrors };
+}
+
 export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
   const errors = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
@@ -511,14 +752,22 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     try { validateSchemaDoc(sch.value); } catch (err) { errors.push(err.message); }
   }
 
+  const ratchetMode = config.guards?.ratchet_mode ?? 'v1';
   const ratchet = loadRatchet(repoRoot, config.guards.ratchet_file, mode, configFileRel(config));
   errors.push(...ratchet.errors);
+
   if (ratchet.data) {
-    if (!ratchet.onboarding) verifyRatchetMonotonic(ratchet.prev, ratchet.data, errors);
+    const sv = ratchet.data.schema_version ?? 1;
+    if (ratchetMode === 'v1' && sv === 2) {
+      errors.push('INV_ONE_OWNER_RATCHET: spina.ratchet.json uses schema_version 2 (store_clusters); set guards.ratchet_mode = "v2" in spina.toml');
+    } else if (ratchetMode === 'v2' && sv !== 2) {
+      errors.push('INV_ONE_OWNER_RATCHET: guards.ratchet_mode = "v2" requires a schema_version 2 ratchet file (run "spina ratchet init")');
+    }
+    if (!ratchet.onboarding) verifyRatchetMonotonic(ratchet.prev, ratchet.data, errors, '', { ratchetMode });
     const seenErrs = new Set(errors);
     for (const h of ratchet.history ?? []) {
       const hErrs = [];
-      verifyRatchetMonotonic(h.value, ratchet.data, hErrs, h.ref);
+      verifyRatchetMonotonic(h.value, ratchet.data, hErrs, h.ref, { ratchetMode });
       for (const e of hErrs) if (!seenErrs.has(e)) { seenErrs.add(e); errors.push(e); }
     }
   }
@@ -527,11 +776,54 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     for (const [k, v] of Object.entries(raw ?? {})) out[normalizeRatchetKey(section, k)] = v;
     return out;
   };
+  const goCaps = normCapMap('go_files', ratchet.data?.go_files);
+  const p = resolvePaths(config);
+
+  if (ratchetMode === 'v2') {
+    const v2 = scanStoreClustersV2(repoRoot, config, { inventory: inv });
+    const clusterCaps = ratchet.data?.store_clusters ?? {};
+    const goScan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv });
+    if (ratchet.data && ratchet.onboarding) {
+      verifyOnboardingCapsV2(ratchet.data, v2.clusters, goScan.goFileLocs, errors);
+    }
+    for (const [ck, grp] of [...v2.clusters.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const capsForCluster = Object.hasOwn(clusterCaps, ck) ? clusterCaps[ck] : null;
+      for (const mk of RATCHET_V2_METRICS) {
+        const hasCap = capsForCluster && Object.hasOwn(capsForCluster, mk) ? 1 : 0;
+        const capVal = hasCap === 1 ? capsForCluster[mk] : RATCHET_V2_DEFAULTS[mk];
+        const code = (mk === 'public_methods' || mk === 'mutated_state_fields')
+          ? checkRatchetV2ClusterSum(grp.base_metrics[mk], grp.extension_metrics[mk], capVal, hasCap)
+          : checkRatchetV2Metric(grp.metrics[mk], RATCHET_V2_DEFAULTS[mk], hasCap, capVal);
+        if (code === BUDGET_CODES.FAIL_FILE_CEILING) {
+          const extNote = grp.extension_files.length > 0 ? ` across [${grp.files.join(', ')}]` : '';
+          errors.push(`INV_ONE_OWNER_RATCHET (v2): cluster "${ck}" ${mk}=${grp.metrics[mk]} exceeds ceiling ${RATCHET_V2_DEFAULTS[mk]}${extNote}`);
+        } else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) {
+          const extNote = grp.extension_files.length > 0 ? ` across [${grp.files.join(', ')}]` : '';
+          errors.push(`INV_ONE_OWNER_RATCHET (v2): cluster "${ck}" ${mk}=${grp.metrics[mk]} exceeds ratchet cap ${capVal}${extNote}`);
+        }
+      }
+    }
+    for (const [rel, loc] of goScan.goFileLocs.entries()) {
+      const hasGoCap = Object.hasOwn(goCaps, rel) ? 1 : 0;
+      if (hasGoCap === 0) continue;
+      if (checkGoDaemonFile(loc, 1, goCaps[rel]) === BUDGET_CODES.FAIL_RATCHET_REGRESSION) {
+        errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (exceeds ratchet cap ${goCaps[rel]})`);
+      }
+    }
+    const goChecked = checkGoArchDag(repoRoot, inv, errors, p.daemon);
+    return {
+      invariant: 'INV_ONE_OWNER_RATCHET',
+      ratchet_mode: 'v2',
+      ok: errors.length === 0,
+      errors,
+      warnings: ratchet.warnings ?? [],
+      stats: { files_scanned: v2.filesScanned, store_clusters: v2.clusters.size, go_dag_files: goChecked },
+    };
+  }
+
   const storeFileCaps = normCapMap('store_files', ratchet.data?.store_files);
   const storeAggCaps = ratchet.data?.store_aggregates ?? {};
-  const goCaps = normCapMap('go_files', ratchet.data?.go_files);
 
-  const p = resolvePaths(config);
   const scan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv });
   const { storeGroups, legacyGroups, storeFileLocs, goFileLocs, filesScanned } = scan;
   for (const [rel, loc] of storeFileLocs.entries()) {

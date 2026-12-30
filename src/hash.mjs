@@ -990,6 +990,9 @@ export function formatSpinaToml(config) {
   if (config.guards.ratchet_file) {
     lines.push(`ratchet_file = ${JSON.stringify(config.guards.ratchet_file)}`);
   }
+  if (config.guards.ratchet_mode && config.guards.ratchet_mode !== 'v1') {
+    lines.push(`ratchet_mode = ${JSON.stringify(config.guards.ratchet_mode)}`);
+  }
   lines.push(`leak_patterns_ref = ${JSON.stringify(config.guards.leak_patterns_ref)}`);
   if (config.adaptive?.enabled || config._hasAdaptiveSec) {
     lines.push('');

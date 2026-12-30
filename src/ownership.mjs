@@ -25,9 +25,11 @@ import {
 } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo } from './hash.mjs';
 import { extractJsAstFacts, isDeclarationFile, isJsAstPath, loadTs } from './js-ast.mjs';
+import { extractLangImports, extractLangSymbols, symbolLangForPath } from './lang-symbols.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
 const CAP_ID_RE = /^[A-Z][A-Z0-9_-]{1,63}$/;
+const SYMBOL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 const CAP_SCOPES = new Set(['cross_platform', 'platform_specific', 'shared_design_system']);
 const INFRA_KINDS = new Set([
   'tooling',
@@ -43,6 +45,34 @@ const VIEW_EXT_RE = /\.(?:swift|kt|ets|xaml|tsx|jsx|vue)$/i;
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|e2e|androidTest|uiTests?|snapshotTests?|fixtures?|__mocks__)\//i;
 const TEST_FILE_RE = /(?:\.(?:test|spec|stories)\.[cm]?[jt]sx?|(?:Tests?|Test)\.(?:swift|kt|java|cs)|_test\.(?:go|rs))$/i;
 const EXTERNAL_LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|Package\.resolved|Podfile\.lock|oh-package-lock\.json5|spina\.lock)$/;
+const PLATFORM_SCAFFOLDING_BASENAMES = new Set([
+  '.gitignore',
+  '.gitkeep',
+  '.gitattributes',
+  '.editorconfig',
+  'Package.swift',
+  'build.gradle',
+  'build.gradle.kts',
+  'settings.gradle',
+  'settings.gradle.kts',
+  'gradle.properties',
+  'gradlew',
+  'gradlew.bat',
+  'proguard-rules.pro',
+  'AndroidManifest.xml',
+  'Info.plist',
+  'PrivacyInfo.xcprivacy',
+  'Contents.json',
+  'go.mod',
+  'Cargo.toml',
+  'CMakeLists.txt',
+  'Makefile',
+  'meson.build',
+]);
+const PLATFORM_SCAFFOLDING_EXT_RE = /\.(?:entitlements|xcprivacy|appxmanifest|xcconfig|pbxproj|xcworkspacedata|csproj|vcxproj|props|targets|sln|ico|icns)$/i;
+const PLATFORM_ASSET_DIR_RE = /(?:^|\/)(?:Assets|assets|icons?|mipmap(?:-[a-z0-9-]+)?|drawable(?:-[a-z0-9-]+)?|AppIcon\.appiconset|[^/]+\.icon|[^/]+\.xcassets)\//i;
+const ASSET_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|bmp|gif)$/i;
+const POLYGLOT_GRAPH_EXT_RE = /\.(?:swift|kts?|cs|go|rs)$/i;
 const MINIFIED_SKIP_RE = /\.min\.[cm]?js$/i;
 const JS_RESOLVE_EXTS = ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.ets'];
 const JS_INDEX_FILES = ['index.ts', 'index.tsx', 'index.mts', 'index.js', 'index.jsx', 'index.mjs', 'index.ets'];
@@ -75,6 +105,37 @@ export function isTestOnlyPath(rel) {
 
 export function isExternalLockfile(rel) {
   return EXTERNAL_LOCKFILE_RE.test(normPosix(rel));
+}
+
+/**
+ * Auto-classify non-UI platform packaging/build scaffolding files
+ * (e.g. `.gitignore`, `Package.swift`, `build.gradle.kts`, `AndroidManifest.xml`,
+ * `Info.plist`, `*.entitlements`, `*.xcprivacy`, `*.appxmanifest`, icon assets).
+ * Explicit capability ownership always takes precedence over auto-classification.
+ */
+export function isPlatformScaffoldingPath(rel) {
+  const norm = normPosix(rel);
+  const base = path.posix.basename(norm);
+  if (PLATFORM_SCAFFOLDING_BASENAMES.has(base)) return true;
+  if (PLATFORM_SCAFFOLDING_EXT_RE.test(base)) return true;
+  if (ASSET_IMAGE_EXT_RE.test(base) && PLATFORM_ASSET_DIR_RE.test(norm)) return true;
+  return false;
+}
+
+/** Parse a repo-relative file reference with optional `#Symbol` causal anchor. */
+export function parseFileSymbolRef(raw) {
+  if (typeof raw !== 'string') return null;
+  const hashIdx = raw.indexOf('#');
+  if (hashIdx === -1) {
+    if (!isSafeRepoFile(raw) || hasGlobChars(raw)) return null;
+    return { file: normPosix(raw), symbol: null };
+  }
+  if (raw.indexOf('#', hashIdx + 1) !== -1) return null;
+  const filePart = raw.slice(0, hashIdx);
+  const symPart = raw.slice(hashIdx + 1);
+  if (!isSafeRepoFile(filePart) || hasGlobChars(filePart)) return null;
+  if (!SYMBOL_NAME_RE.test(symPart)) return null;
+  return { file: normPosix(filePart), symbol: symPart };
 }
 
 /** Collect all declared `[ui_spec.compilers.<id>].outputs` normalized prefixes/files. */
@@ -165,6 +226,7 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
   }
 
   const filesByPlatform = {};
+  const fileSymbols = {};
   if (doc.files !== undefined) {
     if (!isPlainObject(doc.files)) {
       push('files must be an object mapping platform -> string[]');
@@ -174,10 +236,18 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
         if (!Array.isArray(list)) { push(`files.${plat} must be an array of paths`); continue; }
         const clean = [];
         for (const f of list) {
-          if (!isSafeRepoFile(f) || hasGlobChars(f)) {
-            push(`files.${plat} entry must be an explicit safe repo-relative path (no globs): ${JSON.stringify(f)}`);
+          const parsed = parseFileSymbolRef(f);
+          if (!parsed) {
+            push(`files.${plat} entry must be an explicit safe repo-relative path (optional #Symbol, no globs): ${JSON.stringify(f)}`);
           } else {
-            clean.push(normPosix(f));
+            clean.push(parsed.file);
+            if (parsed.symbol) {
+              if (!fileSymbols[parsed.file]) fileSymbols[parsed.file] = [];
+              if (!fileSymbols[parsed.file].includes(parsed.symbol)) fileSymbols[parsed.file].push(parsed.symbol);
+            } else {
+              // Explicit whole-file entry overrides symbol narrowing for this capability.
+              fileSymbols[parsed.file] = ['*'];
+            }
           }
         }
         filesByPlatform[plat] = [...new Set(clean)];
@@ -216,6 +286,7 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
     routes,
     evidence_policy: evidencePolicy,
     files: filesByPlatform,
+    file_symbols: fileSymbols,
   };
 }
 
@@ -636,10 +707,117 @@ function extractCssImports(raw) {
 }
 
 /**
- * Build reverse static import graph across JS/TS/TSX/JSX/MJS/CJS/ETS/CSS files using TS 5.9.3 AST
- * plus state-machine CSS `@import` extraction.
- * Returns `{ reverseDeps: Map<targetRel, Set<importerRel>>, forwardDeps: Map<importerRel, Set<targetRel>>, importedByProd: Set<rel> }`.
+ * Build polyglot reverse static import graph across JS/TS/TSX/JSX/MJS/CJS/ETS/CSS
+ * (vendored TS 5.9.3 AST + CSS state machine) AND Swift/Kotlin/C#/Go/Rust
+ * (zero-dep `src/lang-symbols.mjs` module/namespace/package/symbol resolution).
  */
+function buildPolyglotIndex(repoRoot, allFileSet) {
+  const byDir = new Map(); // dir -> string[]
+  const byNamespace = new Map(); // namespace/package -> string[]
+  const byTypeName = new Map(); // top-level type/symbol name -> Set<rel>
+  const byGoMod = []; // { modRoot, dir }
+  for (const rel of allFileSet) {
+    if (path.posix.basename(rel) === 'go.mod') {
+      try {
+        const raw = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        const m = raw.match(/^\s*module\s+("(?:\\.|[^"\\])*"|\S+)/m);
+        if (m) {
+          const modRoot = m[1].replace(/^"|"$/g, '').replace(/\/$/, '');
+          const dir = path.posix.dirname(rel);
+          byGoMod.push({ modRoot, dir: dir === '.' ? '' : dir });
+        }
+      } catch {}
+    }
+    if (!POLYGLOT_GRAPH_EXT_RE.test(rel)) continue;
+    const d = path.posix.dirname(rel);
+    if (!byDir.has(d)) byDir.set(d, []);
+    byDir.get(d).push(rel);
+  }
+  byGoMod.sort((a, b) => b.modRoot.length - a.modRoot.length);
+  return { byDir, byNamespace, byTypeName, byGoMod };
+}
+
+function resolvePolyglotEdges(rel, facts, polyIdx, relFileSet) {
+  const lang = symbolLangForPath(rel);
+  const targets = new Set();
+  const addTarget = (t) => { if (t && t !== rel && relFileSet.has(t)) targets.add(t); };
+  if (lang === 'go') {
+    for (const imp of facts.imports) {
+      for (const mod of polyIdx.byGoMod) {
+        if (imp === mod.modRoot || imp.startsWith(`${mod.modRoot}/`)) {
+          const sub = imp === mod.modRoot ? '' : imp.slice(mod.modRoot.length + 1);
+          const dir = mod.dir ? (sub ? `${mod.dir}/${sub}` : mod.dir) : sub;
+          for (const f of polyIdx.byDir.get(dir || '.') ?? []) {
+            if (f.endsWith('.go') && !f.endsWith('_test.go')) addTarget(f);
+          }
+          break;
+        }
+      }
+    }
+    return targets;
+  }
+  if (lang === 'rust') {
+    const dir = path.posix.dirname(rel);
+    for (const imp of facts.imports) {
+      if (imp.startsWith('mod::')) {
+        const name = imp.slice(5);
+        addTarget(normPosix(`${dir}/${name}.rs`));
+        addTarget(normPosix(`${dir}/${name}/mod.rs`));
+        continue;
+      }
+      if (imp.startsWith('crate::') || imp.startsWith('super::') || imp.startsWith('self::')) {
+        const segs = imp.replace(/^(?:crate|super|self)::/, '').split('::').filter((s) => s && s !== '*');
+        if (segs.length === 0) continue;
+        const base = imp.startsWith('super::') ? path.posix.dirname(dir)
+          : imp.startsWith('self::') ? dir
+            : (rel.includes('/src/') ? rel.slice(0, rel.indexOf('/src/') + 4) : dir);
+        for (let k = segs.length; k >= 1; k--) {
+          const p = segs.slice(0, k).join('/');
+          addTarget(normPosix(`${base}/${p}.rs`));
+          addTarget(normPosix(`${base}/${p}/mod.rs`));
+        }
+        const last = segs[segs.length - 1];
+        for (const t of polyIdx.byTypeName.get(last) ?? []) {
+          if (t.endsWith('.rs')) addTarget(t);
+        }
+      }
+    }
+    return targets;
+  }
+  if (lang === 'kotlin' || lang === 'csharp') {
+    const extRe = lang === 'kotlin' ? /\.kts?$/i : /\.cs$/i;
+    for (const imp of facts.imports) {
+      const clean = imp.replace(/\.\*$/, '');
+      for (const f of polyIdx.byNamespace.get(clean) ?? []) {
+        if (extRe.test(f)) addTarget(f);
+      }
+      const dot = clean.lastIndexOf('.');
+      if (dot > 0) {
+        const ns = clean.slice(0, dot);
+        const sym = clean.slice(dot + 1);
+        for (const f of polyIdx.byNamespace.get(ns) ?? []) {
+          if (extRe.test(f) && (f.endsWith(`/${sym}.kt`) || f.endsWith(`/${sym}.cs`) || (polyIdx.byTypeName.get(sym)?.has(f)))) {
+            addTarget(f);
+          }
+        }
+      }
+    }
+    return targets;
+  }
+  if (lang === 'swift') {
+    for (const imp of facts.imports) {
+      const mod = imp.split('.')[0];
+      for (const [d, files] of polyIdx.byDir.entries()) {
+        if (d === mod || d.endsWith(`/${mod}`) || d.includes(`/Sources/${mod}/`) || d.endsWith(`/Sources/${mod}`)) {
+          for (const f of files) if (f.endsWith('.swift')) addTarget(f);
+        }
+      }
+    }
+    return targets;
+  }
+  return targets;
+}
+
 export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], directCapMap = new Map(), allRepoFiles = null } = {}) {
   const relFileSet = new Set(relFiles);
   const allFileSet = allRepoFiles ? new Set(allRepoFiles) : relFileSet;
@@ -649,16 +827,45 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
   const forwardDeps = new Map();
   const importedByProd = new Set();
 
+  const polyFacts = new Map();
+  const polyIdx = buildPolyglotIndex(repoRoot, allFileSet);
+  const addEdge = (fromRel, toRel, isProd) => {
+    if (!toRel || toRel === fromRel) return;
+    let targets = forwardDeps.get(fromRel);
+    if (!targets) { targets = new Set(); forwardDeps.set(fromRel, targets); }
+    targets.add(toRel);
+    let rev = reverseDeps.get(toRel);
+    if (!rev) { rev = new Set(); reverseDeps.set(toRel, rev); }
+    rev.add(fromRel);
+    if (isProd) importedByProd.add(toRel);
+  };
+
   for (const rel of relFiles) {
     const isCss = rel.toLowerCase().endsWith('.css');
     const isJs = isJsAstPath(rel) && !isDeclarationFile(rel) && !MINIFIED_SKIP_RE.test(rel);
-    if (!isJs && !isCss) continue;
+    const isPoly = POLYGLOT_GRAPH_EXT_RE.test(rel);
+    if (!isJs && !isCss && !isPoly) continue;
     if (rel.includes('/node_modules/')) continue;
     const abs = path.join(repoRoot, rel);
     let raw;
     try {
       raw = fs.readFileSync(abs, 'utf8');
     } catch {
+      continue;
+    }
+    if (isPoly) {
+      const facts = extractLangSymbols(rel, raw);
+      polyFacts.set(rel, facts);
+      if (facts.namespace) {
+        if (!polyIdx.byNamespace.has(facts.namespace)) polyIdx.byNamespace.set(facts.namespace, []);
+        polyIdx.byNamespace.get(facts.namespace).push(rel);
+      }
+      for (const s of facts.symbols) {
+        if (!s.receiver && s.name) {
+          if (!polyIdx.byTypeName.has(s.name)) polyIdx.byTypeName.set(s.name, new Set());
+          polyIdx.byTypeName.get(s.name).add(rel);
+        }
+      }
       continue;
     }
     let specifiers;
@@ -672,17 +879,15 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
       }
     }
     const isProd = !isTestOnlyPath(rel);
-    let targets = forwardDeps.get(rel);
-    if (!targets) { targets = new Set(); forwardDeps.set(rel, targets); }
     for (const spec of specifiers) {
       const resolved = resolveImportSpecifier(rel, spec, relFileSet, pkgMap, tsConfigs);
-      if (!resolved || resolved === rel) continue;
-      targets.add(resolved);
-      let rev = reverseDeps.get(resolved);
-      if (!rev) { rev = new Set(); reverseDeps.set(resolved, rev); }
-      rev.add(rel);
-      if (isProd) importedByProd.add(resolved);
+      if (resolved) addEdge(rel, resolved, isProd);
     }
+  }
+  for (const [rel, facts] of polyFacts.entries()) {
+    const isProd = !isTestOnlyPath(rel);
+    const resolvedTargets = resolvePolyglotEdges(rel, facts, polyIdx, relFileSet);
+    for (const target of resolvedTargets) addEdge(rel, target, isProd);
   }
   return { reverseDeps, forwardDeps, importedByProd };
 }
@@ -761,8 +966,10 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
   const relFiles = inv.files.map((abs) => path.relative(repoRoot, abs).split(path.sep).join('/')).sort(cmpCodeUnit);
   const relFileSet = new Set(relFiles);
 
-  // Build direct file -> capability IDs & platform map.
+  // Build direct file -> capability IDs, whole-file owners, symbol-anchored owners, & platform map.
   const directFileCaps = new Map();
+  const directFileWholeCaps = new Map();
+  const directFileSymbolCaps = new Map();
   const directFilePlatforms = new Map();
   for (const cap of caps.values()) {
     for (const [plat, flist] of Object.entries(cap.files)) {
@@ -771,6 +978,18 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
         directFileCaps.get(f).add(cap.id);
         if (!directFilePlatforms.has(f)) directFilePlatforms.set(f, new Set());
         directFilePlatforms.get(f).add(plat);
+        const syms = cap.file_symbols?.[f];
+        if (!syms || syms.length === 0 || syms.includes('*')) {
+          if (!directFileWholeCaps.has(f)) directFileWholeCaps.set(f, new Set());
+          directFileWholeCaps.get(f).add(cap.id);
+        } else {
+          if (!directFileSymbolCaps.has(f)) directFileSymbolCaps.set(f, new Map());
+          const sMap = directFileSymbolCaps.get(f);
+          for (const sym of syms) {
+            if (!sMap.has(sym)) sMap.set(sym, new Set());
+            sMap.get(sym).add(cap.id);
+          }
+        }
         if (!relFileSet.has(f)) {
           warnings.push(`INV_UI_OWNERSHIP_COMPLETE: capability "${cap.id}" references missing file "${f}" (${plat})`);
         }
@@ -798,6 +1017,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     generated_managed: 0,
     test_only: 0,
     explicit_infra: 0,
+    platform_scaffolding: 0,
     unmapped: 0,
     orphan_ui_file: 0,
   };
@@ -832,7 +1052,14 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     if (directFileCaps.has(rel)) {
       const capIds = [...directFileCaps.get(rel)].sort(cmpCodeUnit);
       const plats = [...(directFilePlatforms.get(rel) ?? [])].sort(cmpCodeUnit);
-      fileDisposition.set(rel, { disposition: 'capability_mapped', capabilities: capIds, platforms: plats });
+      const symMap = directFileSymbolCaps.get(rel);
+      const entry = { disposition: 'capability_mapped', capabilities: capIds, platforms: plats };
+      if (symMap && symMap.size > 0) {
+        entry.symbol_capabilities = Object.fromEntries(
+          [...symMap.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0])).map(([sym, set]) => [sym, [...set].sort(cmpCodeUnit)]),
+        );
+      }
+      fileDisposition.set(rel, entry);
       counts.capability_mapped++;
       continue;
     }
@@ -841,8 +1068,15 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
       counts.explicit_infra++;
       continue;
     }
+    if (isPlatformScaffoldingPath(rel)) {
+      fileDisposition.set(rel, { disposition: 'explicit_infra', capabilities: [], platforms: [], auto_reason: 'platform_scaffolding' });
+      counts.explicit_infra++;
+      counts.platform_scaffolding++;
+      continue;
+    }
     if (inShared) {
       const isGraphTracked = (isJsAstPath(rel) && !isDeclarationFile(rel) && !MINIFIED_SKIP_RE.test(rel)) || rel.toLowerCase().endsWith('.css');
+      const isPolyTracked = POLYGLOT_GRAPH_EXT_RE.test(rel);
       if (isGraphTracked) {
         const res = resolveSharedPrimitiveOwners(rel, reverseDeps, directFileCaps, fanoutCap);
         sharedResolutions[rel] = res;
@@ -862,8 +1096,32 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
           if (mode === 'release' || config?.journal?.strict) errors.push(msg);
           else warnings.push(msg);
         }
+      } else if (isPolyTracked) {
+        const res = resolveSharedPrimitiveOwners(rel, reverseDeps, directFileCaps, fanoutCap);
+        if (res.status === 'resolved' || res.status === 'design_system') {
+          sharedResolutions[rel] = res;
+          fileDisposition.set(rel, {
+            disposition: 'shared_primitive',
+            capabilities: res.capabilities,
+            reached_capabilities: res.reached_capabilities,
+            fanout_capped: res.fanout_capped,
+            orphan: false,
+            platforms: [],
+          });
+        } else {
+          sharedResolutions[rel] = { ...res, status: 'design_system', capabilities: ['DESIGN_SYSTEM'], reason: 'polyglot_unresolved' };
+          fileDisposition.set(rel, {
+            disposition: 'shared_primitive',
+            capabilities: ['DESIGN_SYSTEM'],
+            reached_capabilities: [],
+            fanout_capped: false,
+            orphan: false,
+            platforms: [],
+          });
+        }
+        counts.shared_primitive++;
       } else {
-        // Non-JS shared design system primitive (e.g. Swift/Kotlin DesignSystem/) maps to DESIGN_SYSTEM.
+        // Non-graph shared design system asset maps to DESIGN_SYSTEM.
         fileDisposition.set(rel, {
           disposition: 'shared_primitive',
           capabilities: ['DESIGN_SYSTEM'],
@@ -944,6 +1202,8 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     fanout_cap: fanoutCap,
     capabilities: caps,
     direct_file_caps: directFileCaps,
+    direct_file_whole_caps: directFileWholeCaps,
+    direct_file_symbol_caps: directFileSymbolCaps,
     file_dispositions: fileDisposition,
     shared_resolutions: sharedResolutions,
     reverse_deps: reverseDeps,

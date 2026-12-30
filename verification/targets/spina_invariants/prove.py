@@ -92,6 +92,22 @@ NEGATIVE_CONTROLS = [
         "new": "} else if 5000 < file_loc {\n        1",
         "title": "New native shell store exceeds 500 LOC ceiling silently",
     },
+    {
+        "id": "nc09_ratchet_v2_metric_over_ceiling",
+        "invariant": "INV_ONE_OWNER_RATCHET_V2",
+        "fn": "ratchet_v2_metric_check",
+        "old": "} else if default_ceiling < measured {\n        1",
+        "new": "} else if default_ceiling < measured {\n        0",
+        "title": "Ratchet v2 silently passes semantic metric above default ceiling",
+    },
+    {
+        "id": "nc10_ratchet_v2_evasion_ignores_extension",
+        "invariant": "INV_ONE_OWNER_RATCHET_V2",
+        "fn": "ratchet_v2_cluster_sum_check",
+        "old": "} else if (cap - base_val) < ext_val {\n        if has_ratchet == 1 { 3 } else { 1 }",
+        "new": "} else if (cap - base_val) < ext_val {\n        0",
+        "title": "Ratchet v2 ignores extension-file contribution enabling split evasion",
+    },
 ]
 
 
@@ -253,6 +269,18 @@ def build_vectors(binary: Path) -> list[dict[str, Any]]:
     # Tag 10: ratchet_monotonic_ok
     for prev, nxt in ((0, 0), (100, 99), (100, 100), (100, 101), (1200, 500), (500, 1200)):
         add(10, "ratchet_monotonic_ok", [prev, nxt])
+    # Tag 11: ratchet_v2_metric_check
+    for m, dc, hr, rc in (
+        (0, 0, 0, 0), (15, 15, 0, 0), (16, 15, 0, 0), (25, 25, 0, 0), (26, 25, 0, 0),
+        (22, 15, 1, 22), (23, 15, 1, 22), (0, 0, 1, 0), (1, 0, 1, 0),
+    ):
+        add(11, "ratchet_v2_metric_check", [m, dc, hr, rc])
+    # Tag 12: ratchet_v2_cluster_sum_check
+    for bv, ev, cap, hr in (
+        (0, 0, 0, 0), (15, 10, 25, 0), (20, 6, 25, 0), (26, 0, 25, 0),
+        (20, 10, 30, 1), (20, 10, 29, 1), (31, 0, 30, 1), (18, 8, 25, 1), (12, 13, 25, 0),
+    ):
+        add(12, "ratchet_v2_cluster_sum_check", [bv, ev, cap, hr])
 
     payload = "\n".join(f"{v['tag']} " + " ".join(str(x) for x in v["inputs"]) for v in vectors) + "\n"
     proc = subprocess.run([str(binary)], input=payload, capture_output=True, text=True, check=True, timeout=60)
@@ -359,7 +387,9 @@ def main() -> int:
             "| `macos_unified_tcc` without macOS or cross-linked | `8 / 9` | Hard fail |\n"
             "| Missing toolchain (`INV_NO_SILENT_SKIP`) | `UNPROVISIONED (3)` | Dev warn (`2`), Release fail (`1`) |\n"
             "| Native store > 500/file or > 1,200 agg | `1 / 2` | Hard fail |\n"
-            "| Ratchet regression (`delta > 0`) | `3 / false` | Hard fail |\n",
+            "| Ratchet regression (`delta > 0`) | `3 / false` | Hard fail |\n"
+            "| Ratchet v2 semantic ceiling exceeded | `1` | Hard fail |\n"
+            "| Ratchet v2 extension-cluster split evasion (`base + ext > cap`) | `1 / 3` | Hard fail |\n",
             encoding="utf-8",
         )
         print(f"OK proved {TARGET_ID}: {total_funcs} fns, {total_clauses} ensures, 0 escapes, {len(vectors)} vectors, {len(nc_results)}/{len(nc_results)} negative controls caught", flush=True)

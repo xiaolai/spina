@@ -20,7 +20,7 @@ REPO_ROOT = HERE.parents[2]
 REPLAY_JS = r"""
 import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/config.mjs';
 import { resolveCellStatus, evaluateMatrixGate } from './src/cell-matrix.mjs';
-import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from './src/check-ratchet.mjs';
+import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic, checkRatchetV2Metric, checkRatchetV2ClusterSum } from './src/check-ratchet.mjs';
 import fs from 'node:fs';
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
@@ -53,6 +53,8 @@ for (const v of doc.vectors) {
     case 8: got = checkStoreBudget(a[0], a[1], a[2], a[3], a[4]); break;
     case 9: got = checkGoDaemonFile(a[0], a[1], a[2]); break;
     case 10: got = checkRatchetMonotonic(a[0], a[1]) ? 1 : 0; break;
+    case 11: got = checkRatchetV2Metric(a[0], a[1], a[2], a[3]); break;
+    case 12: got = checkRatchetV2ClusterSum(a[0], a[1], a[2], a[3]); break;
     default: throw new Error(`Unknown tag ${v.tag}`);
   }
   if (got !== v.expected) {

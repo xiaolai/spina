@@ -1982,6 +1982,222 @@
         1200
       ],
       "expected": 0
+    },
+    {
+      "id": "si-0149",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0150",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        15,
+        15,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0151",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        16,
+        15,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0152",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        25,
+        25,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0153",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        26,
+        25,
+        0,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0154",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        22,
+        15,
+        1,
+        22
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0155",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        23,
+        15,
+        1,
+        22
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0156",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0157",
+      "tag": 11,
+      "action": "ratchet_v2_metric_check",
+      "inputs": [
+        1,
+        0,
+        1,
+        0
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0158",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0159",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        15,
+        10,
+        25,
+        0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0160",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        20,
+        6,
+        25,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0161",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        26,
+        0,
+        25,
+        0
+      ],
+      "expected": 1
+    },
+    {
+      "id": "si-0162",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        20,
+        10,
+        30,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "id": "si-0163",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        20,
+        10,
+        29,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0164",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        31,
+        0,
+        30,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0165",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        18,
+        8,
+        25,
+        1
+      ],
+      "expected": 3
+    },
+    {
+      "id": "si-0166",
+      "tag": 12,
+      "action": "ratchet_v2_cluster_sum_check",
+      "inputs": [
+        12,
+        13,
+        25,
+        0
+      ],
+      "expected": 0
     }
   ]
 }

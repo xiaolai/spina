@@ -2,18 +2,18 @@
   "target": "spina_invariants",
   "crate": "spina_invariants",
   "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
-  "total_functions": 10,
-  "ensures_clauses": 59,
+  "total_functions": 12,
+  "ensures_clauses": 69,
   "zero_proof_escapes": true,
   "oracle_passed": true,
-  "oracle_scenarios_total": 57,
-  "oracle_scenarios_passed": 57,
-  "binary_sha256": "83edd91cdd53e27d3b628c239d3f03482e34c1cfaf1ca3ed7fea002e918a4359",
-  "vectors_sha256": "9007956d356eae9f45b3ebefcadc7700e1477a45cfcea20b52aa47494247c61f",
-  "vector_count": 148,
+  "oracle_scenarios_total": 67,
+  "oracle_scenarios_passed": 67,
+  "binary_sha256": "5fac1d5a4e6de311843745873de7f2c4fea64f2f0132dc88f93c46579b696a64",
+  "vectors_sha256": "ba22536374fa315359275aa0f3b5c022051f0c69ec0ed9c5082dc1316143c586",
+  "vector_count": 166,
   "inputs": {
     "BUILD.bazel": "c6abcb332d4bd58bfaa377016e12c76e8ade7af19e373873c1686e84a37031e0",
-    "src/main.rt": "9a2d9462b5e61f7b5a3e218e874b2f4760d79b85aafa1ac223a0bbffd94627a2",
+    "src/main.rt": "5338d833c3e94ba18725a8e04bfe94ccda0336609de583b05f74f4b24b988bfe",
     "proofs/Lib.antt": "b510b8cf4edabe0bf22d3006b57470800382f56961590e5572493810c38efc7d"
   },
   "negative_controls": [
@@ -96,6 +96,26 @@
       "title": "New native shell store exceeds 500 LOC ceiling silently",
       "caught_by_antt": true,
       "diagnostic": "error: `store_budget_check` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc09_ratchet_v2_metric_over_ceiling",
+      "invariant": "INV_ONE_OWNER_RATCHET_V2",
+      "fn": "ratchet_v2_metric_check",
+      "old": "} else if default_ceiling < measured {\n        1",
+      "new": "} else if default_ceiling < measured {\n        0",
+      "title": "Ratchet v2 silently passes semantic metric above default ceiling",
+      "caught_by_antt": true,
+      "diagnostic": "error: `ratchet_v2_metric_check` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc10_ratchet_v2_evasion_ignores_extension",
+      "invariant": "INV_ONE_OWNER_RATCHET_V2",
+      "fn": "ratchet_v2_cluster_sum_check",
+      "old": "} else if (cap - base_val) < ext_val {\n        if has_ratchet == 1 { 3 } else { 1 }",
+      "new": "} else if (cap - base_val) < ext_val {\n        0",
+      "title": "Ratchet v2 ignores extension-file contribution enabling split evasion",
+      "caught_by_antt": true,
+      "diagnostic": "error: `ratchet_v2_cluster_sum_check` has goals that its tactic doesn't prove"
     }
   ]
 }

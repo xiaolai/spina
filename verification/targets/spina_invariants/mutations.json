@@ -58,5 +58,23 @@
     "file": "src/check-ratchet.mjs",
     "old": "export const checkRatchetMonotonic = (prevValue, nextValue) => nextValue <= prevValue;",
     "new": "export const checkRatchetMonotonic = (prevValue, nextValue) => nextValue <= prevValue + 1;"
+  },
+  {
+    "id": "m11_ratchet_v2_metric_off_by_one",
+    "file": "src/check-ratchet.mjs",
+    "old": "return defaultCeiling < measured ? BUDGET_CODES.FAIL_FILE_CEILING : BUDGET_CODES.OK;",
+    "new": "return defaultCeiling + 1 < measured ? BUDGET_CODES.FAIL_FILE_CEILING : BUDGET_CODES.OK;"
+  },
+  {
+    "id": "m12_ratchet_v2_ignores_ratchet_cap",
+    "file": "src/check-ratchet.mjs",
+    "old": "if (hasRatchet === 1) return ratchetCap < measured ? BUDGET_CODES.FAIL_RATCHET_REGRESSION : BUDGET_CODES.OK;",
+    "new": "if (hasRatchet === 1) return ratchetCap + 1 < measured ? BUDGET_CODES.FAIL_RATCHET_REGRESSION : BUDGET_CODES.OK;"
+  },
+  {
+    "id": "m13_ratchet_v2_cluster_sum_skips_ext",
+    "file": "src/check-ratchet.mjs",
+    "old": "if (cap < baseVal || cap - baseVal < extVal) {",
+    "new": "if (cap < baseVal) {"
   }
 ]

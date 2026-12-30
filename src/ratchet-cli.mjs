@@ -7,9 +7,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIMITS, configFileRel } from './constants.mjs';
+import { LIMITS, RATCHET_V2_DEFAULTS, RATCHET_V2_METRICS, configFileRel } from './constants.mjs';
 import { copyConfigFlags, loadSpinaConfig } from './config.mjs';
-import { scanStoreAndGoLocs, validateRatchetObject } from './check-ratchet.mjs';
+import { scanStoreAndGoLocs, scanStoreClustersV2, validateRatchetObject } from './check-ratchet.mjs';
 import { assertNoSymlinkEscape, formatSpinaToml } from './hash.mjs';
 import { tightenRatchetCap } from './lifecycle.mjs';
 import { cmpCodeUnit, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
@@ -58,12 +58,35 @@ export function buildRatchetDoc(scan) {
   };
 }
 
+export function buildRatchetV2Doc(v2Scan, goScan = null) {
+  const storeClusters = {};
+  for (const [ck, grp] of [...v2Scan.clusters.entries()].sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+    const over = {};
+    for (const mk of RATCHET_V2_METRICS) {
+      if (grp.metrics[mk] > RATCHET_V2_DEFAULTS[mk]) over[mk] = grp.metrics[mk];
+    }
+    if (Object.keys(over).length > 0) storeClusters[ck] = sortObj(over);
+  }
+  const goFiles = {};
+  if (goScan) {
+    for (const [k, loc] of goScan.goFileLocs.entries()) {
+      if (loc > LIMITS.GO_DAEMON_FILE_LOC) goFiles[k] = loc;
+    }
+  }
+  return {
+    schema_version: 2,
+    store_clusters: sortObj(storeClusters),
+    go_files: sortObj(goFiles),
+  };
+}
+
 export function ratchetInit(repoRoot, { dryRun = false, configPath = null } = {}) {
   const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
   const cfgRel = configFileRel(config);
   const relFile = config.guards.ratchet_file || 'spina.ratchet.json';
+  const ratchetMode = config.guards?.ratchet_mode ?? 'v1';
   let absFile;
   try {
     absFile = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, relFile));
@@ -78,8 +101,12 @@ export function ratchetInit(repoRoot, { dryRun = false, configPath = null } = {}
   }
   const scan = scanStoreAndGoLocs(repoRoot, config);
   if (scan.readErrors.length > 0) return { ok: false, errors: scan.readErrors };
-  const doc = buildRatchetDoc(scan);
-  const entryCount = Object.keys(doc.store_files).length + Object.keys(doc.store_aggregates).length + Object.keys(doc.go_files).length;
+  const doc = ratchetMode === 'v2'
+    ? buildRatchetV2Doc(scanStoreClustersV2(repoRoot, config), scan)
+    : buildRatchetDoc(scan);
+  const entryCount = ratchetMode === 'v2'
+    ? Object.values(doc.store_clusters).reduce((acc, m) => acc + Object.keys(m).length, 0) + Object.keys(doc.go_files).length
+    : Object.keys(doc.store_files).length + Object.keys(doc.store_aggregates).length + Object.keys(doc.go_files).length;
   const onboardingCmd = `git add ${relFile} ${cfgRel} && git commit -m "chore(spina): establish baseline ratchet (${relFile})"`;
 
   if (dryRun) {
@@ -159,6 +186,8 @@ export function ratchetStatus(repoRoot, { configPath = null } = {}) {
   if (shapeErr) return { ok: false, errors: [`INV_ONE_OWNER_RATCHET: ${shapeErr}`] };
   const scan = scanStoreAndGoLocs(repoRoot, config);
   if (scan.readErrors.length > 0) return { ok: false, errors: scan.readErrors };
+  const isV2 = loaded.value.schema_version === 2 || (config.guards?.ratchet_mode === 'v2');
+  const v2Scan = isV2 ? scanStoreClustersV2(repoRoot, config) : null;
   const lookup = measureLookup(scan);
   const entries = [];
   let reclaimable = 0;
@@ -167,7 +196,29 @@ export function ratchetStatus(repoRoot, { configPath = null } = {}) {
   let overCount = 0;
   let goneCount = 0;
 
-  for (const section of ['store_files', 'store_aggregates', 'go_files']) {
+  if (loaded.value.store_clusters && v2Scan) {
+    for (const ck of Object.keys(loaded.value.store_clusters).sort(cmpCodeUnit)) {
+      const mCaps = loaded.value.store_clusters[ck];
+      const grp = v2Scan.clusters.get(ck);
+      for (const mk of Object.keys(mCaps).sort(cmpCodeUnit)) {
+        const cap = mCaps[mk];
+        const measured = grp ? grp.metrics[mk] : undefined;
+        if (measured === undefined) {
+          goneCount++;
+          reclaimable += cap;
+          entries.push({ section: 'store_clusters', key: `${ck}.${mk}`, cap, measured: null, headroom: null, status: 'GONE' });
+          continue;
+        }
+        const headroom = cap - measured;
+        let status = 'OK';
+        if (measured > cap) { status = 'OVER_CAP'; overCount++; }
+        else if (measured < cap) { status = 'TIGHTENABLE'; tightCount++; reclaimable += headroom; }
+        else okCount++;
+        entries.push({ section: 'store_clusters', key: `${ck}.${mk}`, cap, measured, headroom, status });
+      }
+    }
+  }
+  for (const section of (loaded.value.schema_version === 2 ? ['go_files'] : ['store_files', 'store_aggregates', 'go_files'])) {
     const map = loaded.value[section] ?? {};
     for (const key of Object.keys(map).sort(cmpCodeUnit)) {
       const cap = map[key];
@@ -216,6 +267,69 @@ export function ratchetTighten(repoRoot, { dryRun = false, configPath = null } =
   const scan = scanStoreAndGoLocs(repoRoot, config);
   if (scan.readErrors.length > 0) return { ok: false, errors: scan.readErrors };
   const lookup = measureLookup(scan);
+
+  if (loaded.value.schema_version === 2) {
+    const v2Scan = scanStoreClustersV2(repoRoot, config);
+    const next = { schema_version: 2, store_clusters: {}, go_files: {} };
+    const lowered = [];
+    const removed = [];
+    const unchanged = [];
+    for (const ck of Object.keys(loaded.value.store_clusters ?? {}).sort(cmpCodeUnit)) {
+      const mCaps = loaded.value.store_clusters[ck];
+      const grp = v2Scan.clusters.get(ck);
+      const nextMetrics = {};
+      for (const mk of Object.keys(mCaps).sort(cmpCodeUnit)) {
+        const prevCap = mCaps[mk];
+        const measured = grp ? grp.metrics[mk] : undefined;
+        const ceil = RATCHET_V2_DEFAULTS[mk];
+        if (measured === undefined) {
+          removed.push({ section: 'store_clusters', key: `${ck}.${mk}`, prev_cap: prevCap, reason: 'gone' });
+          continue;
+        }
+        if (prevCap > ceil && measured <= ceil) {
+          removed.push({ section: 'store_clusters', key: `${ck}.${mk}`, prev_cap: prevCap, measured, reason: 'under_ceiling' });
+          continue;
+        }
+        const newCap = tightenRatchetCap(prevCap, measured);
+        nextMetrics[mk] = newCap;
+        if (newCap < prevCap) lowered.push({ section: 'store_clusters', key: `${ck}.${mk}`, prev_cap: prevCap, new_cap: newCap, delta: newCap - prevCap });
+        else unchanged.push({ section: 'store_clusters', key: `${ck}.${mk}`, cap: newCap });
+      }
+      if (Object.keys(nextMetrics).length > 0) next.store_clusters[ck] = sortObj(nextMetrics);
+    }
+    next.store_clusters = sortObj(next.store_clusters);
+    for (const key of Object.keys(loaded.value.go_files ?? {}).sort(cmpCodeUnit)) {
+      const prevCap = loaded.value.go_files[key];
+      const measured = lookup.go_files(key);
+      if (measured === undefined) {
+        removed.push({ section: 'go_files', key, prev_cap: prevCap, reason: 'gone' });
+        continue;
+      }
+      if (prevCap > LIMITS.GO_DAEMON_FILE_LOC && measured <= LIMITS.GO_DAEMON_FILE_LOC) {
+        removed.push({ section: 'go_files', key, prev_cap: prevCap, measured_loc: measured, reason: 'under_ceiling' });
+        continue;
+      }
+      const newCap = tightenRatchetCap(prevCap, measured);
+      next.go_files[key] = newCap;
+      if (newCap < prevCap) lowered.push({ section: 'go_files', key, prev_cap: prevCap, new_cap: newCap, delta: newCap - prevCap });
+      else unchanged.push({ section: 'go_files', key, cap: newCap });
+    }
+    next.go_files = sortObj(next.go_files);
+    if (!dryRun && (lowered.length > 0 || removed.length > 0)) {
+      try { writeFileAtomicExcl(rp.abs, JSON.stringify(next, null, 2) + '\n'); }
+      catch (err) { return { ok: false, errors: [err.message] }; }
+    }
+    return {
+      ok: true,
+      dry_run: dryRun,
+      ratchet_file: rp.rel,
+      lowered,
+      removed,
+      unchanged_count: unchanged.length,
+      ratchet: next,
+      errors: [],
+    };
+  }
 
   const next = { schema_version: 1, store_files: {}, store_aggregates: {}, go_files: {} };
   const lowered = [];

@@ -193,6 +193,34 @@ export const ALLOWED_RATCHET_KEYS = Object.freeze([
   'go_files',
 ]);
 
+export const ALLOWED_RATCHET_V2_KEYS = Object.freeze([
+  'schema_version',
+  'store_files',
+  'store_aggregates',
+  'go_files',
+  'store_clusters',
+]);
+
+export const ALLOWED_RATCHET_MODES = Object.freeze(['v1', 'v2']);
+
+export const RATCHET_V2_METRICS = Object.freeze([
+  'public_methods',
+  'mutated_state_fields',
+  'max_func_statements',
+  'max_cyclomatic',
+  'cross_module_couplings',
+  'shell_owned_in_core',
+]);
+
+export const RATCHET_V2_DEFAULTS = Object.freeze({
+  public_methods: 25,
+  mutated_state_fields: 15,
+  max_func_statements: 60,
+  max_cyclomatic: 15,
+  cross_module_couplings: 12,
+  shell_owned_in_core: 0,
+});
+
 /** Architectural ceiling constants (INV_ONE_OWNER_RATCHET). */
 export const LIMITS = Object.freeze({
   NATIVE_STORE_FILE_LOC: 500,

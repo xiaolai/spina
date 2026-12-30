@@ -43,7 +43,7 @@ def make_impl_eval() -> Callable[[int, list[int]], int]:
     bridge_js = r"""
 import { validateConfigModel, expandDefaultBridge, expandDefaultMacosTcc } from './src/config.mjs';
 import { resolveCellStatus, evaluateMatrixGate } from './src/cell-matrix.mjs';
-import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic } from './src/check-ratchet.mjs';
+import { checkOwnerValid, checkStoreBudget, checkGoDaemonFile, checkRatchetMonotonic, checkRatchetV2Metric, checkRatchetV2ClusterSum } from './src/check-ratchet.mjs';
 import readline from 'node:readline';
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -82,6 +82,10 @@ for await (const line of rl) {
     out = checkGoDaemonFile(a[0], a[1], a[2]);
   } else if (tag === 10) {
     out = checkRatchetMonotonic(a[0], a[1]) ? 1 : 0;
+  } else if (tag === 11) {
+    out = checkRatchetV2Metric(a[0], a[1], a[2], a[3]);
+  } else if (tag === 12) {
+    out = checkRatchetV2ClusterSum(a[0], a[1], a[2], a[3]);
   } else {
     throw new Error(`unknown tag ${tag}`);
   }
@@ -174,6 +178,17 @@ SCENARIOS: list[tuple[str, int, list[int], int]] = [
     ("ratchet shrink ok", 10, [100, 95], 1),
     ("ratchet equal ok", 10, [100, 100], 1),
     ("ratchet grow rejected", 10, [100, 101], 0),
+    # Tag 11 & 12: INV_ONE_OWNER_RATCHET (v2) semantic budget & extension anti-evasion
+    ("v2 metric within default ok", 11, [15, 15, 0, 0], 0),
+    ("v2 metric over default fails ceiling", 11, [16, 15, 0, 0], 1),
+    ("v2 metric within ratchet ok", 11, [22, 15, 1, 22], 0),
+    ("v2 metric over ratchet regresses", 11, [23, 15, 1, 22], 3),
+    ("v2 cluster sum base+ext within cap ok", 12, [15, 10, 25, 0], 0),
+    ("v2 cluster sum base+ext over default fails", 12, [20, 6, 25, 0], 1),
+    ("v2 cluster sum base+ext over ratchet regresses", 12, [20, 10, 29, 1], 3),
+    ("v2 cluster sum base alone over cap fails", 12, [26, 0, 25, 0], 1),
+    ("v2 cluster sum base alone over ratchet regresses", 12, [31, 0, 30, 1], 3),
+    ("v2 cluster sum exact cap boundary ok", 12, [20, 10, 30, 1], 0),
 ]
 
 

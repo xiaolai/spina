@@ -14,6 +14,7 @@ import {
   ALLOWED_LINUX_TARGETS,
   ALLOWED_MODALITIES,
   ALLOWED_PLACEHOLDER_STYLES,
+  ALLOWED_RATCHET_MODES,
   ALLOWED_SCHEMAS,
   ALLOWED_TIMELINE_DIFFS,
   ALLOWED_TOKENS,
@@ -79,7 +80,7 @@ const CORE_KEYS = new Set([
 ]);
 
 const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema', 'include']);
-const GUARD_KEYS = new Set(['ratchet_file', 'leak_patterns_ref']);
+const GUARD_KEYS = new Set(['ratchet_file', 'ratchet_mode', 'leak_patterns_ref']);
 const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
 const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd', 'i18n_helpers']);
 const TARGET_KEYS = new Set(['linux']);
@@ -1200,6 +1201,15 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       errors.push(`guards.ratchet_file must be a safe repo-relative path: ${JSON.stringify(rf)}`);
     }
   }
+  let ratchetMode = 'v1';
+  if (Object.hasOwn(guards, 'ratchet_mode')) {
+    const rm = guards.ratchet_mode;
+    if (typeof rm !== 'string' || !ALLOWED_RATCHET_MODES.includes(rm)) {
+      errors.push(`Invalid guards.ratchet_mode: ${JSON.stringify(rm)} (allowed: ${ALLOWED_RATCHET_MODES.join(', ')})`);
+    } else {
+      ratchetMode = rm;
+    }
+  }
   if (Object.hasOwn(guards, 'leak_patterns_ref')) {
     if (typeof guards.leak_patterns_ref !== 'string' || guards.leak_patterns_ref.trim() === '') {
       errors.push('guards.leak_patterns_ref must be a non-empty string');
@@ -1297,6 +1307,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     },
     guards: {
       ratchet_file: typeof guards.ratchet_file === 'string' && guards.ratchet_file.trim() !== '' ? guards.ratchet_file : null,
+      ratchet_mode: ratchetMode,
       leak_patterns_ref: typeof guards.leak_patterns_ref === 'string' && guards.leak_patterns_ref.trim() !== ''
         ? guards.leak_patterns_ref
         : DEFAULT_LEAK_PATTERNS_REF,
