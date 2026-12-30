@@ -190,40 +190,65 @@ test('W1A (2): opt-in placeholder_style="named" compiles neutral IR cleanly acro
     assert.equal(poZhPosix.includes('%@'), false);
     assert.match(poZhPosix, /msgstr "%3\$f 比率下 %2\$d 个文件已为 %1\$s 准备就绪"/);
 
-    // Decision #581 / Round 2 P1 #2: skipped plural arg index (one='{count} file: {name}', other='{count} files in {folder}')
-    // must trigger positional tokens across Android, Swift, and .po (both Go and POSIX).
+    // Mismatched source plural placeholder signatures (`gapPl`, `extraOne`) MUST fail closed under placeholder_style="named"
+    // so neither GNU msgfmt --check-format argument gaps nor Go fmt.Sprintf %!(EXTRA ...) can ever ship.
     const enGap = { ...en, gapPl: { $leaf: true, plural: { one: '{count} file: {name}', other: '{count} files in {folder}' }, value: '{count} files in {folder}' } };
     const zhGap = { ...zh, gapPl: { $leaf: true, plural: { other: '{count} 个文件在 {folder}' }, value: '{count} 个文件在 {folder}' } };
     wf(root, 'contracts/i18n/en.json', JSON.stringify(enGap, null, 2) + '\n');
     wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(zhGap, null, 2) + '\n');
-    assert.equal(runGen(root).ok, true);
-    const gapXml = fs.readFileSync(path.join(root, 'android/generated/res/values/strings.xml'), 'utf8');
-    assert.match(gapXml, /<item quantity="one">%1\$d file: %3\$s<\/item>/);
-    assert.match(gapXml, /<item quantity="other">%1\$d files in %2\$s<\/item>/);
-    const gapXcs = JSON.parse(fs.readFileSync(path.join(root, 'apple/Generated/Localizable.xcstrings'), 'utf8'));
-    assert.equal(gapXcs.strings['gapPl.plural'].localizations.en.variations.plural.one.stringUnit.value, '%1$lld file: %3$@');
-    assert.equal(gapXcs.strings['gapPl.plural'].localizations.en.variations.plural.other.stringUnit.value, '%1$lld files in %2$@');
-    const gapPoPosix = fs.readFileSync(path.join(root, 'linux/generated/po/en.po'), 'utf8');
-    assert.match(gapPoPosix, /msgid "%1\$d file: %3\$s"/);
-    assert.match(gapPoPosix, /msgid_plural "%1\$d files in %2\$s"/);
-    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "rust"', 'linux = "go"'));
-    assert.equal(runGen(root).ok, true);
-    const gapPoGo = fs.readFileSync(path.join(root, 'linux/generated/po/en.po'), 'utf8');
-    assert.match(gapPoGo, /msgid "%\[1\]d file: %\[3\]s"/);
-    assert.match(gapPoGo, /msgid_plural "%\[1\]d files in %\[2\]s"/);
-    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "go"', 'linux = "rust"'));
+    const gapReject = runGen(root);
+    assert.equal(gapReject.ok, false);
+    assert.match(gapReject.errors.join('\n'), /gapPl\.plural\.one.*must match.*gapPl\.plural\.other/);
 
-    // Round 1 P1 #2: plural variant with placeholder present in `one` but absent from `other` must never emit %undefined$.
     const enExtraOne = { ...en, extraOne: { $leaf: true, plural: { one: '{count} file: {name}', other: '{count} files' }, value: '{count} files' } };
     const zhExtraOne = { ...zh, extraOne: { $leaf: true, plural: { other: '{count} 个文件' }, value: '{count} 个文件' } };
     wf(root, 'contracts/i18n/en.json', JSON.stringify(enExtraOne, null, 2) + '\n');
     wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(zhExtraOne, null, 2) + '\n');
-    const extraGen = runGen(root);
-    assert.equal(extraGen.ok, true, extraGen.errors.join('\n'));
-    const extraXml = fs.readFileSync(path.join(root, 'android/generated/res/values/strings.xml'), 'utf8');
-    assert.equal(extraXml.includes('undefined'), false);
-    assert.match(extraXml, /<item quantity="one">%1\$d file: %2\$s<\/item>/);
-    assert.match(extraXml, /<item quantity="other">%1\$d files<\/item>/);
+    const extraReject = runGen(root);
+    assert.equal(extraReject.ok, false);
+    assert.match(extraReject.errors.join('\n'), /extraOne\.plural\.one.*must match.*extraOne\.plural\.other/);
+
+    // Same-signature reordered plural + unformatted literal percentage + percentage prose inside named plural!
+    const enValidEdge = {
+      ...en,
+      flatPct: '100% ready',
+      offPlural: { $leaf: true, plural: { one: '{count} item 20% off', other: '{count} items 20% off' }, value: '{count} items 20% off' },
+      reordPl: { $leaf: true, plural: { one: '{count} file in {folder}', other: '{folder}: {count} files' }, value: '{folder}: {count} files' },
+    };
+    const zhValidEdge = {
+      ...zh,
+      flatPct: '100% 就绪',
+      offPlural: { $leaf: true, plural: { other: '{count} 件 8 折（20% off）' }, value: '{count} 件 8 折（20% off）' },
+      reordPl: { $leaf: true, plural: { other: '{count} 个文件在 {folder}' }, value: '{count} 个文件在 {folder}' },
+    };
+    wf(root, 'contracts/i18n/en.json', JSON.stringify(enValidEdge, null, 2) + '\n');
+    wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(zhValidEdge, null, 2) + '\n');
+    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "go"', 'linux = "rust"'));
+    const edgeGen = runGen(root);
+    assert.equal(edgeGen.ok, true, edgeGen.errors.join('\n'));
+    const edgeXml = fs.readFileSync(path.join(root, 'android/generated/res/values/strings.xml'), 'utf8');
+    assert.match(edgeXml, /<string name="flatpct" formatted="false">100% ready<\/string>/);
+    assert.match(edgeXml, /<item quantity="one">%1\$d item 20%% off<\/item>/);
+    assert.match(edgeXml, /<item quantity="one">%2\$d file in %1\$s<\/item>/);
+    assert.match(edgeXml, /<item quantity="other">%1\$s: %2\$d files<\/item>/);
+    const edgeXcs = JSON.parse(fs.readFileSync(path.join(root, 'apple/Generated/Localizable.xcstrings'), 'utf8'));
+    assert.equal(edgeXcs.strings['flatPct'].localizations.en.stringUnit.value, '100% ready');
+    const edgePo = fs.readFileSync(path.join(root, 'linux/generated/po/en.po'), 'utf8');
+    assert.match(edgePo, /msgstr "100% ready"/);
+    assert.match(edgePo, /msgid "%2\$d file in %1\$s"/);
+    assert.match(edgePo, /msgid_plural "%1\$s: %2\$d files"/);
+    if (fs.existsSync('/opt/homebrew/bin/msgfmt')) {
+      const checkedPo = edgePo.replace(/(#\. key: reordPl\n)/, '$1#, c-format\n');
+      const poTmp = path.join(root, 'reord-check.po');
+      fs.writeFileSync(poTmp, checkedPo, 'utf8');
+      execFileSync('msgfmt', ['--check-format', '-o', '/dev/null', poTmp], { stdio: 'pipe' });
+    }
+    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "rust"', 'linux = "go"'));
+    assert.equal(runGen(root).ok, true);
+    const edgePoGo = fs.readFileSync(path.join(root, 'linux/generated/po/en.po'), 'utf8');
+    assert.match(edgePoGo, /msgid "%\[2\]d file in %\[1\]s"/);
+    assert.match(edgePoGo, /msgid_plural "%\[1\]s: %\[2\]d files"/);
+    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "go"', 'linux = "rust"'));
 
     // Negative control: raw %@ in named mode fails closed!
     const badEn = { ...en, bad: 'Hello %@' };
@@ -289,6 +314,24 @@ test('W1A (3): opt-in win_helper=true emits LocalizedStrings.g.cs (default false
     assert.equal(consHand.checks.find((c) => c.artifact === helperRel)?.ref_count, 0);
     assert.equal(consHand.checks.find((c) => c.artifact === 'windows/Generated/Strings/en-US/Resources.resw')?.ref_count, 0);
 
+    // Cross-file handwritten LocalizedStrings must NOT satisfy consumption guard for separate consumer in same namespace.
+    wf(root, 'windows/Services/LocalizedStrings.cs', [
+      'namespace Scena.Windows.Services;',
+      'public static class LocalizedStrings {',
+      '  public static string Get(string k) => k;',
+      '  public static string Format(string k, params object[] a) => k;',
+      '}',
+    ].join('\n'));
+    wf(root, 'windows/Services/OtherConsumer.cs', [
+      'using Spina.Generated;',
+      'namespace Scena.Windows.Services;',
+      'public class OtherConsumer { public string X => LocalizedStrings.Get("app_title"); }',
+    ].join('\n'));
+    const consCross = checkConsumption(root, cfgHand, { mode: 'release' });
+    assert.equal(consCross.checks.find((c) => c.artifact === helperRel)?.ref_count, 0);
+    assert.equal(consCross.checks.find((c) => c.artifact === 'windows/Generated/Strings/en-US/Resources.resw')?.ref_count, 0);
+    fs.rmSync(path.join(root, 'windows/Services/OtherConsumer.cs'), { force: true });
+
     // Real Spina.Generated.LocalizedStrings consumer passes cleanly.
     fs.rmSync(path.join(root, 'windows/Services/LocalizedStrings.cs'), { force: true });
     wf(root, 'windows/MainPage.cs', [
@@ -305,6 +348,35 @@ test('W1A (3): opt-in win_helper=true emits LocalizedStrings.g.cs (default false
     const rCheck = cons.checks.find((c) => c.artifact === 'windows/Generated/Strings/en-US/Resources.resw');
     assert.ok(hCheck && hCheck.ref_count >= 3, `expected LocalizedStrings.g.cs refs, got ${JSON.stringify(hCheck)}`);
     assert.ok(rCheck && rCheck.ref_count >= 2, `expected Resources.resw refs via LocalizedStrings, got ${JSON.stringify(rCheck)}`);
+
+    // Execute generated LocalizedStrings.g.cs via dotnet when available to prove runtime fallback & FormatException safety.
+    let netTfm = null;
+    try {
+      const rtOut = execFileSync('dotnet', ['--list-runtimes'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const m = /Microsoft\.NETCore\.App (\d+)\./.exec(rtOut);
+      if (m) netTfm = `net${m[1]}.0`;
+    } catch {}
+    if (netTfm) {
+      const csDir = path.join(root, '_cs_rt');
+      fs.mkdirSync(csDir, { recursive: true });
+      fs.copyFileSync(helperAbs, path.join(csDir, 'LocalizedStrings.g.cs'));
+      fs.writeFileSync(path.join(csDir, 'cs.csproj'), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>${netTfm}</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>`);
+      fs.writeFileSync(path.join(csDir, 'Program.cs'), [
+        'using System;',
+        'using Spina.Generated;',
+        'static void Eq(string a, string b) { if (a != b) throw new Exception($"{a} != {b}"); }',
+        'Eq(LocalizedStrings.Get("missing_key"), "missing_key");',
+        'Eq(LocalizedStrings.Format("{unclosed", "x"), "{unclosed");',
+        'Eq(LocalizedStrings.Format("missing_key", 42), "missing_key");',
+        'LocalizedStrings.SetResolver(k => k == "greet" ? "Hi {0}, {1}" : k == "bad" ? "{0} {5}" : null);',
+        'Eq(LocalizedStrings.Format("greet", "Caesar", 3), "Hi Caesar, 3");',
+        'Eq(LocalizedStrings.Format("bad", "only"), "{0} {5}");',
+        'Eq(LocalizedStrings.Format("nope", "x"), "nope");',
+        'LocalizedStrings.SetResolver(null);',
+        'Eq(LocalizedStrings.Get("greet"), "greet");',
+      ].join('\n'));
+      execFileSync('dotnet', ['run', '--nologo', '--verbosity', 'quiet'], { cwd: csDir, stdio: 'pipe' });
+    }
 
     // Toggling win_helper back to false removes LocalizedStrings.g.cs cleanly on spina gen.
     const tomlOff = fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('win_helper = true', 'win_helper = false');
@@ -540,6 +612,24 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
     assert.match(hePo, /msgstr\[1\] "שני פריטים \(\{n\}\)"/);
     assert.equal(runCheck(heApp, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true }).invariants.INV_I18N_PARITY.ok, true);
 
+    // Croatian (hr) CLDR plurals require one/few/other (no "many", unlike ru/uk/be/pl).
+    const hrApp = path.join(root, 'hr-i18n');
+    assert.equal(initProject(hrApp, { name: 'hri18n', platforms: ['web'] }).ok, true);
+    wf(hrApp, 'contracts/i18n/en.json', JSON.stringify({ items: { $leaf: true, plural: { one: '{n} item', other: '{n} items' }, value: '{n} items' } }, null, 2) + '\n');
+    wf(hrApp, 'contracts/i18n/zh-Hans.json', JSON.stringify({ items: { $leaf: true, plural: { other: '{n} 项' }, value: '{n} 项' } }, null, 2) + '\n');
+    wf(hrApp, 'contracts/i18n/hr.json', JSON.stringify({ items: { $leaf: true, plural: { one: '{n} stavka', few: '{n} stavke', other: '{n} stavki' }, value: '{n} stavki' } }, null, 2) + '\n');
+    assert.equal(runGen(hrApp).ok, true);
+    assert.equal(runCheck(hrApp, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true }).invariants.INV_I18N_PARITY.ok, true);
+
+    // Missing Apple Localizable.xcstrings fails closed (never silently PASS).
+    const xcsAbs = path.join(app, 'apple/Generated/Localizable.xcstrings');
+    const origXcs = fs.readFileSync(xcsAbs, 'utf8');
+    fs.rmSync(xcsAbs, { force: true });
+    const missXcsRes = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(missXcsRes.invariants.INV_I18N_PARITY.ok, false);
+    assert.match(missXcsRes.invariants.INV_I18N_PARITY.errors.join('\n'), /missing Apple string catalog/);
+    wf(app, 'apple/Generated/Localizable.xcstrings', origXcs);
+
     // Darwin plutil catches corrupted Localizable.xcstrings.
     if (process.platform === 'darwin') {
       wf(app, 'apple/Generated/Localizable.xcstrings', '{ invalid json');
@@ -568,6 +658,14 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
     const c2 = execFileSync('git', ['-C', app, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     const imp = runImpact(app, { base: c1, head: c2 });
     assert.ok(imp.required_invariants.includes('INV_I18N_PARITY'));
+
+    // impact.mjs includes INV_I18N_PARITY when a bundle file changes with bundle_check=true.
+    wf(app, 'windows/App.csproj', '<Project Sdk="Microsoft.NET.Sdk"></Project>\n');
+    execFileSync('git', ['-C', app, 'add', '.'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', app, 'commit', '-m', 'break bundle wiring'], { stdio: 'ignore' });
+    const c3 = execFileSync('git', ['-C', app, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const impBundle = runImpact(app, { base: c2, head: c3 });
+    assert.ok(impBundle.required_invariants.includes('INV_I18N_PARITY'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

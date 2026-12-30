@@ -34,6 +34,7 @@ import { isPlainObject, readJsonSafe } from './utils.mjs';
 const STORE_OR_GO_FILE_RE = /(?:(?:Store|_store)(?:Helper|Manager|Ext|Impl|Service|Actions|Logic|ViewModel|[+._-][^/\\]*)?\.(?:swift|kt|ets|cs|ts|tsx|js|java|go|rs)|\.go)$/;
 const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm)$/;
 const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm|css|html|rs)$/;
+const I18N_BUNDLE_FILE_RE = /(?:Package\.swift|\.pbxproj|project\.yml|\.xcconfig|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|AndroidManifest\.xml|\.(?:csproj|wapproj|props|targets)|go\.mod|embed\.go|CMakeLists\.txt|Makefile|meson\.build|\.sh|build-profile\.json5|hvigorfile\.ts|module\.json5|package\.json|vite\.config\.|tsconfig|index\.html)$/;
 
 function stripGitPrefix(repoRel, gitPrefix) {
   if (!gitPrefix) return repoRel;
@@ -601,6 +602,9 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       if (CODE_EXT_RE.test(rel)) requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
       if (config.adaptive?.enabled && UI_EXT_RE.test(rel)) requiredInvariants.add('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
+      if (config.i18n?.bundle_check === true && config.contracts?.i18n !== 'none' && I18N_BUNDLE_FILE_RE.test(rel)) {
+        requiredInvariants.add('INV_I18N_PARITY');
+      }
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
     }
 

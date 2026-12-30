@@ -97,11 +97,12 @@ function compileNamedString(str, argSpec, target, { positional = false, goPositi
     if (fmtTarget === 'swift') return type === 'int' ? 'lld' : type === 'float' ? 'f' : '@';
     return type === 'int' ? 'd' : type === 'float' ? 'f' : 's';
   };
+  const hasPlaceholders = argSpec.order.length > 0;
   let out = '';
   for (const tok of tokens) {
     if (tok.kind === 'text' || tok.kind === 'lit') {
       if (target === 'dotnet') out += tok.value.replace(/\{/g, '{{').replace(/\}/g, '}}');
-      else if (target === 'plain') out += tok.value;
+      else if (target === 'plain' || !hasPlaceholders) out += tok.value;
       else out += escPct(tok.value);
       continue;
     }
@@ -176,7 +177,7 @@ function flattenI18nTree(obj, loc, prefix = '', out = Object.create(null), allow
   return out;
 }
 
-function normalizeEntry(entry, loc, key) {
+function normalizeEntry(entry, loc, key, { placeholderStyle = 'printf' } = {}) {
   if (typeof entry === 'string') {
     if (entry.trim().length === 0) throw new Error(`${loc}.json key "${key}" must be non-empty`);
     if (XML_CTRL_RE.test(entry)) throw new Error(`${loc}.json key "${key}" contains invalid XML 1.0 control char`);
@@ -208,7 +209,10 @@ function normalizeEntry(entry, loc, key) {
           throw new Error(`${loc}.json key "${key}.plural.${pk}" must reference a count placeholder ({n}, {count}, %d, or %lld)`);
         }
         const xcsProbe = pvNoEsc.replace(/\{(?:n|count)(?::int)?\}/g, '%lld');
-        const foundSpecs = [...xcsProbe.matchAll(/%(?:\d+\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaA]/g)].map((m) => m[0]);
+        const specRe = placeholderStyle === 'named'
+          ? /%(?:\d+\$)?[-+#0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaA]/g
+          : /%(?:\d+\$)?[-+# 0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[diuxXofFeEgGaA]/g;
+        const foundSpecs = [...xcsProbe.matchAll(specRe)].map((m) => m[0]);
         if (foundSpecs.length !== 1) {
           throw new Error(`${loc}.json key "${key}.plural.${pk}" must contain exactly 1 numeric format specifier (found ${foundSpecs.length}: [${foundSpecs.join(', ')}])`);
         }
@@ -274,7 +278,7 @@ export function loadI18nCatalogs(repoRoot, { placeholderStyle = 'printf' } = {})
     const flat = flattenI18nTree(loaded.value, loc);
     dicts[loc] = Object.create(null);
     for (const k of Object.keys(flat).sort(cmpCodeUnit)) {
-      dicts[loc][k] = normalizeEntry(flat[k], loc, k);
+      dicts[loc][k] = normalizeEntry(flat[k], loc, k, { placeholderStyle });
     }
   }
 
@@ -334,10 +338,17 @@ export function loadI18nCatalogs(repoRoot, { placeholderStyle = 'printf' } = {})
           errors.push(`${loc}.json key "${k}" forbids raw printf specifier(s) under placeholder_style="named": [${rawPf.join(', ')}]`);
         }
         if (dicts[loc][k].plural) {
+          const baseOtherNamed = extractNamedMultiset(dicts[loc][k].plural.other);
           for (const pk of Object.keys(dicts[loc][k].plural).sort(cmpCodeUnit)) {
             const pRaw = findRawPrintfSpecs(dicts[loc][k].plural[pk]);
             if (pRaw.length > 0) {
               errors.push(`${loc}.json key "${k}.plural.${pk}" forbids raw printf specifier(s) under placeholder_style="named": [${pRaw.join(', ')}]`);
+            }
+            if (pk !== 'other') {
+              const pkNamed = extractNamedMultiset(dicts[loc][k].plural[pk]);
+              if (JSON.stringify(pkNamed) !== JSON.stringify(baseOtherNamed)) {
+                errors.push(`${loc}.json key "${k}.plural.${pk}" named placeholder multiset [${pkNamed.join(', ')}] must match "${k}.plural.other" [${baseOtherNamed.join(', ')}] to avoid gettext argument gaps and Go EXTRA args`);
+              }
             }
           }
         }
@@ -893,6 +904,14 @@ function checkBundleWiring(repoRoot, config, inventory) {
   return errors;
 }
 
+function cldrRequiredPluralCats(loc) {
+  const base = loc.toLowerCase().split('-')[0];
+  // hr/sr/bs follow CLDR one/few/other (no "many", unlike ru/uk/be/pl).
+  if (/^(?:hr|sr|bs)$/.test(base)) return ['one', 'few', 'other'];
+  const rule = gettextPluralRule(loc);
+  return rule ? rule.cats : null;
+}
+
 /**
  * Invariant INV_I18N_PARITY: placeholder multiset parity, CLDR plural completeness,
  * RTL bidi safety, untranslated-EN leak guard (+ allowlist), Android/Windows locale folders,
@@ -939,15 +958,15 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
 
   // 1. CLDR plural completeness per locale.
   for (const loc of locales) {
-    const rule = gettextPluralRule(loc);
+    const reqCats = cldrRequiredPluralCats(loc);
     for (const k of keys) {
       const pl = dicts[loc][k].plural;
       if (!pl) continue;
-      if (!rule) {
+      if (!reqCats) {
         errors.push(`INV_I18N_PARITY: locale "${loc}" key "${k}" uses plurals without registered CLDR rule`);
         continue;
       }
-      for (const reqCat of rule.cats) {
+      for (const reqCat of reqCats) {
         if (!Object.hasOwn(pl, reqCat)) {
           errors.push(`INV_I18N_PARITY: locale "${loc}" key "${k}.plural" missing CLDR required category "${reqCat}"`);
         }
@@ -1039,18 +1058,18 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
   if (platforms.has('macos') || platforms.has('ios')) {
     const xcsRel = `${p.apple}/Generated/Localizable.xcstrings`;
     const xcsAbs = path.join(repoRoot, xcsRel);
-    if (fs.existsSync(xcsAbs)) {
-      if (process.platform === 'darwin' && hasBinaryUtil('plutil')) {
-        try {
-          execFileSync('plutil', ['-convert', 'json', '-o', '/dev/null', xcsAbs], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
-        } catch (err) {
-          const detail = (err.stderr || err.stdout || err.message).toString().trim();
-          errors.push(`INV_I18N_PARITY: plutil failed on ${xcsRel}: ${detail}`);
-        }
-      } else {
-        unprovisionedChecks.push({ axis: 'i18n_tool', row: 'apple', col: 'plutil-lint', missing_toolchain: 'darwin-plutil' });
-        warnings.push(`INV_I18N_PARITY: plutil unprovisioned for ${xcsRel} (non-Darwin host or plutil absent)`);
+    if (!fs.existsSync(xcsAbs)) {
+      errors.push(`INV_I18N_PARITY: missing Apple string catalog ${xcsRel}`);
+    } else if (process.platform === 'darwin' && hasBinaryUtil('plutil')) {
+      try {
+        execFileSync('plutil', ['-convert', 'json', '-o', '/dev/null', xcsAbs], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
+      } catch (err) {
+        const detail = (err.stderr || err.stdout || err.message).toString().trim();
+        errors.push(`INV_I18N_PARITY: plutil failed on ${xcsRel}: ${detail}`);
       }
+    } else {
+      unprovisionedChecks.push({ axis: 'i18n_tool', row: 'apple', col: 'plutil-lint', missing_toolchain: 'darwin-plutil' });
+      warnings.push(`INV_I18N_PARITY: plutil unprovisioned for ${xcsRel} (non-Darwin host or plutil absent)`);
     }
   }
 
