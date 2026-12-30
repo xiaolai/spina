@@ -294,9 +294,9 @@ function scanLargeTextFile(abs, enc, compiled, rel = '') {
   }
 }
 
-function safeReadText(abs, errors, label) {
+function safeReadText(abs, errors, label, ctx = null) {
   try {
-    return fs.readFileSync(abs, 'utf8');
+    return ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
   } catch (err) {
     errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${label}: ${err.message}`);
     return null;
@@ -373,38 +373,75 @@ function checkPrebuiltAndFastLoop(repoRoot, config, mode, errors) {
   }
 }
 
-function checkHarmonyDtos(repoRoot, allFiles, errors, p) {
+function checkHarmonyDtos(repoRoot, allFiles, errors, p, ctx = null) {
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if ((!rel.startsWith(`${p.harmony}/`) && !rel.startsWith('harmony/')) || !/\.(?:ets|ts)$/.test(rel)) continue;
-    const raw = safeReadText(abs, errors, rel);
-    if (raw === null) continue;
-    const lang = langForPath(rel);
-    const stripped = stripComments(raw, { lang });
-    const typeNorm = maskStrings(stripped, { lang }).replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
-    if (HARMONY_ANY_RE.test(typeNorm)) {
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" uses forbidden any/unknown/ESObject type`);
+    const isDto = rel.includes('/dto/') || rel.includes('/models/') || /DTO\.(?:ets|ts)$/.test(rel);
+    let fileErrs;
+    let cachedMeta = null;
+    if (ctx?.useCache) {
+      try { cachedMeta = ctx.getCachedStatMeta(abs); } catch {}
+      if (cachedMeta && typeof cachedMeta.sha256 === 'string') {
+        const hit = ctx.getHarmonyScanResult(`${isDto ? 'd' : 's'}:${cachedMeta.sha256}`);
+        if (hit !== undefined) fileErrs = hit;
+      }
     }
-    if (HARMONY_HEX_RE.test(stripped)) {
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" contains forbidden raw hex literal`);
-    }
-    if (HARMONY_OHOS_RE.test(stripped)) {
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" contains legacy ohos_id_* reference`);
-    }
-    if (rel.includes('/dto/') || rel.includes('/models/') || /DTO\.(?:ets|ts)$/.test(rel)) {
-      const declRe = /((?:@[A-Za-z0-9_]+(?:\([^)]*\))?\s+)*)(?:export\s+)?(?:class|interface)\s+([A-Za-z0-9_]+)/g;
-      let dm;
-      while ((dm = declRe.exec(stripped)) !== null) {
-        const decNames = dm[1].replace(/\([^)]*\)/g, ' ');
-        if (!/@Sendable\b/.test(decNames)) {
-          errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS DTO "${dm[2]}" in "${rel}" must declare @Sendable closed nominal type`);
+    if (fileErrs === undefined) {
+      const raw = safeReadText(abs, errors, rel, ctx);
+      if (raw === null) continue;
+      let fileSha = null;
+      if (ctx?.useCache) {
+        fileSha = ctx.sha256BufferCached(abs, ctx.readBuffer(abs));
+        const hit = ctx.getHarmonyScanResult(`${isDto ? 'd' : 's'}:${fileSha}`);
+        if (hit !== undefined) fileErrs = hit;
+      }
+      if (fileErrs === undefined) {
+        fileErrs = [];
+        const lang = langForPath(rel);
+        const stripped = stripComments(raw, { lang });
+        const typeNorm = maskStrings(stripped, { lang }).replace(/([|&,]|\bas|:\s*)\s*\r?\n\s*/g, '$1 ').replace(/\r?\n\s*([|&])/g, ' $1');
+        if (HARMONY_ANY_RE.test(typeNorm)) {
+          fileErrs.push('uses forbidden any/unknown/ESObject type');
         }
+        if (HARMONY_HEX_RE.test(stripped)) {
+          fileErrs.push('contains forbidden raw hex literal');
+        }
+        if (HARMONY_OHOS_RE.test(stripped)) {
+          fileErrs.push('contains legacy ohos_id_* reference');
+        }
+        if (isDto) {
+          const declRe = /((?:@[A-Za-z0-9_]+(?:\([^)]*\))?\s+)*)(?:export\s+)?(?:class|interface)\s+([A-Za-z0-9_]+)/g;
+          let dm;
+          while ((dm = declRe.exec(stripped)) !== null) {
+            const decNames = dm[1].replace(/\([^)]*\)/g, ' ');
+            if (!/@Sendable\b/.test(decNames)) {
+              fileErrs.push(`DTO "${dm[2]}" must declare @Sendable closed nominal type`);
+            }
+          }
+        }
+        if (ctx?.useCache && fileSha) {
+          ctx.setHarmonyScanResult(`${isDto ? 'd' : 's'}:${fileSha}`, fileErrs);
+          try {
+            const st = ctx.lstatCached(abs);
+            if (!cachedMeta || cachedMeta.sha256 !== fileSha) {
+              ctx.setCachedStatMeta(abs, st, { sha256: fileSha });
+            }
+          } catch {}
+        }
+      }
+    }
+    for (const msg of fileErrs) {
+      if (msg.startsWith('DTO "')) {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ${msg.replace(' must declare', ` in "${rel}" must declare`)}`);
+      } else {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: HarmonyOS ArkTS "${rel}" ${msg}`);
       }
     }
   }
 }
 
-function checkBrandGuard(repoRoot, config, allFiles, errors) {
+function checkBrandGuard(repoRoot, config, allFiles, errors, ctx = null) {
   const brandRel = `${contractsDirRel(config)}/brand.json`;
   const brandLoaded = readJsonSafe(path.join(repoRoot, brandRel), brandRel, { allowMissing: true });
   if (!brandLoaded.ok) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): ${brandLoaded.error}`); return; }
@@ -421,40 +458,81 @@ function checkBrandGuard(repoRoot, config, allFiles, errors) {
     return;
   }
   const allowPaths = Array.isArray(brand.allow_paths) ? brand.allow_paths : [];
+  const brandSha = ctx?.useCache
+    ? crypto.createHash('sha256').update(JSON.stringify({
+      forbidden,
+      allow_masks: Array.isArray(brand.allow_masks) ? brand.allow_masks : [],
+    })).digest('hex')
+    : null;
+  const compiledForbidden = forbidden.map((term) => {
+    const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = CJK_RE.test(term)
+      ? new RegExp(esc, 'iu')
+      : new RegExp(`(?<![A-Za-z0-9_])${esc}(?![A-Za-z0-9_])`, 'i');
+    return { term, rx };
+  });
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if (rel === brandRel || rel.endsWith('.lock') || rel.endsWith('.png')) continue;
     if (allowPaths.some((p) => rel === p || (p.endsWith('/') && rel.startsWith(p)))) continue;
-    let masked = safeReadText(abs, errors, rel);
-    if (masked === null) continue;
-    let extraTexts = [];
-    if (rel.endsWith('.json')) {
-      try { extraTexts = collectJsonStrings(JSON.parse(masked)); } catch {}
-    } else if (/\.(?:ts|tsx|js|mjs|ets|swift|rs)$/.test(rel)) {
-      const dec = masked.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g, (_, brace, four) => {
-        const cp = Number.parseInt(brace ?? four, 16);
-        return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-      });
-      if (dec !== masked) extraTexts.push(dec);
-    }
-    const candidates = [masked, ...extraTexts].map((txt) => {
-      let m = txt;
-      for (const rx of masks) m = m.replace(rx, ' ');
-      return m;
-    });
-    for (const term of forbidden) {
-      const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const rx = CJK_RE.test(term)
-        ? new RegExp(esc, 'iu')
-        : new RegExp(`(?<![A-Za-z0-9_])${esc}(?![A-Za-z0-9_])`, 'i');
-      if (candidates.some((c) => rx.test(c))) {
-        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): unallowlisted term "${term}" leaked in ${rel}`);
+    const relKind = rel.endsWith('.json') ? 'j' : (/\.(?:ts|tsx|js|mjs|ets|swift|rs)$/.test(rel) ? 'u' : 't');
+    let leakedTerms;
+    let cachedMeta = null;
+    if (ctx?.useCache && brandSha) {
+      try { cachedMeta = ctx.getCachedStatMeta(abs); } catch {}
+      if (cachedMeta && typeof cachedMeta.sha256 === 'string') {
+        const hit = ctx.getBrandScanResult(brandSha, `${relKind}:${cachedMeta.sha256}`);
+        if (hit !== undefined) leakedTerms = hit;
       }
+    }
+    if (leakedTerms === undefined) {
+      const masked = safeReadText(abs, errors, rel, ctx);
+      if (masked === null) continue;
+      let fileSha = null;
+      if (ctx?.useCache && brandSha) {
+        const buf = ctx.readBuffer(abs);
+        fileSha = ctx.sha256BufferCached(abs, buf);
+        const hit = ctx.getBrandScanResult(brandSha, `${relKind}:${fileSha}`);
+        if (hit !== undefined) leakedTerms = hit;
+      }
+      if (leakedTerms === undefined) {
+        let extraTexts = [];
+        if (relKind === 'j') {
+          try { extraTexts = collectJsonStrings(JSON.parse(masked)); } catch {}
+        } else if (relKind === 'u') {
+          const dec = masked.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g, (_, brace, four) => {
+            const cp = Number.parseInt(brace ?? four, 16);
+            return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+          });
+          if (dec !== masked) extraTexts.push(dec);
+        }
+        const candidates = [masked, ...extraTexts].map((txt) => {
+          let m = txt;
+          for (const rx of masks) m = m.replace(rx, ' ');
+          return m;
+        });
+        leakedTerms = [];
+        for (const { term, rx } of compiledForbidden) {
+          if (candidates.some((c) => rx.test(c))) leakedTerms.push(term);
+        }
+        if (ctx?.useCache && brandSha && fileSha) {
+          ctx.setBrandScanResult(brandSha, `${relKind}:${fileSha}`, leakedTerms);
+          try {
+            const st = ctx.lstatCached(abs);
+            if (!cachedMeta || cachedMeta.sha256 !== fileSha) {
+              ctx.setCachedStatMeta(abs, st, { sha256: fileSha });
+            }
+          } catch {}
+        }
+      }
+    }
+    for (const term of leakedTerms) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): unallowlisted term "${term}" leaked in ${rel}`);
     }
   }
 }
 
-function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warnings, unprovisionedChecks, mode = 'dev') {
+function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warnings, unprovisionedChecks, mode = 'dev', ctx = null) {
   const ref = config.guards.leak_patterns_ref;
   if (ref !== DEFAULT_LEAK_PATTERNS_REF) {
     errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: guards.leak_patterns_ref must equal ${JSON.stringify(DEFAULT_LEAK_PATTERNS_REF)} (got ${JSON.stringify(ref)})`);
@@ -504,6 +582,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   const catalogMetaMap = (catalog && !Array.isArray(catalog) && isPlainObject(catalog.metadata)) ? catalog.metadata : {};
   const companionMetaPath = path.resolve(legionRoot, 'scripts', 'secret_patterns.meta.json');
   let companionMetaMap = {};
+  let companionRawBuf = Buffer.alloc(0);
   if (fs.existsSync(companionMetaPath)) {
     let compReal;
     try {
@@ -512,6 +591,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
         errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): secret_patterns.meta.json resolves inside repository root: ${compReal}`);
         return;
       }
+      companionRawBuf = fs.readFileSync(compReal);
       const compLoaded = readJsonSafe(compReal, 'secret_patterns.meta.json', { requireObject: true });
       if (!compLoaded.ok) {
         errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): ${compLoaded.error}`);
@@ -523,9 +603,19 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       return;
     }
   }
+  const catalogSha = ctx
+    ? crypto.createHash('sha256')
+        .update(fs.readFileSync(resolvedReal))
+        .update('\0')
+        .update(companionRawBuf)
+        .update('\0')
+        .update(JSON.stringify(LEGACY_V1_RULE_META))
+        .digest('hex')
+    : null;
   const compiled = [];
   let skippedDisplayOnly = 0;
   let v1CompatRulesUsed = 0;
+  const preCompileErrors = errors.length;
   for (const p of rawPatterns) {
     let pat = typeof p === 'string' ? p : p?.pattern || p?.regex;
     const name = typeof p === 'string' ? 'secret' : p?.name || p?.id || 'secret';
@@ -604,27 +694,101 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   // Content-addressed scan cache: identical vendored copies (e.g. repeated mermaid.min.js)
   // are still verified byte-for-byte via SHA-256 without blind-skipping *.min.js.
   // Large binaries are skipped via bounded header probe without allocating the entire file.
+  const canUsePersistentCache = Boolean(ctx?.useCache && catalogSha && errors.length === preCompileErrors);
   const scanCache = new Map();
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    let size, head;
-    try { ({ size, head } = readHeaderBytes(abs)); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
-    if (isBinaryContent(head)) continue;
-    const enc = detectUtfEncoding(head) ?? 'utf8';
+    const isMd = MARKDOWN_EXT_RE.test(rel);
     let matchedRule;
-    if (size > MAX_FULL_TEXT_SCAN_BYTES) {
-      warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): large file (${size} bytes) scanned in ${TEXT_CHUNK_BYTES}-byte streaming chunks: ${rel}`);
-      try { matchedRule = scanLargeTextFile(abs, enc, compiled, rel); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed scanning ${rel}: ${err.message}`); continue; }
-    } else {
-      let buf;
-      try { buf = size <= head.length ? head : fs.readFileSync(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
-      const isMd = MARKDOWN_EXT_RE.test(rel);
-      const cacheKey = `${isMd ? 'md' : 'src'}:${crypto.createHash('sha256').update(buf).digest('hex')}`;
-      if (scanCache.has(cacheKey)) {
-        matchedRule = scanCache.get(cacheKey);
+    let usedCachedStat = false;
+    if (canUsePersistentCache) {
+      let cachedMeta = null;
+      try { cachedMeta = ctx.getCachedStatMeta(abs); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+      if (cachedMeta) {
+        if (cachedMeta.binary === true) continue;
+        if (typeof cachedMeta.sha256 === 'string') {
+          const isLarge = cachedMeta.size > MAX_FULL_TEXT_SCAN_BYTES;
+          const modeKey = `${isLarge ? 'lg:' : ''}${isMd ? 'md' : 'src'}:${cachedMeta.sha256}`;
+          const hit = ctx.getSecretScanResult(catalogSha, modeKey);
+          if (hit !== undefined) {
+            if (isLarge) {
+              warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): large file (${cachedMeta.size} bytes) scanned in ${TEXT_CHUNK_BYTES}-byte streaming chunks: ${rel}`);
+            }
+            matchedRule = hit;
+            usedCachedStat = true;
+          }
+        }
+      }
+    }
+    if (!usedCachedStat) {
+      let size, head, st = null;
+      try {
+        if (ctx) st = ctx.lstatCached(abs);
+        if (ctx && ctx.fileBuffers.has(path.resolve(abs))) {
+          const buf = ctx.readBuffer(abs);
+          size = buf.length;
+          head = buf.subarray(0, BINARY_HEADER_BYTES);
+        } else {
+          ({ size, head } = readHeaderBytes(abs));
+        }
+      } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+      if (isBinaryContent(head)) {
+        if (canUsePersistentCache && st) ctx.setCachedStatMeta(abs, st, { binary: true, enc: null, sha256: null });
+        continue;
+      }
+      const enc = detectUtfEncoding(head) ?? 'utf8';
+      if (size > MAX_FULL_TEXT_SCAN_BYTES) {
+        warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): large file (${size} bytes) scanned in ${TEXT_CHUNK_BYTES}-byte streaming chunks: ${rel}`);
+        let largeSha = null;
+        if (canUsePersistentCache) {
+          try {
+            const h = crypto.createHash('sha256');
+            const fd = fs.openSync(abs, 'r');
+            try {
+              const b = Buffer.allocUnsafe(1024 * 1024);
+              let pos = 0;
+              while (pos < size) {
+                const n = fs.readSync(fd, b, 0, Math.min(b.length, size - pos), pos);
+                if (n <= 0) break;
+                h.update(b.subarray(0, n));
+                pos += n;
+              }
+            } finally {
+              fs.closeSync(fd);
+            }
+            largeSha = h.digest('hex');
+          } catch {}
+        }
+        const lgKey = largeSha ? `lg:${isMd ? 'md' : 'src'}:${largeSha}` : null;
+        const pHit = (canUsePersistentCache && lgKey) ? ctx.getSecretScanResult(catalogSha, lgKey) : undefined;
+        if (pHit !== undefined) {
+          matchedRule = pHit;
+        } else {
+          try { matchedRule = scanLargeTextFile(abs, enc, compiled, rel); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed scanning ${rel}: ${err.message}`); continue; }
+          if (canUsePersistentCache && lgKey) ctx.setSecretScanResult(catalogSha, lgKey, matchedRule);
+        }
+        if (canUsePersistentCache && st && largeSha) ctx.setCachedStatMeta(abs, st, { binary: false, enc, sha256: largeSha });
       } else {
-        matchedRule = scanTextForSecrets(decodeTextBuffer(buf, enc), compiled, rel);
-        scanCache.set(cacheKey, matchedRule);
+        let buf;
+        try { buf = size <= head.length ? head : (ctx ? ctx.readBuffer(abs) : fs.readFileSync(abs)); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed reading ${rel}: ${err.message}`); continue; }
+        const fileSha = ctx ? ctx.sha256BufferCached(abs, buf) : crypto.createHash('sha256').update(buf).digest('hex');
+        const cacheKey = `${isMd ? 'md' : 'src'}:${fileSha}`;
+        if (scanCache.has(cacheKey)) {
+          matchedRule = scanCache.get(cacheKey);
+        } else {
+          const pHit = canUsePersistentCache ? ctx.getSecretScanResult(catalogSha, cacheKey) : undefined;
+          if (pHit !== undefined) {
+            matchedRule = pHit;
+          } else {
+            const text = (enc === 'utf8' && ctx && ctx.fileTexts.has(path.resolve(abs)))
+              ? ctx.fileTexts.get(path.resolve(abs))
+              : decodeTextBuffer(buf, enc);
+            matchedRule = scanTextForSecrets(text, compiled, rel);
+            if (canUsePersistentCache) ctx.setSecretScanResult(catalogSha, cacheKey, matchedRule);
+          }
+          scanCache.set(cacheKey, matchedRule);
+        }
+        if (canUsePersistentCache && st) ctx.setCachedStatMeta(abs, st, { binary: false, enc, sha256: fileSha });
       }
     }
     if (matchedRule !== null) {
@@ -633,18 +797,18 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
   }
 }
 
-export function checkPlatformBoundary(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+export function checkPlatformBoundary(repoRoot, config, { mode = 'dev', inventory = null, ctx = null } = {}) {
   const errors = [];
   const warnings = [];
   const unprovisionedChecks = [];
-  const inv = inventory ?? inventoryRepo(repoRoot);
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   const p = resolvePaths(config);
   errors.push(...inv.readErrors);
   checkMacosTccBoundary(repoRoot, config, inv.files, errors, p);
   checkPrebuiltAndFastLoop(repoRoot, config, mode, errors);
-  checkHarmonyDtos(repoRoot, inv.files, errors, p);
-  checkBrandGuard(repoRoot, config, inv.files, errors);
-  checkExternalSecretPatterns(repoRoot, config, inv.files, errors, warnings, unprovisionedChecks, mode);
+  checkHarmonyDtos(repoRoot, inv.files, errors, p, ctx);
+  checkBrandGuard(repoRoot, config, inv.files, errors, ctx);
+  checkExternalSecretPatterns(repoRoot, config, inv.files, errors, warnings, unprovisionedChecks, mode, ctx);
 
   return {
     invariant: 'INV_PLATFORM_BOUNDARY_AND_FAST_LOOP',

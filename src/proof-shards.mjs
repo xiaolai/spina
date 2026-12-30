@@ -1221,33 +1221,74 @@ function inspectPathSymlinkEscape(repoRoot, rawRel) {
   return { escape: false, exists: true, reason: null };
 }
 
-function gitIsTracked(repoRoot, rel, env) {
-  try {
-    execFileSync('git', ['-C', repoRoot, 'ls-files', '--error-unmatch', '--', rel], {
-      env, stdio: ['ignore', 'ignore', 'ignore'],
-    });
-    return true;
-  } catch {
-    return false;
+function batchGitTracked(repoRoot, rels, env) {
+  const trackedFiles = new Set();
+  const unique = [...new Set(rels.filter(Boolean))];
+  const CHUNK = 500;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const slice = unique.slice(i, i + CHUNK);
+    try {
+      const out = execFileSync('git', ['-C', repoRoot, 'ls-files', '-z', '--', ...slice], {
+        env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      for (const p of out.split('\0')) {
+        if (p) trackedFiles.add(normPosix(p));
+      }
+    } catch {
+      // Fall back to per-path check if a chunk encounters an unexpected git error.
+      for (const rel of slice) {
+        try {
+          execFileSync('git', ['-C', repoRoot, 'ls-files', '--error-unmatch', '--', rel], {
+            env, stdio: ['ignore', 'ignore', 'ignore'],
+          });
+          trackedFiles.add(rel);
+        } catch {}
+      }
+    }
   }
+  return trackedFiles;
 }
 
-function gitIsIgnoredNoIndex(repoRoot, rel, env) {
+function batchGitIgnoredNoIndex(repoRoot, rels, env) {
+  const ignored = new Set();
+  const unique = [...new Set(rels.filter(Boolean))];
+  if (unique.length === 0) return ignored;
   try {
-    execFileSync('git', ['-C', repoRoot, 'check-ignore', '--no-index', '-q', '--', rel], {
-      env, stdio: ['ignore', 'ignore', 'ignore'],
+    const out = execFileSync('git', ['-C', repoRoot, 'check-ignore', '--no-index', '-z', '--stdin'], {
+      env,
+      input: unique.join('\0') + '\0',
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['pipe', 'pipe', 'ignore'],
     });
-    return true;
-  } catch {
-    return false;
+    for (const p of out.split('\0')) {
+      if (p) ignored.add(normPosix(p));
+    }
+  } catch (err) {
+    if (err && err.status === 1) return ignored;
+    if (err && err.stdout) {
+      for (const p of String(err.stdout).split('\0')) {
+        if (p) ignored.add(normPosix(p));
+      }
+      return ignored;
+    }
+    for (const rel of unique) {
+      try {
+        execFileSync('git', ['-C', repoRoot, 'check-ignore', '--no-index', '-q', '--', rel], {
+          env, stdio: ['ignore', 'ignore', 'ignore'],
+        });
+        ignored.add(rel);
+      } catch {}
+    }
   }
+  return ignored;
 }
 
 /**
  * Evaluate `INV_HERMETIC_GATE`: reject gitignored/untracked/missing/symlinked
  * baseline files referenced by `.legion/verification.yaml` or `[evidence_targets]`.
  */
-export function checkHermeticGate(repoRoot, config, { enforce = true } = {}) {
+export function checkHermeticGate(repoRoot, config, { enforce = true, ctx = null } = {}) {
   const yamlRel = '.legion/verification.yaml';
   const yamlAbs = path.join(repoRoot, yamlRel);
   const hasEvidenceTargets = Boolean(config?.evidence_targets && Object.keys(config.evidence_targets).length > 0);
@@ -1318,7 +1359,7 @@ export function checkHermeticGate(repoRoot, config, { enforce = true } = {}) {
 
   const refs = [];
   if (hasYaml) {
-    const yamlText = fs.readFileSync(yamlAbs, 'utf8');
+    const yamlText = ctx ? ctx.readText(yamlAbs) : fs.readFileSync(yamlAbs, 'utf8');
     refs.push(...parseVerificationYamlRefs(yamlText));
   }
   for (const [tid, tCfg] of Object.entries(config?.evidence_targets ?? {})) {
@@ -1341,18 +1382,33 @@ export function checkHermeticGate(repoRoot, config, { enforce = true } = {}) {
   const violations = [];
   const errors = [];
   const seen = new Set();
+  const entries = [];
+  const nonEscapeRels = [];
 
   for (const ref of refs) {
     const norm = normPosix(ref.path);
     const dedupKey = `${ref.source}\0${norm}\0${ref.isReceiptFlag ? 1 : 0}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
-
     const sym = inspectPathSymlinkEscape(repoRoot, ref.path);
+    entries.push({ ref, norm, sym });
+    if (!sym.escape) nonEscapeRels.push(norm);
+  }
+
+  const trackedFiles = batchGitTracked(repoRoot, nonEscapeRels, env);
+  const trackedList = trackedFiles.size > 0 ? [...trackedFiles] : [];
+  const isTrackedNorm = (norm) => {
+    if (trackedFiles.has(norm)) return true;
+    const prefix = `${norm}/`;
+    return trackedList.some((p) => p.startsWith(prefix));
+  };
+  const ignoredSet = batchGitIgnoredNoIndex(repoRoot, nonEscapeRels, env);
+
+  for (const { ref, norm, sym } of entries) {
     const isSymlinkEscape = sym.escape ? 1 : 0;
     const isEphemeralCacheExempt = (ref.isReceiptFlag && !ref.isBaselineField && norm === ephemeralCachePath) ? 1 : 0;
-    const isTracked = isSymlinkEscape ? 0 : (gitIsTracked(repoRoot, norm, env) ? 1 : 0);
-    const isGitignored = isSymlinkEscape ? 0 : (gitIsIgnoredNoIndex(repoRoot, norm, env) ? 1 : 0);
+    const isTracked = isSymlinkEscape ? 0 : (isTrackedNorm(norm) ? 1 : 0);
+    const isGitignored = isSymlinkEscape ? 0 : (ignoredSet.has(norm) ? 1 : 0);
     const existsOnDisk = isSymlinkEscape ? 0 : (sym.exists ? 1 : 0);
 
     // Tracked files that also happen to match .gitignore are present on clean checkouts;

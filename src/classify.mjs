@@ -95,12 +95,12 @@ function batchReadGitBlobs(repoRoot, ref, relPaths, env) {
   }
 }
 
-function readWorkingTreeFile(repoRoot, rel) {
+function readWorkingTreeFile(repoRoot, rel, ctx = null) {
   const abs = path.join(repoRoot, rel);
   try {
     const st = fs.lstatSync(abs);
     if (!st.isFile()) return { exists: false, text: null };
-    return { exists: true, text: fs.readFileSync(abs, 'utf8') };
+    return { exists: true, text: ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8') };
   } catch {
     return { exists: false, text: null };
   }
@@ -911,14 +911,14 @@ function resolveSymbolAttribution(rel, status, disp, beforeText, afterText, grap
 /**
  * Execute the full 4-stage `spina classify` pipeline over `base..head` (+ optional working tree).
  */
-export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWorkingTree = false, ownershipGraph = null, inventory = null } = {}) {
+export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWorkingTree = false, ownershipGraph = null, inventory = null, ctx = null } = {}) {
   const env = cleanGitEnv();
   const baseRes = resolveCommit(repoRoot, base, '--base', env);
   if (!baseRes.ok) return { ok: false, errors: [baseRes.error], files: [], obligations: [], diff_facts: null };
   const headRes = resolveCommit(repoRoot, head, '--head', env);
   if (!headRes.ok) return { ok: false, errors: [headRes.error], files: [], obligations: [], diff_facts: null };
 
-  const graph = ownershipGraph ?? buildOwnershipGraph(repoRoot, config, { mode: 'dev', inventory });
+  const graph = ownershipGraph ?? buildOwnershipGraph(repoRoot, config, { mode: 'dev', inventory, ctx });
   const cDir = contractsDirRel(config);
   const escapedCDir = cDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const tokensRelRe = new RegExp(`^${escapedCDir}/tokens`);
@@ -1058,7 +1058,7 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
     const afterBlob = status === 'D'
       ? { exists: false, text: null }
       : includeWorkingTree
-        ? readWorkingTreeFile(repoRoot, rel)
+        ? readWorkingTreeFile(repoRoot, rel, ctx)
         : (headBlobCache.get(rel) ?? { exists: false, text: null });
 
     const beforeNorm = normalizeSourceForDiff(rel, beforeBlob.text);

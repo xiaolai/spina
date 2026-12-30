@@ -4,6 +4,7 @@
  */
 
 import { loadSpinaConfig } from './config.mjs';
+import { createRepoContext } from './context.mjs';
 import { inventoryRepo } from './hash.mjs';
 import { checkCleanGen } from './gen.mjs';
 import { evaluateCellMatrix } from './cell-matrix.mjs';
@@ -62,6 +63,8 @@ export function runCheck(repoRoot, {
   faberEvidencePath = null,
   skipEvidence = false,
   configPath = null,
+  useCache = true,
+  writeCache = null,
   _ctx = null,
 } = {}) {
   if (mode !== 'dev' && mode !== 'pr' && mode !== 'release') {
@@ -108,10 +111,15 @@ export function runCheck(repoRoot, {
   }
 
   const config = cfgResult.config;
+  const ownsCtx = !_ctx;
+  const ctx = _ctx ?? createRepoContext(repoRoot, { config, configPath, useCache, writeCache });
+  if (!ctx.config) ctx.config = config;
+  const isFullCtx = typeof ctx.readText === 'function' && typeof ctx.getInventory === 'function';
+  const fileCtx = isFullCtx ? ctx : null;
   let impact = null;
   let requiredSet = null;
   if (changedOnly) {
-    impact = runImpact(repoRoot, { base, head, includeWorkingTree: head === 'HEAD', configPath });
+    impact = runImpact(repoRoot, { base, head, includeWorkingTree: head === 'HEAD', configPath, _ctx: ctx });
     if (!impact.ok) {
       return {
         ok: false,
@@ -160,23 +168,23 @@ export function runCheck(repoRoot, {
 
   // Single repository inventory shared across all active guards.
   const anyActive = ALL_INVARIANT_IDS.some(need);
-  const inventory = anyActive ? (_ctx?.inventory ?? inventoryRepo(repoRoot)) : null;
-  if (_ctx && inventory && !_ctx.inventory) _ctx.inventory = inventory;
-  const cleanGen = need('INV_SPINA_CLEAN_GEN') ? checkCleanGen(repoRoot, config, _ctx?.bundle ?? null, inventory) : null;
-  if (_ctx && cleanGen?.bundle && !_ctx.bundle) _ctx.bundle = cleanGen.bundle;
+  const inventory = anyActive ? (ctx.inventory ?? (fileCtx ? fileCtx.getInventory() : inventoryRepo(repoRoot))) : null;
+  if (inventory && !ctx.inventory) ctx.inventory = inventory;
+  const cleanGen = need('INV_SPINA_CLEAN_GEN') ? checkCleanGen(repoRoot, config, ctx.bundle ?? null, inventory) : null;
+  if (cleanGen?.bundle && !ctx.bundle) ctx.bundle = cleanGen.bundle;
   const singleTokenSot = need('INV_SINGLE_TOKEN_SOT')
     ? checkSingleTokenSot(repoRoot, config, { inventory, precomputedCompCheck: cleanGen?.compCheck ?? null })
     : skipResult('INV_SINGLE_TOKEN_SOT');
-  const oneOwner = need('INV_ONE_OWNER_RATCHET') ? checkOneOwnerRatchet(repoRoot, config, { mode, inventory }) : skipResult('INV_ONE_OWNER_RATCHET');
-  const rtWiring = need('INV_RT_AND_WIRING_ISOLATION') ? checkRtAndWiringIsolation(repoRoot, config, { inventory }) : skipResult('INV_RT_AND_WIRING_ISOLATION');
-  const boundary = need('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP') ? checkPlatformBoundary(repoRoot, config, { mode, inventory }) : skipResult('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
-  const adaptive = need('INV_ADAPTIVE_NO_DEVICE_HARDCODE') ? checkAdaptive(repoRoot, config, { inventory }) : skipResult('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
+  const oneOwner = need('INV_ONE_OWNER_RATCHET') ? checkOneOwnerRatchet(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_ONE_OWNER_RATCHET');
+  const rtWiring = need('INV_RT_AND_WIRING_ISOLATION') ? checkRtAndWiringIsolation(repoRoot, config, { inventory, ctx: fileCtx }) : skipResult('INV_RT_AND_WIRING_ISOLATION');
+  const boundary = need('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP') ? checkPlatformBoundary(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
+  const adaptive = need('INV_ADAPTIVE_NO_DEVICE_HARDCODE') ? checkAdaptive(repoRoot, config, { inventory, ctx: fileCtx }) : skipResult('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
   const variances = need('INV_VARIANCE_HONESTY') ? checkVariances(repoRoot, config) : skipResult('INV_VARIANCE_HONESTY');
-  const consumption = need('INV_CONTRACT_CONSUMPTION') ? checkConsumption(repoRoot, config, { mode, inventory }) : skipResult('INV_CONTRACT_CONSUMPTION');
+  const consumption = need('INV_CONTRACT_CONSUMPTION') ? checkConsumption(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_CONTRACT_CONSUMPTION');
   const i18nParity = need('INV_I18N_PARITY') ? checkI18nParity(repoRoot, config, { mode, inventory }) : skipResult('INV_I18N_PARITY');
-  const dispatchOps = need('INV_DISPATCH_OPS_PARITY') ? checkDispatchOps(repoRoot, config, { mode, inventory }) : skipResult('INV_DISPATCH_OPS_PARITY');
-  const runtimeFloors = need('INV_RUNTIME_FLOORS') ? checkRuntimeFloors(repoRoot, config, { mode, inventory }) : skipResult('INV_RUNTIME_FLOORS');
-  const archBoundaries = need('INV_ARCH_BOUNDARIES') ? checkArchBoundaries(repoRoot, config, { mode, inventory }) : skipResult('INV_ARCH_BOUNDARIES');
+  const dispatchOps = need('INV_DISPATCH_OPS_PARITY') ? checkDispatchOps(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_DISPATCH_OPS_PARITY');
+  const runtimeFloors = need('INV_RUNTIME_FLOORS') ? checkRuntimeFloors(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_RUNTIME_FLOORS');
+  const archBoundaries = need('INV_ARCH_BOUNDARIES') ? checkArchBoundaries(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_ARCH_BOUNDARIES');
 
   // Phase 1 UI/UX bookkeeping invariants (strictly opt-in via [ownership] / [journal]).
   const needOwnInv = need('INV_UI_OWNERSHIP_COMPLETE');
@@ -185,7 +193,7 @@ export function runCheck(repoRoot, {
   const needWaiverInv = need('INV_NO_FAKE_WAIVER');
   const needOwn = needOwnInv || (Boolean(config.journal?.enabled && base) && (needAccountedInv || needWaiverInv));
   const ownershipGraph = (needOwn && (config.ownership?.enabled || config.journal?.enabled))
-    ? buildOwnershipGraph(repoRoot, config, { mode, inventory })
+    ? buildOwnershipGraph(repoRoot, config, { mode, inventory, ctx: fileCtx })
     : null;
   const ownershipRes = !needOwnInv
     ? skipResult('INV_UI_OWNERSHIP_COMPLETE')
@@ -206,14 +214,14 @@ export function runCheck(repoRoot, {
             warnings: ownershipGraph.warnings,
             errors: ownershipGraph.errors,
           }
-        : checkOwnership(repoRoot, config, { mode, inventory }));
+        : checkOwnership(repoRoot, config, { mode, inventory, ctx: fileCtx }));
   const includeWT = mode === 'dev' && head === 'HEAD';
   const journalAppendLoaded = (needJournalInv || (config.journal?.enabled && (needAccountedInv || needWaiverInv)))
     ? checkJournalAppendOnly(repoRoot, config, { base, head, mode, includeWorkingTree: includeWT })
     : null;
   const journalAppendRes = needJournalInv ? journalAppendLoaded : skipResult('INV_JOURNAL_APPEND_ONLY');
   const classifyRes = (config.journal?.enabled && base && (needAccountedInv || needWaiverInv))
-    ? runClassify(repoRoot, config, { base, head, includeWorkingTree: includeWT, ownershipGraph, inventory })
+    ? runClassify(repoRoot, config, { base, head, includeWorkingTree: includeWT, ownershipGraph, inventory, ctx: fileCtx })
     : null;
   const uiAccountedRes = needAccountedInv
     ? checkUiChangeAccounted(repoRoot, config, {
@@ -249,7 +257,7 @@ export function runCheck(repoRoot, {
     || mode === 'pr'
     || Boolean(onlySet?.has('INV_HERMETIC_GATE'));
   const hermeticGateRes = need('INV_HERMETIC_GATE')
-    ? checkHermeticGate(repoRoot, config, { enforce: hermeticEnforce })
+    ? checkHermeticGate(repoRoot, config, { enforce: hermeticEnforce, ctx: fileCtx })
     : skipResult('INV_HERMETIC_GATE');
 
   const invariantResults = {
@@ -346,6 +354,7 @@ export function runCheck(repoRoot, {
 
   const allErrors = Object.values(invariantResults).flatMap((r) => r.errors ?? []);
   const ok = Object.values(invariantResults).every((r) => r.ok);
+  if (ownsCtx && fileCtx) fileCtx.flush();
 
   return {
     ok,

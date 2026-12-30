@@ -1332,7 +1332,7 @@ function artifactPlatforms(rel, p) {
 }
 
 /** Invariant INV_CONTRACT_CONSUMPTION: static runtime reference proof for configured renderers. */
-export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = null, lockObj = null } = {}) {
+export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = null, lockObj = null, ctx = null } = {}) {
   const configured = ALL_SURFACES.filter((pl) => typeof config?.renderers?.[pl]?.consumption_check === 'string');
   if (configured.length === 0) {
     return {
@@ -1377,7 +1377,7 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
   }
 
   const p = resolvePaths(config);
-  const inv = inventory ?? inventoryRepo(repoRoot);
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   const genSet = new Set(Object.keys(lock.generated));
   const filesByPlatform = new Map();
   const readErrors = (inv.readErrors ?? []).map((e) => `INV_CONTRACT_CONSUMPTION: ${e}`);
@@ -1386,7 +1386,7 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
   function readSourceRaw(abs, rel) {
     if (rawCache.has(rel)) return rawCache.get(rel);
     try {
-      const raw = fs.readFileSync(abs, 'utf8');
+      const raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
       rawCache.set(rel, raw);
       return raw;
     } catch (err) {

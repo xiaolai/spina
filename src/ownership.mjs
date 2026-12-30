@@ -480,7 +480,7 @@ function buildWorkspacePackageMap(repoRoot, relFileSet) {
 }
 
 /** Load `compilerOptions.paths` / `baseUrl` from tsconfig.json files (supports JSONC & single-hop relative extends). */
-function buildTsconfigAliasList(repoRoot, relFileSet) {
+function buildTsconfigAliasList(repoRoot, relFileSet, ctx = null) {
   const tsconfigRels = [...relFileSet]
     .filter((rel) => (rel === 'tsconfig.json' || rel.endsWith('/tsconfig.json')) && !rel.includes('/node_modules/'))
     .sort((a, b) => b.length - a.length || cmpCodeUnit(a, b));
@@ -489,7 +489,8 @@ function buildTsconfigAliasList(repoRoot, relFileSet) {
   const readCfg = (rel, depth = 0) => {
     if (depth > 3) return null;
     try {
-      const raw = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+      const abs = path.join(repoRoot, rel);
+      const raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
       const parsed = ts.parseConfigFileTextToJson(rel, raw);
       if (parsed.error || !isPlainObject(parsed.config)) return null;
       const cfg = parsed.config;
@@ -718,7 +719,7 @@ function extractCssImports(raw) {
  * (vendored TS 5.9.3 AST + CSS state machine) AND Swift/Kotlin/C#/Go/Rust
  * (zero-dep `src/lang-symbols.mjs` module/namespace/package/symbol resolution).
  */
-function buildPolyglotIndex(repoRoot, allFileSet) {
+function buildPolyglotIndex(repoRoot, allFileSet, ctx = null) {
   const byDir = new Map(); // dir -> string[]
   const byNamespace = new Map(); // namespace/package -> string[]
   const byTypeName = new Map(); // top-level type/symbol name -> Set<rel>
@@ -726,7 +727,8 @@ function buildPolyglotIndex(repoRoot, allFileSet) {
   for (const rel of allFileSet) {
     if (path.posix.basename(rel) === 'go.mod') {
       try {
-        const raw = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        const abs = path.join(repoRoot, rel);
+        const raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
         const m = raw.match(/^\s*module\s+("(?:\\.|[^"\\])*"|\S+)/m);
         if (m) {
           const modRoot = m[1].replace(/^"|"$/g, '').replace(/\/$/, '');
@@ -825,17 +827,17 @@ function resolvePolyglotEdges(rel, facts, polyIdx, relFileSet) {
   return targets;
 }
 
-export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], directCapMap = new Map(), allRepoFiles = null } = {}) {
+export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], directCapMap = new Map(), allRepoFiles = null, ctx = null } = {}) {
   const relFileSet = new Set(relFiles);
   const allFileSet = allRepoFiles ? new Set(allRepoFiles) : relFileSet;
   const pkgMap = buildWorkspacePackageMap(repoRoot, allFileSet);
-  const tsConfigs = buildTsconfigAliasList(repoRoot, allFileSet);
+  const tsConfigs = buildTsconfigAliasList(repoRoot, allFileSet, ctx);
   const reverseDeps = new Map();
   const forwardDeps = new Map();
   const importedByProd = new Set();
 
   const polyFacts = new Map();
-  const polyIdx = buildPolyglotIndex(repoRoot, allFileSet);
+  const polyIdx = buildPolyglotIndex(repoRoot, allFileSet, ctx);
   const addEdge = (fromRel, toRel, isProd) => {
     if (!toRel || toRel === fromRel) return;
     let targets = forwardDeps.get(fromRel);
@@ -854,9 +856,25 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
     if (!isJs && !isCss && !isPoly) continue;
     if (rel.includes('/node_modules/')) continue;
     const abs = path.join(repoRoot, rel);
+    const isProd = !isTestOnlyPath(rel);
+    if (isJs && ctx?.useCache) {
+      const extKeyPrefix = `${path.posix.extname(rel).toLowerCase()}:`;
+      let cachedMeta = null;
+      try { cachedMeta = ctx.getCachedStatMeta(abs); } catch {}
+      if (cachedMeta && typeof cachedMeta.sha256 === 'string') {
+        const cachedSpecs = ctx.getJsImports(`${extKeyPrefix}${cachedMeta.sha256}`);
+        if (cachedSpecs !== undefined) {
+          for (const spec of cachedSpecs) {
+            const resolved = resolveImportSpecifier(rel, spec, relFileSet, pkgMap, tsConfigs);
+            if (resolved) addEdge(rel, resolved, isProd);
+          }
+          continue;
+        }
+      }
+    }
     let raw;
     try {
-      raw = fs.readFileSync(abs, 'utf8');
+      raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
     } catch {
       continue;
     }
@@ -880,12 +898,22 @@ export function buildReverseImportGraph(repoRoot, relFiles, { sharedRoots = [], 
       specifiers = extractCssImports(raw);
     } else {
       try {
-        specifiers = extractJsAstFacts(rel, raw).runtimeImports.map((imp) => imp.specifier);
+        const fileSha = ctx?.useCache ? ctx.sha256BufferCached(abs, ctx.readBuffer(abs)) : null;
+        const astKey = fileSha ? `${path.posix.extname(rel).toLowerCase()}:${fileSha}` : null;
+        const cachedSpecs = astKey ? ctx.getJsImports(astKey) : undefined;
+        if (cachedSpecs !== undefined) {
+          specifiers = cachedSpecs;
+        } else {
+          specifiers = extractJsAstFacts(rel, raw).runtimeImports.map((imp) => imp.specifier);
+          if (astKey) {
+            ctx.setJsImports(astKey, specifiers);
+            try { ctx.setCachedStatMeta(abs, ctx.lstatCached(abs), { sha256: fileSha }); } catch {}
+          }
+        }
       } catch {
         continue;
       }
     }
-    const isProd = !isTestOnlyPath(rel);
     for (const spec of specifiers) {
       const resolved = resolveImportSpecifier(rel, spec, relFileSet, pkgMap, tsConfigs);
       if (resolved) addEdge(rel, resolved, isProd);
@@ -954,10 +982,10 @@ export function resolveSharedPrimitiveOwners(startRel, reverseDeps, directCapMap
  * Build the complete 5-kind ownership graph for `repoRoot`.
  * Never throws on user manifest issues — collects structured errors and fails closed.
  */
-export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory = null, ctx = null } = {}) {
   const errors = [];
   const warnings = [];
-  const inv = inventory ?? inventoryRepo(repoRoot);
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   errors.push(...inv.readErrors);
 
   const ownCfg = config?.ownership ?? {};
@@ -1010,6 +1038,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     sharedRoots,
     directCapMap: directFileCaps,
     allRepoFiles: relFiles,
+    ctx,
   });
 
   // Classify every tracked file under surface_roots (plus contracts/).
@@ -1232,7 +1261,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
 }
 
 /** Public invariant check `INV_UI_OWNERSHIP_COMPLETE` (opt-in via `[ownership].enabled`). */
-export function checkOwnership(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+export function checkOwnership(repoRoot, config, { mode = 'dev', inventory = null, ctx = null } = {}) {
   if (!config?.ownership?.enabled) {
     return {
       invariant: 'INV_UI_OWNERSHIP_COMPLETE',
@@ -1246,7 +1275,7 @@ export function checkOwnership(repoRoot, config, { mode = 'dev', inventory = nul
       errors: [],
     };
   }
-  const graph = buildOwnershipGraph(repoRoot, config, { mode, inventory });
+  const graph = buildOwnershipGraph(repoRoot, config, { mode, inventory, ctx });
   return {
     invariant: 'INV_UI_OWNERSHIP_COMPLETE',
     ok: graph.ok,

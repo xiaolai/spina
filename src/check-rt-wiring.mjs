@@ -251,21 +251,21 @@ function checkWiringReachability(repoRoot, config, allFiles, errors, p, isShellF
   }
 }
 
-function makeStrippedCache() {
+function makeStrippedCache(ctx = null) {
   const byAbs = new Map();
-  const byContentKey = new Map();
+  const byContentKey = ctx?.strippedCode ?? new Map();
   return {
     get(abs, rel, errors) {
       if (byAbs.has(abs)) return byAbs.get(abs);
       let buf;
       try {
-        buf = fs.readFileSync(abs);
+        buf = ctx ? ctx.readBuffer(abs) : fs.readFileSync(abs);
       } catch (err) {
         errors.push(`INV_RT_AND_WIRING_ISOLATION: failed reading ${rel}: ${err.message}`);
         return null;
       }
       const lang = langForPath(rel);
-      const digest = crypto.createHash('sha256').update(buf).digest('hex');
+      const digest = ctx ? ctx.sha256BufferCached(abs, buf) : crypto.createHash('sha256').update(buf).digest('hex');
       const cacheKey = `${lang}:${digest}`;
       let stripped = byContentKey.get(cacheKey);
       if (stripped === undefined) {
@@ -279,14 +279,14 @@ function makeStrippedCache() {
   };
 }
 
-export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null } = {}) {
+export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null, ctx = null } = {}) {
   const errors = [];
   const p = resolvePaths(config);
   const isShellFile = makeIsShellFile(p);
-  const inv = inventory ?? inventoryRepo(repoRoot);
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   errors.push(...inv.readErrors);
 
-  const strippedCache = makeStrippedCache();
+  const strippedCache = makeStrippedCache(ctx);
   if (config.core.audio_rt) checkCoreRt(repoRoot, config, errors, p, inv.files);
   checkWiringReachability(repoRoot, config, inv.files, errors, p, isShellFile, strippedCache);
 
@@ -295,20 +295,32 @@ export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null }
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     if (!isCodeFile(rel) || !isShellFile(rel)) continue;
-    const entry = strippedCache.get(abs, rel, errors);
-    if (entry === null) continue;
-    let scan = purityCache.get(entry.cacheKey);
+    let scan;
+    let persistentKey = null;
+    const cachedMeta = ctx?.useCache ? (() => { try { return ctx.getCachedStatMeta(abs); } catch { return null; } })() : null;
+    if (cachedMeta && typeof cachedMeta.sha256 === 'string') {
+      persistentKey = `${config.archetype}:${langForPath(rel)}:${cachedMeta.sha256}`;
+      const pHit = ctx.getRtPurityResult(persistentKey);
+      if (pHit !== undefined) scan = pHit;
+    }
     if (scan === undefined) {
-      const impure = entry.stripped.match(SHELL_IMPURE_IMPORT_RE);
-      const rawHits = config.archetype === 'daemon'
-        ? foldStrConcat(entry.stripped, { lang: entry.lang }).match(RAW_LOOPBACK_URL_RE)
-        : null;
-      scan = {
-        impureMatch: impure ? impure[0].trim() : null,
-        rawHitsCount: rawHits ? rawHits.length : 0,
-        rawFirstHit: rawHits ? rawHits[0] : null,
-      };
-      purityCache.set(entry.cacheKey, scan);
+      const entry = strippedCache.get(abs, rel, errors);
+      if (entry === null) continue;
+      persistentKey = `${config.archetype}:${entry.cacheKey}`;
+      scan = purityCache.get(persistentKey) ?? (ctx?.useCache ? ctx.getRtPurityResult(persistentKey) : undefined);
+      if (scan === undefined) {
+        const impure = entry.stripped.match(SHELL_IMPURE_IMPORT_RE);
+        const rawHits = config.archetype === 'daemon'
+          ? foldStrConcat(entry.stripped, { lang: entry.lang }).match(RAW_LOOPBACK_URL_RE)
+          : null;
+        scan = {
+          impureMatch: impure ? impure[0].trim() : null,
+          rawHitsCount: rawHits ? rawHits.length : 0,
+          rawFirstHit: rawHits ? rawHits[0] : null,
+        };
+        if (ctx?.useCache) ctx.setRtPurityResult(persistentKey, scan);
+      }
+      purityCache.set(persistentKey, scan);
     }
     if (scan.impureMatch) {
       errors.push(`INV_RT_AND_WIRING_ISOLATION (shell-purity): ${rel} directly imports core I/O (${scan.impureMatch})`);

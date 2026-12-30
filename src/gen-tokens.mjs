@@ -1591,3 +1591,187 @@ function generateExtendedTokens(config, tokensDoc, tokensSha256, options = {}) {
   }
   return outputs;
 }
+
+function extractXamlKeys(xaml) {
+  return [...new Set([...xaml.matchAll(/<(?:Color|SolidColorBrush|x:Double|x:Int32|x:String)\s+x:Key="([^"]+)"/g)].map((m) => m[1]))]
+    .sort(cmpCodeUnit);
+}
+
+function extractCssCustomProps(cssText) {
+  return [...new Set([...cssText.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]))].sort(cmpCodeUnit);
+}
+
+function extractGtkColorNames(gtkText) {
+  return [...new Set([...gtkText.matchAll(/^@define-color\s+([a-zA-Z0-9_]+)\s+/gm)].map((m) => m[1]))].sort(cmpCodeUnit);
+}
+
+function extractSwiftTokenPaths(swiftText, typeName) {
+  const stack = [];
+  const out = new Set();
+  for (const rawLine of swiftText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const em = line.match(/^public enum ([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*[^{]+)?\s*\{$/);
+    if (em) { stack.push(em[1]); continue; }
+    if (line === '}' && stack.length > 0) { stack.pop(); continue; }
+    const lm = line.match(/^public static let ([A-Za-z_][A-Za-z0-9_]*)\s*:/);
+    if (lm && stack[0] === `${typeName}Tokens`) out.add(`${stack.join('.')}.${lm[1]}`);
+    const cm = line.match(/^case ([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    if (cm && stack[0] === `${typeName}Tokens`) out.add(`${stack.join('.')}.${cm[1]}`);
+  }
+  return [...out].sort(cmpCodeUnit);
+}
+
+/**
+ * Compile normalized, platform-prefix-bridged token metadata for Faber
+ * (`spina export --format faber-tokens --json`). Derives `allowed_token_names`
+ * directly from the canonical platform renderers so allowlists stay 1:1 with
+ * emitted code for both `dtcg` and `dtcg-extended`.
+ */
+export function compileFaberTokenExport(config, tokensDoc, tokensSha256, options = {}) {
+  const typeName = safeTypeName(config.app_name);
+  const appPrefix = safeAppPrefix(config.app_name);
+  const gtkPrefix = appPrefix.replace(/-/g, '_');
+  const mode = config.contracts.tokens;
+  const sortedUnique = (arr) => [...new Set(arr)].sort(cmpCodeUnit);
+
+  if (mode === 'dtcg') {
+    const parsed = validateTokensDoc(tokensDoc);
+    const space = Object.fromEntries(parsed.space.map(([k, v]) => [k, parsePxNumber(v, `space.${k}`)]));
+    const radius = Object.fromEntries(parsed.radius.map(([k, v]) => [k, parsePxNumber(v, `radius.${k}`)]));
+    const shadow = Object.fromEntries(parsed.shadow.map(([k, v]) => [k, parsePxNumber(v, `shadow.${k}`)]));
+    const fontSize = Object.fromEntries(parsed.fontSize.map(([k, v]) => [k, parsePxNumber(v, `fontSize.${k}`)]));
+    const motionMs = Object.fromEntries(parsed.motion.map(([k, v]) => [k, parseDurationMs(v, `motion.${k}`)]));
+    const light = Object.fromEntries(parsed.lightColors.map(([k, v]) => [k, parseHexColor(v, `color.light.${k}`)]));
+    const dark = Object.fromEntries(parsed.darkColors.map(([k, v]) => [k, parseHexColor(v, `color.dark.${k}`)]));
+    const gtkText = [
+      ...parsed.lightColors.map(([k, v]) => `@define-color ${gtkPrefix}_${camelToSnake(k)} ${parseHexColor(v, `color.light.${k}`)};`),
+      ...parsed.darkColors.map(([k, v]) => `@define-color ${gtkPrefix}_dark_${camelToSnake(k)} ${parseHexColor(v, `color.dark.${k}`)};`),
+    ].join('\n');
+    const windowsKeys = extractXamlKeys(renderWinUIXaml(parsed, typeName, ''));
+    const webCssVars = extractCssCustomProps(renderCssVars(parsed, appPrefix, { ...cssOpts, colorScheme: 'light dark' }).join('\n'));
+    const gtkColors = extractGtkColorNames(gtkText);
+    const applePaths = extractSwiftTokenPaths(renderSwift(parsed, typeName, ''), typeName);
+    return {
+      tokens_mode: mode,
+      tokens_sha256: tokensSha256 ?? null,
+      type_prefix: typeName,
+      css_prefix: appPrefix,
+      gtk_prefix: gtkPrefix,
+      prefixes: {
+        apple: `${typeName}Tokens`,
+        android: `${typeName}Tokens`,
+        harmony: `${typeName}ColorTokens`,
+        harmony_color_resource: 'spina_',
+        windows: typeName,
+        windows_groups: [`${typeName}Color`, `${typeName}Brush`, `${typeName}Space`, `${typeName}Radius`, `${typeName}Shadow`, `${typeName}FontSize`, `${typeName}MotionMs`],
+        web_css: `--${appPrefix}-`,
+        linux_gtk: `${gtkPrefix}_`,
+        tui: 'spina_tokens',
+      },
+      tokens: {
+        space,
+        radius,
+        shadow,
+        fontSize,
+        motionMs,
+        color: { light, dark },
+      },
+      allowed_token_names: {
+        windows: windowsKeys,
+        web_css: webCssVars,
+        linux_gtk: gtkColors,
+        apple: applePaths,
+      },
+    };
+  }
+
+  if (mode === 'dtcg-extended') {
+    const parsed = validateExtendedTokensDoc(tokensDoc, options.themes ?? {});
+    if (options.contrastPairs !== null && options.contrastPairs !== undefined) {
+      validateContrastPairs(parsed, options.contrastPairs, {
+        variances: options.variances ?? [],
+        variancesOk: options.variancesOk ?? true,
+        variancesErrors: options.variancesErrors ?? [],
+      });
+    }
+    const dimMap = (arr) => Object.fromEntries(arr.map(([k, d]) => [k, d.nativePx !== null ? d.nativePx : d.css]));
+    const colorMap = (arr) => Object.fromEntries(arr.map(([k, c]) => [k, c.css]));
+    const gtkText = [
+      ...parsed.lightColors.map(([k, c]) => `@define-color ${gtkPrefix}_${camelToSnake(k.replace(/-/g, '_'))} ${c.css};`),
+      ...parsed.darkColors.map(([k, c]) => `@define-color ${gtkPrefix}_dark_${camelToSnake(k.replace(/-/g, '_'))} ${c.css};`),
+    ].join('\n');
+    const windowsKeys = extractXamlKeys(renderExtendedWinUIXaml(parsed, typeName, ''));
+    const webCssVars = extractCssCustomProps(renderExtendedCssVars(parsed, appPrefix, { colorScheme: 'light dark' }).join('\n'));
+    const gtkColors = extractGtkColorNames(gtkText);
+    const applePaths = extractSwiftTokenPaths(renderExtendedSwift(parsed, typeName, ''), typeName);
+    const winGroups = sortedUnique([
+      `${typeName}Color`, `${typeName}Brush`, `${typeName}Space`, `${typeName}Radius`,
+      `${typeName}Border`, `${typeName}Shadow`, `${typeName}ShadowsLight`, `${typeName}ShadowsDark`,
+      `${typeName}FontSize`, `${typeName}TypographyFontSize`, `${typeName}FontFamily`,
+      `${typeName}FontWeight`, `${typeName}LineHeight`, `${typeName}LetterSpacing`,
+      `${typeName}Measure`, `${typeName}MotionMs`, `${typeName}Easing`, `${typeName}Density`,
+      `${typeName}ZIndex`, `${typeName}Breakpoint`,
+    ]);
+    return {
+      tokens_mode: mode,
+      tokens_sha256: tokensSha256 ?? null,
+      type_prefix: typeName,
+      css_prefix: appPrefix,
+      gtk_prefix: gtkPrefix,
+      prefixes: {
+        apple: `${typeName}Tokens`,
+        android: `${typeName}Tokens`,
+        harmony: `${typeName}ColorTokens`,
+        harmony_color_resource: 'spina_',
+        windows: typeName,
+        windows_groups: winGroups,
+        web_css: `--${appPrefix}-`,
+        linux_gtk: `${gtkPrefix}_`,
+        tui: 'spina_tokens',
+      },
+      tokens: {
+        space: dimMap(parsed.space),
+        radius: dimMap(parsed.radius),
+        border: dimMap(parsed.border),
+        shadow: dimMap(parsed.shadow),
+        fontSize: dimMap(parsed.fontSize),
+        motionMs: Object.fromEntries(parsed.motion),
+        easing: Object.fromEntries(parsed.easing.map(([k, e]) => [k, e.css])),
+        typography: {
+          fontSize: dimMap(parsed.typography.fontSize),
+          fontFamily: Object.fromEntries(parsed.typography.fontFamily.map(([k, f]) => [k, f.nativeStack])),
+          fontWeight: Object.fromEntries(parsed.typography.fontWeight),
+          lineHeight: dimMap(parsed.typography.lineHeight),
+          letterSpacing: dimMap(parsed.typography.letterSpacing),
+          measure: dimMap(parsed.typography.measure),
+        },
+        density: Object.fromEntries(parsed.density),
+        density_tiers: parsed.densityTiers.map((t) => ({
+          id: t.id,
+          ...(t.hasScale ? { scale: t.scale } : {}),
+          space: dimMap(t.space),
+          radius: dimMap(t.radius),
+          fontSize: dimMap(t.fontSize),
+        })),
+        zIndex: Object.fromEntries(parsed.zIndex),
+        breakpoints: dimMap(parsed.breakpoints),
+        color: {
+          light: colorMap(parsed.lightColors),
+          dark: colorMap(parsed.darkColors),
+          ...(parsed.highContrastColors.length > 0 ? { highContrast: colorMap(parsed.highContrastColors) } : {}),
+        },
+        ...(parsed.themes.length > 0
+          ? { themes: Object.fromEntries(parsed.themes.map(([tn, entries]) => [tn, colorMap(entries)])) }
+          : {}),
+      },
+      allowed_token_names: {
+        windows: windowsKeys,
+        web_css: webCssVars,
+        linux_gtk: gtkColors,
+        apple: applePaths,
+      },
+    };
+  }
+
+  return null;
+}

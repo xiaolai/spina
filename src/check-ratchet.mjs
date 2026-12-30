@@ -62,11 +62,19 @@ export function checkRatchetV2ClusterSum(baseVal, extVal, cap, hasRatchet) {
   return BUDGET_CODES.OK;
 }
 
-function countLoc(absPath) {
-  const text = fs.readFileSync(absPath, 'utf8');
-  if (text.length === 0) return 0;
-  const lines = text.split('\n');
-  return text.endsWith('\n') ? lines.length - 1 : lines.length;
+function countLoc(absPath, ctx = null) {
+  if (ctx?.useCache) {
+    try {
+      const cached = ctx.getCachedStatMeta(absPath);
+      if (cached && Number.isInteger(cached.loc)) return cached.loc;
+    } catch {}
+  }
+  const text = ctx ? ctx.readText(absPath) : fs.readFileSync(absPath, 'utf8');
+  const loc = text.length === 0 ? 0 : (text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length);
+  if (ctx?.useCache) {
+    try { ctx.setCachedStatMeta(absPath, ctx.lstatCached(absPath), { loc }); } catch {}
+  }
+  return loc;
 }
 
 function storeBaseName(filePath) {
@@ -559,8 +567,8 @@ function checkGoArchDag(repoRoot, inv, errors, daemonRoot = 'daemon') {
 }
 
 /** Scan store files, store aggregate groups, and non-test Go daemon files in a repo. */
-export function scanStoreAndGoLocs(repoRoot, config, { inventory = null } = {}) {
-  const inv = inventory ?? inventoryRepo(repoRoot);
+export function scanStoreAndGoLocs(repoRoot, config, { inventory = null, ctx = null } = {}) {
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   const p = resolvePaths(config);
   const storeGroups = new Map();
   const legacyGroups = new Map();
@@ -572,7 +580,7 @@ export function scanStoreAndGoLocs(repoRoot, config, { inventory = null } = {}) 
     const baseStore = storeBaseName(rel);
     if (baseStore) {
       filesScanned++;
-      const loc = countLoc(abs);
+      const loc = countLoc(abs, ctx);
       storeFileLocs.set(rel, loc);
       const groupKey = `${storePlatformBucket(rel, p)}:${baseStore}`;
       const grp = storeGroups.get(groupKey) ?? { total: 0, files: [] };
@@ -584,7 +592,7 @@ export function scanStoreAndGoLocs(repoRoot, config, { inventory = null } = {}) 
     }
     if (rel.endsWith('.go') && !rel.endsWith('_test.go')) {
       filesScanned++;
-      goFileLocs.set(rel, countLoc(abs));
+      goFileLocs.set(rel, countLoc(abs, ctx));
     }
   }
   return { storeFileLocs, storeGroups, legacyGroups, goFileLocs, filesScanned, readErrors: inv.readErrors };
@@ -604,8 +612,8 @@ function isTrivialStdlibImport(imp, lang) {
  * bucket so splitting methods into non-`*Store*` files (e.g. `AuthWorkspaceProbe.swift`)
  * cannot evade budgets.
  */
-export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {}) {
-  const inv = inventory ?? inventoryRepo(repoRoot);
+export function scanStoreClustersV2(repoRoot, config, { inventory = null, ctx = null } = {}) {
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   const p = resolvePaths(config);
   const readErrors = [...inv.readErrors];
   const fileFacts = [];
@@ -619,7 +627,7 @@ export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {})
     if (!lang) continue;
     let raw;
     try {
-      raw = fs.readFileSync(abs, 'utf8');
+      raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
     } catch (err) {
       readErrors.push(`INV_ONE_OWNER_RATCHET (v2): failed to read ${rel}: ${err.message}`);
       continue;
@@ -746,9 +754,9 @@ export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {})
   return { clusters, filesScanned: fileFacts.length, readErrors };
 }
 
-export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory = null, ctx = null } = {}) {
   const errors = [];
-  const inv = inventory ?? inventoryRepo(repoRoot);
+  const inv = inventory ?? (ctx ? ctx.getInventory() : inventoryRepo(repoRoot));
   errors.push(...inv.readErrors);
 
   const schRel = `${contractsDirRel(config)}/schema_v1.json`;
@@ -786,12 +794,12 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
   const p = resolvePaths(config);
 
   if (ratchetMode === 'v2') {
-    const v2 = scanStoreClustersV2(repoRoot, config, { inventory: inv });
+    const v2 = scanStoreClustersV2(repoRoot, config, { inventory: inv, ctx });
     for (const re of v2.readErrors) {
       if (!errors.includes(re)) errors.push(re);
     }
     const clusterCaps = ratchet.data?.store_clusters ?? {};
-    const goScan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv });
+    const goScan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv, ctx });
     const prevSv = ratchet.prev ? (ratchet.prev.schema_version ?? 1) : null;
     const isV1ToV2Migration = ratchet.data && prevSv === 1;
     if (ratchet.data && (ratchet.onboarding || isV1ToV2Migration)) {
@@ -834,7 +842,7 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
   const storeFileCaps = normCapMap('store_files', ratchet.data?.store_files);
   const storeAggCaps = ratchet.data?.store_aggregates ?? {};
 
-  const scan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv });
+  const scan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv, ctx });
   const { storeGroups, legacyGroups, storeFileLocs, goFileLocs, filesScanned } = scan;
   for (const [rel, loc] of storeFileLocs.entries()) {
     const hasFileCap = Object.hasOwn(storeFileCaps, rel) ? 1 : 0;

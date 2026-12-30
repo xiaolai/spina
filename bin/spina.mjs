@@ -30,6 +30,7 @@ import { projectJournal, recordJournalEvent, runDrift } from '../src/journal.mjs
 import { runMigrate } from '../src/migrate.mjs';
 import { runLiteralPolicy } from '../src/literal-policy.mjs';
 import { checkProofDiffBounded } from '../src/proof-shards.mjs';
+import { exportFaberTokens } from '../src/export.mjs';
 
 const COMMANDS = {
   init: {
@@ -40,8 +41,8 @@ const COMMANDS = {
   adopt: { flags: { '--dry-run': 'dryRun', '--write': 'write', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
   'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'multi' },
   gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
-  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly', '--full': 'full' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence', '--max-errors': 'maxErrors' }, positional: 'none' },
-  ownership: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode' }, positional: 'none' },
+  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly', '--full': 'full', '--no-cache': 'noCache', '--write-cache': 'writeCache' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence', '--max-errors': 'maxErrors' }, positional: 'none' },
+  ownership: { flags: { '--json': 'json', '--full': 'full' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode', '--max-errors': 'maxErrors' }, positional: 'none' },
   classify: { flags: { '--json': 'json', '--working-tree': 'workingTree' }, values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head' }, positional: 'none' },
   record: {
     flags: { '--json': 'json', '--dry-run': 'dryRun', '--permanent': 'permanent', '--no-working-tree': 'noWorkingTree' },
@@ -49,7 +50,8 @@ const COMMANDS = {
     positional: 'none',
   },
   project: { flags: { '--json': 'json', '--write-cache': 'writeCache', '--deterministic': 'deterministic' }, values: { '--dir': 'dir', '--config': 'config', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
-  drift: { flags: { '--json': 'json', '--emit-worklist': 'emitWorklist' }, values: { '--dir': 'dir', '--config': 'config', '--out': 'out', '--mode': 'mode', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  drift: { flags: { '--json': 'json', '--emit-worklist': 'emitWorklist', '--full': 'full' }, values: { '--dir': 'dir', '--config': 'config', '--out': 'out', '--mode': 'mode', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence', '--max-errors': 'maxErrors' }, positional: 'none' },
+  export: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--format': 'format', '--out': 'out' }, positional: 'none' },
   migrate: { flags: { '--json': 'json', '--dry-run': 'dryRun', '--write': 'write' }, values: { '--dir': 'dir', '--config': 'config', '--from-mochie-ledger': 'fromMochieLedger', '--from-capability-ledger': 'fromCapabilityLedger', '--from-drift-queue': 'fromDriftQueue', '--from-variances-md': 'fromVariancesMd', '--out-dir': 'outDir', '--journal-dir': 'journalDir', '--review-by': 'reviewBy' }, positional: 'none' },
   proofs: {
     sub: {
@@ -100,7 +102,7 @@ const COMMANDS = {
   abi: {
     sub: {
       build: { flags: { '--json': 'json', '--emit-index': 'emitIndex' }, values: { '--dir': 'dir', '--config': 'config', '--platforms': 'platforms', '--index': 'index' }, positional: 'none' },
-      verify: { flags: { '--json': 'json', '--strict-platforms': 'strictPlatforms' }, values: { '--dir': 'dir', '--config': 'config', '--require': 'require', '--index': 'index' }, positional: 'none' },
+      verify: { flags: { '--json': 'json', '--strict-platforms': 'strictPlatforms', '--full': 'full' }, values: { '--dir': 'dir', '--config': 'config', '--require': 'require', '--index': 'index', '--max-errors': 'maxErrors' }, positional: 'none' },
     },
   },
   evidence: {
@@ -126,12 +128,13 @@ Usage:
                     [--with-hooks] [--dry-run] [--json]
   spina adopt [--dir <p>] [--dry-run | --write] [--json]
   spina gen [--check] [--dry-run] [--dir <p>] [--config <p>] [--json]
-  spina check [--mode dev|pr|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--config <p>] [--json]
-  spina ownership [--mode dev|release] [--dir <p>] [--config <p>] [--json]
+  spina check [--mode dev|pr|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--no-cache | --write-cache] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--config <p>] [--json]
+  spina ownership [--mode dev|release] [--max-errors <N> | --full] [--dir <p>] [--config <p>] [--json]
   spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--config <p>] [--json]
   spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--config <p>] [--json]
   spina project [--receipts <path>] [--faber-evidence <path>] [--deterministic] [--write-cache] [--dir <p>] [--config <p>] [--json]
-  spina drift [--emit-worklist] [--out <file>] [--mode dev|release] [--receipts <path>] [--faber-evidence <path>] [--dir <p>] [--config <p>] [--json]
+  spina drift [--emit-worklist] [--out <file>] [--mode dev|release] [--max-errors <N> | --full] [--receipts <path>] [--faber-evidence <path>] [--dir <p>] [--config <p>] [--json]
+  spina export --format faber-tokens [--out <file>] [--dir <p>] [--config <p>] [--json]
   spina migrate (--from-mochie-ledger <path> | --from-capability-ledger <path> | --from-drift-queue <path> | --from-variances-md <path>) [--out-dir <dir>] [--journal-dir <dir>] [--review-by <YYYY-MM-DD>] [--dry-run | --write] [--dir <p>] [--config <p>] [--json]
   spina proofs check [--base <ref>] [--head <ref>] [--dir <p>] [--config <p>] [--json]
   spina literal-policy check|prune|compact [--policy <file>] [--out <file>] [--keep-hashes] [--prune-reasons] [--dry-run | --write] [--dir <p>] [--config <p>] [--json]
@@ -146,7 +149,7 @@ Usage:
   spina gate run [--mode dev|pr|release] [--base <ref>] [--head <ref>] [--run-renderers] [--run-evidence] [--renderer-receipts <file>] [--evidence-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|pr|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
   spina ledger [--limit <N>] [--dir <p>] [--json]
   spina evidence status [--evidence-receipts <file>] [--dir <p>] [--json]
-  spina abi build [--platforms <csv>] [--emit-index [--index <file>]] | verify [--require <csv>] [--strict-platforms] [--index <file>] [--dir <p>] [--json]
+  spina abi build [--platforms <csv>] [--emit-index [--index <file>]] | verify [--require <csv>] [--strict-platforms] [--index <file>] [--max-errors <N> | --full] [--dir <p>] [--json]
   spina review-snapshot [--mode dev|pr|release] [--dir <p>] [--out <file>] [--open] [--json]
   spina --version | -v  |  spina --help | -h`);
 }
@@ -168,11 +171,42 @@ function parseArgs(spec, argv) {
   return { ok: true, opts, positionals };
 }
 
-function emit(cmdName, opts, res, printHuman) {
-  if (opts.json) console.log(JSON.stringify(jsonEnvelope(cmdName, res.ok, res), null, 2));
-  else if (!res.ok) (res.errors ?? []).forEach((e) => console.error(`ERR ${e}`));
-  else printHuman();
-  process.exitCode = res.ok ? 0 : 1;
+function parseMaxErrors(opts, isJson) {
+  const maxErrors = opts.full
+    ? Infinity
+    : (opts.maxErrors !== undefined ? Number(opts.maxErrors) : 50);
+  if (!opts.full && (!Number.isInteger(maxErrors) || maxErrors < 1)) {
+    failUsage('--max-errors must be a positive integer', isJson);
+    return null;
+  }
+  return maxErrors;
+}
+
+function truncateResultErrors(res, maxErrors) {
+  const errs = Array.isArray(res.errors) ? res.errors : [];
+  if (!Number.isFinite(maxErrors) || errs.length <= maxErrors) return res;
+  return {
+    ...res,
+    total_errors: errs.length,
+    errors_truncated: true,
+    errors: errs.slice(0, maxErrors),
+  };
+}
+
+function emit(cmdName, opts, res, printHuman, { maxErrors = Infinity, exitCode = null } = {}) {
+  if (opts.json) {
+    console.log(JSON.stringify(jsonEnvelope(cmdName, res.ok, truncateResultErrors(res, maxErrors)), null, 2));
+  } else if (!res.ok) {
+    const errs = Array.isArray(res.errors) ? res.errors : [];
+    const shown = Number.isFinite(maxErrors) ? errs.slice(0, maxErrors) : errs;
+    shown.forEach((e) => console.error(`ERR ${e}`));
+    if (errs.length > shown.length) {
+      console.error(`... truncated ${errs.length - shown.length} additional error(s) (pass --full or --max-errors <N>)`);
+    }
+  } else {
+    printHuman();
+  }
+  process.exitCode = exitCode ?? (res.ok ? 0 : 1);
 }
 
 function failUsage(msg, isJson) {
@@ -289,13 +323,9 @@ function main() {
     if (opts.changedOnly && !opts.base) { failUsage('--changed-only requires --base <ref>', opts.json); return; }
     if (opts.changedOnly && opts.receipt) { failUsage('--receipt cannot be combined with --changed-only (scoped checks cannot emit full-repo receipts)', opts.json); return; }
     if (opts.only && opts.receipt) { failUsage('--receipt cannot be combined with --only (partial checks cannot emit full-repo receipts)', opts.json); return; }
-    const maxErrors = opts.full
-      ? Infinity
-      : (opts.maxErrors !== undefined ? Number(opts.maxErrors) : 50);
-    if (!opts.full && (!Number.isInteger(maxErrors) || maxErrors < 1)) {
-      failUsage('--max-errors must be a positive integer', opts.json);
-      return;
-    }
+    if (opts.noCache && opts.writeCache) { failUsage('--no-cache and --write-cache are mutually exclusive', opts.json); return; }
+    const maxErrors = parseMaxErrors(opts, opts.json);
+    if (maxErrors === null) return;
     const onlySet = opts.only ? new Set(opts.only.split(',').map((s) => s.trim()).filter(Boolean)) : null;
     if (onlySet) {
       const validSet = new Set(VALID_ONLY_INVARIANT_IDS);
@@ -315,6 +345,8 @@ function main() {
       receiptsPath: opts.receipts ?? null,
       faberEvidencePath: opts.faberEvidence ?? null,
       configPath,
+      useCache: !opts.noCache,
+      writeCache: opts.writeCache ? true : null,
     });
     if (onlySet) {
       for (const [k, v] of Object.entries(res.invariants)) {
@@ -448,10 +480,12 @@ function main() {
   if (fullCmd === 'ratchet tighten') { const res = ratchetTighten(dir, { dryRun: Boolean(opts.dryRun), configPath }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet tighten lowered=${res.lowered.length} removed=${res.removed.length} unchanged=${res.unchanged_count}`)); return; }
   if (fullCmd === 'diff') { const res = runDiff(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK diff (${res.app_name}) lock=${res.lock_spina_version ?? 'none'} ` + Object.entries(res.summary).map(([k, v]) => `${k}=${v}`).join(' '))); return; }
   if (fullCmd === 'ownership') {
+    const maxErrors = parseMaxErrors(opts, opts.json);
+    if (maxErrors === null) return;
     const cfgR = loadSpinaConfig(dir, { configPath });
-    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}, { maxErrors }); return; }
     const res = serializeOwnershipSummary(buildOwnershipGraph(dir, cfgR.config, { mode: opts.mode ?? 'dev' }));
-    emit(fullCmd, opts, res, () => console.log(`OK ownership caps=${res.counts.capabilities} mapped=${res.counts.capability_mapped} shared=${res.counts.shared_primitive} unmapped=${res.counts.unmapped} orphans=${res.counts.orphan_ui_file}`));
+    emit(fullCmd, opts, res, () => console.log(`OK ownership caps=${res.counts.capabilities} mapped=${res.counts.capability_mapped} shared=${res.counts.shared_primitive} unmapped=${res.counts.unmapped} orphans=${res.counts.orphan_ui_file}`), { maxErrors });
     return;
   }
   if (fullCmd === 'classify') {
@@ -502,8 +536,10 @@ function main() {
     return;
   }
   if (fullCmd === 'drift') {
+    const maxErrors = parseMaxErrors(opts, opts.json);
+    if (maxErrors === null) return;
     const cfgR = loadSpinaConfig(dir, { configPath });
-    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}, { maxErrors }); return; }
     const res = runDrift(dir, cfgR.config, {
       emitWorklist: Boolean(opts.emitWorklist),
       outPath: opts.out ?? null,
@@ -511,7 +547,14 @@ function main() {
       receiptsPath: opts.receipts ?? null,
       faberEvidencePath: opts.faberEvidence ?? null,
     });
-    emit(fullCmd, opts, res, () => console.log(`OK drift open=${res.worklist.counts.open_obligations} overdue=${res.worklist.counts.overdue_obligations}${res.out_path ? ` -> ${res.out_path}` : ''}`));
+    emit(fullCmd, opts, res, () => console.log(`OK drift open=${res.worklist.counts.open_obligations} overdue=${res.worklist.counts.overdue_obligations}${res.out_path ? ` -> ${res.out_path}` : ''}`), { maxErrors });
+    return;
+  }
+  if (fullCmd === 'export') {
+    if (!opts.format) { failUsage('spina export requires --format faber-tokens', opts.json); return; }
+    if (opts.format !== 'faber-tokens') { failUsage(`Unknown export format "${opts.format}" (expected "faber-tokens")`, opts.json); return; }
+    const res = exportFaberTokens(dir, { format: opts.format, outPath: opts.out ?? null, configPath });
+    emit(fullCmd, opts, res, () => console.log(`OK export ${res.schema} (${res.app_name}, mode=${res.tokens_mode}, prefix=${res.type_prefix}, digest=${res.digest_sha256.slice(0, 12)})${res.out_path ? ` -> ${res.out_path}` : ''}`));
     return;
   }
   if (fullCmd === 'migrate') {
@@ -631,12 +674,17 @@ function main() {
     return;
   }
   if (fullCmd === 'abi verify') {
+    const maxErrors = parseMaxErrors(opts, opts.json);
+    if (maxErrors === null) return;
     const requirePlatforms = opts.require ? opts.require.split(',').map((s) => s.trim()).filter(Boolean) : null;
     const res = verifyAbi(dir, { requirePlatforms, strictPlatforms: Boolean(opts.strictPlatforms), indexPath: opts.index ?? null, configPath });
-    if (opts.json) console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, res), null, 2));
-    else if (!res.ok) (res.errors ?? []).forEach((e) => console.error(`ERR ${e}`));
-    else console.log(`OK abi verify [${res.verified.join(', ')}]${res.native_port_platforms?.length ? ` native_port=[${res.native_port_platforms.join(', ')}]` : ''} unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] (${res.manifest_source})`);
-    process.exitCode = res.exit_code ?? (res.ok ? 0 : 1);
+    emit(
+      fullCmd,
+      opts,
+      res,
+      () => console.log(`OK abi verify [${res.verified.join(', ')}]${res.native_port_platforms?.length ? ` native_port=[${res.native_port_platforms.join(', ')}]` : ''} unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] (${res.manifest_source})`),
+      { maxErrors, exitCode: res.exit_code ?? (res.ok ? 0 : 1) },
+    );
     return;
   }
   if (fullCmd === 'review-snapshot') {

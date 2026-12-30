@@ -60,6 +60,69 @@ function isOwnedTarget(abs, normRel, prevGenMap, config = null) {
   return { owned: false, exists: true, reason: `refusing to overwrite unowned existing file "${normRel}"` };
 }
 
+/** Load `contracts/tokens.json` plus optional `dtcg-extended` themes/palettes/contrast pairs. */
+export function loadTokensBundle(repoRoot, config) {
+  const cDirRel = contractsDirRel(config);
+  const tokRel = `${cDirRel}/tokens.json`;
+  const tok = readJsonSafe(path.join(repoRoot, tokRel), tokRel, { rejectDuplicateKeys: true });
+  if (!tok.ok) throw new Error(tok.error);
+  const themes = {};
+  let contrastPairs = null;
+  let variances = null;
+  let variancesOk = true;
+  let variancesErrors = [];
+  if (config.contracts.tokens === 'dtcg-extended') {
+    const seenThemeNorms = new Map();
+    for (const subDir of ['themes', 'palettes']) {
+      const dirRel = `${cDirRel}/tokens/${subDir}`;
+      const dirAbs = path.join(repoRoot, cDirRel, 'tokens', subDir);
+      let hasDir = false;
+      try {
+        assertNoSymlinkEscape(repoRoot, dirAbs);
+        hasDir = fs.lstatSync(dirAbs).isDirectory();
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+      if (!hasDir) continue;
+      const entries = fs.readdirSync(dirAbs).filter((f) => f.endsWith('.json')).sort(cmpCodeUnit);
+      for (const file of entries) {
+        const themeRel = `${dirRel}/${file}`;
+        const stem = file.slice(0, -5);
+        const normStem = stem.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        if (seenThemeNorms.has(normStem)) {
+          throw new Error(`Duplicate theme/palette name "${themeRel}" collides with "${seenThemeNorms.get(normStem)}"`);
+        }
+        seenThemeNorms.set(normStem, themeRel);
+        const abs = assertNoSymlinkEscape(repoRoot, path.join(dirAbs, file));
+        const loaded = readJsonSafe(abs, themeRel, { rejectDuplicateKeys: true });
+        if (!loaded.ok) throw new Error(loaded.error);
+        themes[stem] = loaded.value;
+      }
+    }
+    const contrastRel = `${cDirRel}/tokens/contrast-pairs.json`;
+    const contrastAbs = path.join(repoRoot, contrastRel);
+    let hasContrast = false;
+    try {
+      assertNoSymlinkEscape(repoRoot, contrastAbs);
+      const st = fs.lstatSync(contrastAbs);
+      if (!st.isFile()) throw new Error(`${contrastRel} must be a regular file`);
+      hasContrast = true;
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+    if (hasContrast) {
+      const cLoaded = readJsonSafe(contrastAbs, contrastRel, { rejectDuplicateKeys: true });
+      if (!cLoaded.ok) throw new Error(cLoaded.error);
+      contrastPairs = cLoaded.value;
+      const varRes = checkVariances(repoRoot, config);
+      variances = varRes.variances ?? [];
+      variancesOk = varRes.ok;
+      variancesErrors = varRes.errors ?? [];
+    }
+  }
+  return { tokensDoc: tok.value, themes, contrastPairs, variances, variancesOk, variancesErrors };
+}
+
 export function buildAllArtifacts(repoRoot, config) {
   const { files: contractFiles, contractSha256, docs: docFiles, docsSha256, domains } = hashContractsDir(repoRoot, config);
   const cDirRel = contractsDirRel(config);
@@ -67,64 +130,8 @@ export function buildAllArtifacts(repoRoot, config) {
   const outputs = [];
 
   if (config.contracts.tokens === 'dtcg' || config.contracts.tokens === 'dtcg-extended') {
-    const tokRel = `${cDirRel}/tokens.json`;
-    const tok = readJsonSafe(path.join(repoRoot, tokRel), tokRel, { rejectDuplicateKeys: true });
-    if (!tok.ok) throw new Error(tok.error);
-    const themes = {};
-    let contrastPairs = null;
-    let variances = null;
-    let variancesOk = true;
-    let variancesErrors = [];
-    if (config.contracts.tokens === 'dtcg-extended') {
-      const seenThemeNorms = new Map();
-      for (const subDir of ['themes', 'palettes']) {
-        const dirRel = `${cDirRel}/tokens/${subDir}`;
-        const dirAbs = path.join(repoRoot, cDirRel, 'tokens', subDir);
-        let hasDir = false;
-        try {
-          assertNoSymlinkEscape(repoRoot, dirAbs);
-          hasDir = fs.lstatSync(dirAbs).isDirectory();
-        } catch (err) {
-          if (!err || err.code !== 'ENOENT') throw err;
-        }
-        if (!hasDir) continue;
-        const entries = fs.readdirSync(dirAbs).filter((f) => f.endsWith('.json')).sort(cmpCodeUnit);
-        for (const file of entries) {
-          const themeRel = `${dirRel}/${file}`;
-          const stem = file.slice(0, -5);
-          const normStem = stem.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-          if (seenThemeNorms.has(normStem)) {
-            throw new Error(`Duplicate theme/palette name "${themeRel}" collides with "${seenThemeNorms.get(normStem)}"`);
-          }
-          seenThemeNorms.set(normStem, themeRel);
-          const abs = assertNoSymlinkEscape(repoRoot, path.join(dirAbs, file));
-          const loaded = readJsonSafe(abs, themeRel, { rejectDuplicateKeys: true });
-          if (!loaded.ok) throw new Error(loaded.error);
-          themes[stem] = loaded.value;
-        }
-      }
-      const contrastRel = `${cDirRel}/tokens/contrast-pairs.json`;
-      const contrastAbs = path.join(repoRoot, contrastRel);
-      let hasContrast = false;
-      try {
-        assertNoSymlinkEscape(repoRoot, contrastAbs);
-        const st = fs.lstatSync(contrastAbs);
-        if (!st.isFile()) throw new Error(`${contrastRel} must be a regular file`);
-        hasContrast = true;
-      } catch (err) {
-        if (!err || err.code !== 'ENOENT') throw err;
-      }
-      if (hasContrast) {
-        const cLoaded = readJsonSafe(contrastAbs, contrastRel, { rejectDuplicateKeys: true });
-        if (!cLoaded.ok) throw new Error(cLoaded.error);
-        contrastPairs = cLoaded.value;
-        const varRes = checkVariances(repoRoot, config);
-        variances = varRes.variances ?? [];
-        variancesOk = varRes.ok;
-        variancesErrors = varRes.errors ?? [];
-      }
-    }
-    outputs.push(...generateTokens(config, tok.value, domains.tokens_sha256, {
+    const { tokensDoc, themes, contrastPairs, variances, variancesOk, variancesErrors } = loadTokensBundle(repoRoot, config);
+    outputs.push(...generateTokens(config, tokensDoc, domains.tokens_sha256, {
       themes,
       contrastPairs,
       variances,

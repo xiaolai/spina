@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { SPINA_VERSION, contractsDirRel } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
+import { createRepoContext } from './context.mjs';
 import { runCheck } from './check.mjs';
 import { runAdaptiveStatus, runDiff, runDoctor, runStatus } from './ops.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
@@ -143,7 +144,11 @@ export function buildReviewSnapshot(repoRoot, { mode = 'dev', configPath = null 
     }
     config = cfgRes.config;
     const gs = gitState(repoRoot);
-    const ctx = { config, inventory: null, bundle: null, diff: null, ratchet: null, abi: null, adaptiveGuard: null };
+    const ctx = createRepoContext(repoRoot, { config, configPath, readOnly: true });
+    ctx.diff = null;
+    ctx.ratchet = null;
+    ctx.abi = null;
+    ctx.adaptiveGuard = null;
     const check = attachExplanations(runCheck(repoRoot, { mode, configPath, _ctx: ctx }));
     if (check.invariants?.INV_ADAPTIVE_NO_DEVICE_HARDCODE?.ok !== undefined && !ctx.adaptiveGuard) {
       // Reuse adaptive invariant findings only when enabled; runAdaptiveStatus caches cleanly otherwise.

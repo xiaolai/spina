@@ -127,7 +127,7 @@ function matchSurfaceAndPrefix(rel, p) {
   return null;
 }
 
-export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
+export function checkAdaptive(repoRoot, config, { inventory = null, ctx = null } = {}) {
   if (!config.adaptive?.enabled) {
     return {
       invariant: 'INV_ADAPTIVE_NO_DEVICE_HARDCODE',
@@ -159,7 +159,7 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
 
     let raw;
     try {
-      raw = fs.readFileSync(abs, 'utf8');
+      raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
     } catch (err) {
       errors.push(`INV_ADAPTIVE_NO_DEVICE_HARDCODE: failed reading ${rel}: ${err.message}`);
       continue;

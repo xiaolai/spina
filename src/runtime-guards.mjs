@@ -285,7 +285,7 @@ function hasExternalCallToMethod(methodName, defFile, defOffset, parsedFiles) {
  * Invariant `INV_DISPATCH_OPS_PARITY`: evaluate `contracts/dispatch_ops.json`
  * wrapper & production call-site coverage across Swift/C#/Go/TS/JS/Kotlin/ArkTS/Rust shells.
  */
-export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
+export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = null, ctx = null } = {}) {
   const rel = `${contractsDirRel(config)}/dispatch_ops.json`;
   const abs = path.join(repoRoot, rel);
   let exists = false;
@@ -388,7 +388,7 @@ export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = n
     for (const pfRel of platFiles) {
       try {
         const pfAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, pfRel));
-        const raw = fs.readFileSync(pfAbs, 'utf8');
+        const raw = ctx ? ctx.readText(pfAbs) : fs.readFileSync(pfAbs, 'utf8');
         const { lang, stripped } = stripFileComments(pfRel, raw);
         const literals = findStringLiterals(stripped);
         const codeOnly = maskLiteralsPreserveOffsets(stripped, literals);
@@ -559,7 +559,7 @@ function extractManifestVersion(repoRoot, rule) {
  * Invariant `INV_RUNTIME_FLOORS`: enforce OS/browser/SDK minimum-version floors
  * declared in `contracts/runtime-floors.json` (catches `claviger#11`).
  */
-export function checkRuntimeFloors(repoRoot, config, { inventory = null } = {}) {
+export function checkRuntimeFloors(repoRoot, config, { inventory = null, ctx = null } = {}) {
   const rfCfg = config?.runtime_floors ?? {};
   if (rfCfg.enabled === false) {
     return {
@@ -694,7 +694,7 @@ export function checkRuntimeFloors(repoRoot, config, { inventory = null } = {}) 
       for (const f of candidates) {
         try {
           const fAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, f));
-          const raw = fs.readFileSync(fAbs, 'utf8');
+          const raw = ctx ? ctx.readText(fAbs) : fs.readFileSync(fAbs, 'utf8');
           const { stripped } = stripFileComments(f, raw);
           if (apiRx.rx.test(stripped)) {
             triggered = true;
@@ -890,7 +890,7 @@ function hasCoreDispatchOpImpl(stripped, rel, op) {
  * Invariant `INV_ARCH_BOUNDARIES`: enforces `authoritative_layer` (`core`/`kernel`/`shell`)
  * and `required_registry_targets` route-registry closure (catches `tonus#1/#2` & `MochieIOSDeckView:1068`).
  */
-export function checkArchBoundaries(repoRoot, config, { inventory = null } = {}) {
+export function checkArchBoundaries(repoRoot, config, { inventory = null, ctx = null } = {}) {
   const errors = [];
   const warnings = [];
   const { hasOptIn, entries } = collectArchEntries(repoRoot, config, errors);
@@ -914,7 +914,7 @@ export function checkArchBoundaries(repoRoot, config, { inventory = null } = {})
   const readStripped = (rel) => {
     if (fileTextCache.has(rel)) return fileTextCache.get(rel);
     const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
-    const raw = fs.readFileSync(abs, 'utf8');
+    const raw = ctx ? ctx.readText(abs) : fs.readFileSync(abs, 'utf8');
     const res = stripFileComments(rel, raw);
     fileTextCache.set(rel, res);
     return res;

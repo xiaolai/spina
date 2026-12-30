@@ -110,10 +110,11 @@ function collectWorkingTreeChanges(repoRoot, gitPrefix, env) {
   return { ok: true, files, error: null };
 }
 
-function listManagedGeneratedPaths(repoRoot, config, headSha, useWorkingTree, env) {
+function listManagedGeneratedPaths(repoRoot, config, headSha, useWorkingTree, env, ctx = null) {
   if (useWorkingTree) {
     try {
-      const bundle = buildAllArtifacts(repoRoot, config);
+      const bundle = ctx?.bundle ?? buildAllArtifacts(repoRoot, config);
+      if (ctx && !ctx.bundle) ctx.bundle = bundle;
       return [...new Set(bundle.outputs.map((o) => o.relPath))].sort(cmpCodeUnit);
     } catch {}
     const lockRel = lockFileRel(config);
@@ -261,7 +262,7 @@ function matchPlatformRoots(rel, config) {
   return hits;
 }
 
-export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = false, configPath = null } = {}) {
+export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = false, configPath = null, _ctx = null } = {}) {
   const env = cleanGitEnv();
   const baseRes = resolveCommit(repoRoot, base, '--base', env);
   if (!baseRes.ok) {
@@ -290,7 +291,9 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     };
   }
 
-  const cfgRes = loadConfigForImpact(repoRoot, headRes.sha, includeWorkingTree, env, configPath);
+  const cfgRes = (includeWorkingTree && _ctx?.config)
+    ? { ok: true, config: _ctx.config, useWorkingTree: true, errors: [] }
+    : loadConfigForImpact(repoRoot, headRes.sha, includeWorkingTree, env, configPath);
   if (!cfgRes.ok) {
     return {
       ok: false,
@@ -315,7 +318,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     return {
       ok: false,
       errors: [`git rev-parse --show-prefix failed: ${err.message}`],
-      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env),
+      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env, _ctx),
       changed_files: [],
       changed_domains: [],
       abi_classification: 'ABI_UNCHANGED',
@@ -333,7 +336,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     return {
       ok: false,
       errors: [`git diff failed: ${err.message}`],
-      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env),
+      managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env, _ctx),
       changed_files: [],
       changed_domains: [],
       abi_classification: 'ABI_UNCHANGED',
@@ -351,7 +354,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       return {
         ok: false,
         errors: [wt.error],
-        managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env),
+        managed_generated_paths: listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env, _ctx),
         changed_files: [],
         changed_domains: [],
         abi_classification: 'ABI_UNCHANGED',
@@ -362,7 +365,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     for (const f of wt.files) changedSet.add(f);
   }
   const changedFiles = [...changedSet].sort(cmpCodeUnit);
-  const managedGeneratedPaths = listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env);
+  const managedGeneratedPaths = listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env, _ctx);
   const managedSet = new Set(managedGeneratedPaths);
   const managedDirs = managedOutputDirs(config);
   const varianceRef = loadVarianceReferencedFiles(repoRoot, headRes.sha, useWorkingTree, env, config);
