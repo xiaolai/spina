@@ -729,7 +729,7 @@ function stripPlaceholdersForLeakCheck(str) {
 }
 
 function isUntranslatedEnglishLeak(loc, key, baseVal, locVal, appName, allowlist) {
-  if (key === 'app.title' || allowlistMatches(key, allowlist)) return false;
+  if (key === 'app.title' || key === 'app.name' || key === 'appName' || allowlistMatches(key, allowlist)) return false;
   const baseLang = loc.toLowerCase().split('-')[0];
   if (baseLang === 'en') return false;
   if (appName && locVal.trim() === appName) return false;
@@ -850,14 +850,16 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
     }
   }
 
-  // 2. RTL / bidi control balance + untranslated-EN leak guard.
+  const enforceUntranslated = Boolean(config?._hasUntranslatedAllowlist) || placeholderStyle === 'named';
+  const recordLeak = (msg) => { if (enforceUntranslated) errors.push(msg); else warnings.push(msg); };
+  // 2. RTL / bidi control balance + untranslated-EN leak guard (strict when opted into untranslated_allowlist or named mode; warnings on legacy 0.5.x/0.6.x).
   for (const loc of locales) {
     for (const k of keys) {
       const entry = dicts[loc][k];
       const bidiErr = hasUnbalancedBidi(entry.value);
       if (bidiErr) errors.push(`INV_I18N_PARITY: ${loc}.json key "${k}" has ${bidiErr}`);
       if (isUntranslatedEnglishLeak(loc, k, dicts[SOURCE_LOCALE][k].value, entry.value, config.app_name, allowlist)) {
-        errors.push(`INV_I18N_PARITY: ${loc}.json key "${k}" appears untranslated from English (${JSON.stringify(entry.value)})`);
+        recordLeak(`INV_I18N_PARITY: ${loc}.json key "${k}" appears untranslated from English (${JSON.stringify(entry.value)})`);
       }
       if (entry.plural) {
         for (const pk of Object.keys(entry.plural).sort(cmpCodeUnit)) {
@@ -866,7 +868,7 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
           const refEn = dicts[SOURCE_LOCALE][k].plural?.[pk] ?? dicts[SOURCE_LOCALE][k].plural?.other ?? '';
           if (refEn && isUntranslatedEnglishLeak(loc, `${k}.plural.${pk}`, refEn, entry.plural[pk], config.app_name, allowlist)
             && !allowlistMatches(k, allowlist)) {
-            errors.push(`INV_I18N_PARITY: ${loc}.json key "${k}.plural.${pk}" appears untranslated from English (${JSON.stringify(entry.plural[pk])})`);
+            recordLeak(`INV_I18N_PARITY: ${loc}.json key "${k}.plural.${pk}" appears untranslated from English (${JSON.stringify(entry.plural[pk])})`);
           }
         }
       }

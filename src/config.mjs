@@ -407,6 +407,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const targetsRaw = hasTargetsSec ? raw.targets : {};
   const hasI18nSec = Object.hasOwn(raw, 'i18n') && raw.i18n && typeof raw.i18n === 'object' && !Array.isArray(raw.i18n);
   const i18nRaw = hasI18nSec ? raw.i18n : {};
+  const hasUntranslatedAllowlist = hasI18nSec && Object.hasOwn(i18nRaw, 'untranslated_allowlist');
   const resolvedI18n = {
     go_embed: false,
     placeholder_style: 'printf',
@@ -1176,6 +1177,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_hasPathsSec', { value: hasPathsSec });
   Object.defineProperty(expanded, '_hasTargetsSec', { value: hasTargetsSec });
   Object.defineProperty(expanded, '_hasI18nSec', { value: hasI18nSec });
+  Object.defineProperty(expanded, '_hasUntranslatedAllowlist', { value: hasUntranslatedAllowlist });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
@@ -1193,6 +1195,7 @@ const CONFIG_FLAG_KEYS = Object.freeze([
   '_hasPathsSec',
   '_hasTargetsSec',
   '_hasI18nSec',
+  '_hasUntranslatedAllowlist',
 ]);
 
 /** Copy non-enumerable section-presence flags onto a cloned/updated config object. */

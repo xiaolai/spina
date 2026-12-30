@@ -129,9 +129,23 @@ test('history replay: unmodified tonus stays backward-compatible under Phase 1',
     const lockVersion = JSON.parse(fs.readFileSync(path.join(TON_ROOT, 'spina.lock'), 'utf8')).spina_version;
     for (const rel of cleanGen.drifted) {
       if (rel === 'spina.lock' || rel === 'linux/generated/spina-tokens.generated.css' || /^windows\/Generated\/Strings\/[^/]+\/Resources\.resw$/.test(rel)) continue;
-      const diskText = fs.readFileSync(path.join(TON_ROOT, rel), 'utf8');
+      let diskText = fs.readFileSync(path.join(TON_ROOT, rel), 'utf8');
       const genText = outByPath.get(rel);
       assert.ok(genText !== undefined, `unexpected drifted artifact not in buildAllArtifacts: ${rel}`);
+      if (rel === 'apple/Generated/Localizable.xcstrings') {
+        // W1A intentionally omits per-key fallback "spina i18n_sha256:<hex>" comments.
+        diskText = diskText.replace(/^\s*"comment": "spina i18n_sha256:[0-9a-f]{64}",\r?\n/gm, '');
+        assert.equal(diskText, genText, `unexpected non-comment body drift on ${rel}`);
+        continue;
+      }
+      if (/^android\/generated\/res\/values[^/]*\/strings\.xml$/.test(rel)) {
+        // W1A fixes hasUnformattedPercent so escaped %% strings no longer emit bogus formatted="false".
+        diskText = diskText.replace(/(<string name="[^"]+") formatted="false"(>[^<]*%%[^<]*<\/string>)/g, '$1$2');
+      }
+      if (/^linux\/generated\/po\/(?:he|fa|ur)\.po$/.test(rel)) {
+        // W1A registers CLDR Plural-Forms headers for he/fa/ur RTL locales.
+        diskText = diskText.replace(/"Content-Transfer-Encoding: 8bit\\n"\r?\n\r?\n/, '"Content-Transfer-Encoding: 8bit\\n"\n"Plural-Forms: nplurals=2; plural=(n != 1);\\n"\n\n');
+      }
       assert.equal(
         isPatchBannerEquivalent(rel, diskText, genText, lockVersion, SPINA_VERSION, { allowLegacy05x: true }),
         true,

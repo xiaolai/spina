@@ -333,13 +333,20 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
     wf(app, 'contracts/i18n/ru.json', JSON.stringify(baseRu, null, 2) + '\n');
     assert.equal(runGen(app).ok, true);
 
-    // Untranslated-EN leak guard catches status.brand before allowlist.
+    // Legacy 0.6.0 back-compat: without [i18n] untranslated_allowlist / named mode, leaks warn without breaking check.
+    const warnRes = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(warnRes.invariants.INV_I18N_PARITY.ok, true);
+    assert.match(warnRes.invariants.INV_I18N_PARITY.warnings.join('\n'), /status\.brand.*untranslated from English/);
+
+    // Opting into [i18n] untranslated_allowlist = [] enforces hard failure on status.brand.
+    const baseToml = fs.readFileSync(path.join(app, 'spina.toml'), 'utf8');
+    wf(app, 'spina.toml', `${baseToml}\n[i18n]\nuntranslated_allowlist = []\n`);
     const leakRes = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
     assert.equal(leakRes.invariants.INV_I18N_PARITY.ok, false);
     assert.match(leakRes.invariants.INV_I18N_PARITY.errors.join('\n'), /status\.brand.*untranslated from English/);
 
     // Allowlisting status.brand passes cleanly and records rtl_locales = ['ar'].
-    fs.appendFileSync(path.join(app, 'spina.toml'), '\n[i18n]\nuntranslated_allowlist = ["status.brand"]\n');
+    wf(app, 'spina.toml', `${baseToml}\n[i18n]\nuntranslated_allowlist = ["status.brand"]\n`);
     const passRes = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
     assert.equal(passRes.invariants.INV_I18N_PARITY.ok, true, passRes.invariants.INV_I18N_PARITY.errors.join('\n'));
     assert.deepEqual(passRes.invariants.INV_I18N_PARITY.rtl_locales, ['ar']);
