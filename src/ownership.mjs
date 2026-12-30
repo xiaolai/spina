@@ -226,8 +226,8 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
   }
 
   const filesByPlatform = {};
-  const fileSymbols = {};
-  const filePlatformSymbols = {};
+  const fileSymbols = Object.create(null);
+  const filePlatformSymbols = Object.create(null);
   if (doc.files !== undefined) {
     if (!isPlainObject(doc.files)) {
       push('files must be an object mapping platform -> string[]');
@@ -242,12 +242,12 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
             push(`files.${plat} entry must be an explicit safe repo-relative path (optional #Symbol, no globs): ${JSON.stringify(f)}`);
           } else {
             clean.push(parsed.file);
-            if (!filePlatformSymbols[parsed.file]) filePlatformSymbols[parsed.file] = {};
+            if (!Object.hasOwn(filePlatformSymbols, parsed.file)) filePlatformSymbols[parsed.file] = Object.create(null);
             const symKey = parsed.symbol ?? '*';
-            if (!filePlatformSymbols[parsed.file][symKey]) filePlatformSymbols[parsed.file][symKey] = [];
+            if (!Object.hasOwn(filePlatformSymbols[parsed.file], symKey)) filePlatformSymbols[parsed.file][symKey] = [];
             if (!filePlatformSymbols[parsed.file][symKey].includes(plat)) filePlatformSymbols[parsed.file][symKey].push(plat);
             if (parsed.symbol) {
-              if (!fileSymbols[parsed.file]) fileSymbols[parsed.file] = [];
+              if (!Object.hasOwn(fileSymbols, parsed.file)) fileSymbols[parsed.file] = [];
               if (!fileSymbols[parsed.file].includes(parsed.symbol)) fileSymbols[parsed.file].push(parsed.symbol);
             } else {
               // Explicit whole-file entry overrides symbol narrowing for this capability.

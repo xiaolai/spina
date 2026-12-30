@@ -1152,10 +1152,12 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       let capPlats = plats;
       if (symAttr.mode === 'exact_symbol') {
         const cap = graph.capabilities.get(cid);
-        const fps = cap?.file_platform_symbols?.[rel];
-        if (fps && isPlainObject(fps)) {
+        const fps = cap?.file_platform_symbols && Object.hasOwn(cap.file_platform_symbols, rel)
+          ? cap.file_platform_symbols[rel]
+          : null;
+        if (fps && typeof fps === 'object') {
           const ownPlats = new Set();
-          if (Array.isArray(fps['*'])) {
+          if (Object.hasOwn(fps, '*') && Array.isArray(fps['*'])) {
             for (const pl of fps['*']) ownPlats.add(pl);
           }
           const touchedSyms = capAnchors

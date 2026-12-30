@@ -928,7 +928,7 @@ test('W4 audit R2 regressions: import alias cluster, per-platform symbol ownersh
     writeMinimalSchema(dir);
     const methods = (n, pfx) => Array.from({ length: n }, (_, i) => `${pfx}${i}() { return ${i}; }`).join('\n');
     wf(dir, 'web/WebStore.ts', `export class WebStore {\n${methods(15, 'base')}\n}\n`);
-    wf(dir, 'web/alias-probe.ts', `import { WebStore as Base } from './WebStore';\nexport class AliasProbe extends Base {\n${methods(12, 'ext')}\n}\n`);
+    wf(dir, 'web/alias-probe.ts', `export class AliasProbe extends Base {\n${methods(12, 'ext')}\n}\nimport { WebStore as Base } from './WebStore';\n`);
     const cfg = loadSpinaConfig(dir).config;
     const grp = scanStoreClustersV2(dir, cfg).clusters.get('web:WebStore');
     assert.equal(grp.metrics.public_methods, 27);
@@ -937,9 +937,8 @@ test('W4 audit R2 regressions: import alias cluster, per-platform symbol ownersh
     // (e) ratchetInit / ratchetStatus / ratchetTighten fail closed on unreadable v2 files
     const badDir = mkTemp('spina-w4-r2-err-');
     try {
-      wf(badDir, 'spina.toml', baseToml({ ratchetMode: 'v2', ratchetFile: 'spina.ratchet.json', platforms: ['macos'] }));
+      wf(badDir, 'spina.toml', baseToml({ ratchetMode: 'v2', platforms: ['macos'] }));
       writeMinimalSchema(badDir);
-      wf(badDir, 'spina.ratchet.json', JSON.stringify({ schema_version: 2, store_clusters: { 'apple:AStore': { public_methods: 30 } }, go_files: {} }));
       const unred = path.join(badDir, 'apple/AuthProbe.swift');
       fs.mkdirSync(path.dirname(unred), { recursive: true });
       fs.writeFileSync(unred, 'extension AStore { func x() {} }\n', { mode: 0o000 });
@@ -948,6 +947,9 @@ test('W4 audit R2 regressions: import alias cluster, per-platform symbol ownersh
         let canRead = false;
         try { fs.readFileSync(unred); canRead = true; } catch {}
         if (!canRead) {
+          assert.equal(ratchetInit(badDir).ok, false);
+          wf(badDir, 'spina.toml', baseToml({ ratchetMode: 'v2', ratchetFile: 'spina.ratchet.json', platforms: ['macos'] }));
+          wf(badDir, 'spina.ratchet.json', JSON.stringify({ schema_version: 2, store_clusters: { 'apple:AStore': { public_methods: 30 } }, go_files: {} }));
           assert.equal(ratchetStatus(badDir).ok, false);
           assert.equal(ratchetTighten(badDir).ok, false);
         }
@@ -988,10 +990,31 @@ test('W4 audit R2 regressions: import alias cluster, per-platform symbol ownersh
     fs.rmSync(dir2, { recursive: true, force: true });
   }
 
-  // (c) Wrapping binary `+` onto the next line preserves statement count
+  // (c) Wrapping binary `+` or `=` onto the next line preserves statement count
   const s1 = extractLangSymbols('a.swift', 'class S { func f() { let x = a + b } }').symbols.find((s) => s.name === 'f');
   const s2 = extractLangSymbols('a.swift', 'class S { func f() { let x = a\n  + b } }').symbols.find((s) => s.name === 'f');
+  const s3 = extractLangSymbols('a.swift', 'class S { func f() { let x\n  = a + b } }').symbols.find((s) => s.name === 'f');
   assert.equal(s1.statementCount, s2.statementCount);
+  assert.equal(s1.statementCount, s3.statementCount);
+
+  // (f) Object.prototype symbol names (`toString`, `constructor`) never crash ownership manifest validation
+  const protoDir = mkTemp('spina-w4-proto-');
+  try {
+    wf(protoDir, 'spina.toml', baseToml({ ownership: true, platforms: ['web'] }));
+    writeMinimalSchema(protoDir);
+    wf(protoDir, 'web/WebStore.ts', 'export function toString() { return "x"; }\nexport function constructor() {}\n');
+    wf(protoDir, 'contracts/capabilities/PROTO.json', JSON.stringify({
+      schema_version: 1,
+      id: 'PROTO',
+      title: 'Prototype symbol names',
+      applicable_platforms: ['web'],
+      files: { web: ['web/WebStore.ts#toString', 'web/WebStore.ts#constructor'] },
+    }, null, 2));
+    const g = buildOwnershipGraph(protoDir, loadSpinaConfig(protoDir).config);
+    assert.equal(g.ok, true, g.errors.join('; '));
+  } finally {
+    fs.rmSync(protoDir, { recursive: true, force: true });
+  }
 
   // (d) Private C# method with return type between `private` and method name stays non-exported
   const cs = extractLangSymbols('a.cs', 'public class VaultStore { private async Task<bool> ApplySnapshot() { return true; } public void Open() {} }');

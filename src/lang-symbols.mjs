@@ -286,7 +286,7 @@ const CONTINUATION_PREV = new Set([
   '==', '!=', '<', '>', '<=', '>=', '&', '|', '^', '!', '~', '(', '[', '{',
 ]);
 const CONTINUATION_NEXT = new Set([
-  '.', ',', '+', '/', '%', '->', '=>', '&&', '||', '??', '?:', '::', '==', '!=', '<=', '>=', '?', ':',
+  '.', ',', '=', '+', '/', '%', '->', '=>', '&&', '||', '??', '?:', '::', '==', '!=', '<=', '>=', '?', ':',
   ')', ']', '}', 'else', 'catch', 'finally',
 ]);
 const CONTROL_HEADER_ONLY = new Set(['else', 'do', 'try', 'repeat', 'finally']);
@@ -1512,19 +1512,23 @@ function extractTsSymbols(rel, rawSrc, lang) {
   collectRuntimeCalls(sf);
 
   const importAliases = new Map();
+  // Pre-pass so hoisted imports declared below a subclass still resolve aliases.
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || st.importClause?.isTypeOnly || !ts.isStringLiteral(st.moduleSpecifier)) continue;
+    const nb = st.importClause?.namedBindings;
+    if (nb && ts.isNamedImports(nb)) {
+      for (const el of nb.elements) {
+        if (!el.isTypeOnly && el.propertyName) {
+          importAliases.set(el.name.text, el.propertyName.text);
+        }
+      }
+    }
+  }
   for (const st of sf.statements) {
     if (ts.isImportDeclaration(st)) {
       if (!st.importClause?.isTypeOnly && ts.isStringLiteral(st.moduleSpecifier)) {
         imports.push(st.moduleSpecifier.text);
         remainderParts.push(hashAstNode(st));
-        const nb = st.importClause?.namedBindings;
-        if (nb && ts.isNamedImports(nb)) {
-          for (const el of nb.elements) {
-            if (!el.isTypeOnly && el.propertyName) {
-              importAliases.set(el.name.text, el.propertyName.text);
-            }
-          }
-        }
       }
       continue;
     }
