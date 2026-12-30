@@ -14,6 +14,7 @@ import { loadAdaptiveContract } from './adaptive.mjs';
 import { checkAdaptive } from './check-adaptive.mjs';
 import { buildAllArtifacts, runGen } from './gen.mjs';
 import { detectLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
+import { loadAndVerifyAbiIndex, resolveAbiIndexRel } from './abi.mjs';
 import { ratchetStatus } from './ratchet-cli.mjs';
 import { getEvidenceStatus } from './evidence.mjs';
 import { assertNoSymlinkEscape, checkAbiManifestFreshness, formatSpinaToml, inventoryRepo, sha256String } from './hash.mjs';
@@ -66,9 +67,25 @@ function inspectAbiFreshness(repoRoot, config) {
   if (config.archetype !== 'inproc' || config.core.bridge !== 'cabi-bytes') {
     return { applicable: false, status: 'NOT_APPLICABLE', verified_platforms: [], errors: [] };
   }
-  const loaded = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
+  const localAbs = path.join(repoRoot, 'generated', 'abi-verified.json');
+  const loaded = readJsonSafe(localAbs, 'generated/abi-verified.json', { allowMissing: true });
+  if (loaded.missing) {
+    const idxRel = resolveAbiIndexRel(config);
+    if (fs.existsSync(path.join(repoRoot, idxRel))) {
+      const idxRes = loadAndVerifyAbiIndex(repoRoot, config, idxRel);
+      if (!idxRes.ok) return { applicable: true, status: 'STALE', manifest_source: idxRel, verified_platforms: [], errors: idxRes.errors };
+      return {
+        applicable: true,
+        status: idxRes.verified.length > 0 ? 'PASS' : (idxRes.nativePort.length > 0 ? 'PASS' : 'UNPROVISIONED'),
+        manifest_source: idxRel,
+        verified_platforms: idxRes.verified,
+        native_port_platforms: idxRes.nativePort,
+        errors: [],
+      };
+    }
+    return { applicable: true, status: 'UNPROVISIONED', verified_platforms: [], errors: [] };
+  }
   if (!loaded.ok) return { applicable: true, status: 'FAIL', verified_platforms: [], errors: [loaded.error] };
-  if (loaded.missing) return { applicable: true, status: 'UNPROVISIONED', verified_platforms: [], errors: [] };
   const doc = loaded.value;
   let fresh;
   try {

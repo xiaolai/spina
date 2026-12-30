@@ -16,19 +16,37 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { ALL_PLATFORMS, SPINA_VERSION, contractsDirRel, lockFileRel } from './constants.mjs';
+import { ALL_SURFACES, ALLOWED_AUTHORITATIVE_LAYERS, SPINA_VERSION, contractsDirRel, lockFileRel } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
-import { verifyAbi } from './abi.mjs';
+import { loadAndVerifyAbiIndex, resolveAbiIndexRel, verifyAbi } from './abi.mjs';
 import { assertNoSymlinkEscape, hashContractsDir, sha256File, sha256String } from './hash.mjs';
 import { GATE_RECEIPT_VERDICT_NAMES, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
 import { cmpCodeUnit, isPlainObject, readJsonSafe } from './utils.mjs';
 
 export const COVERAGE_CONTRACT_REL = 'contracts/coverage.json';
+export const CAPABILITIES_LEDGER_REL = 'contracts/capabilities.json';
 export const EVIDENCE_TARGET_STATUSES = Object.freeze(['pass', 'fail', 'skipped', 'unavailable', 'inconclusive']);
 export const EVIDENCE_LEVELS = Object.freeze(['fixture', 'native']);
 
 const COVERAGE_TOP_KEYS = new Set(['schema_version', 'strict', 'capabilities', 'unsupported_platforms']);
-const CAPABILITY_KEYS = new Set(['id', 'surface', 'description', 'required', 'implemented', 'evidence_level', 'require_abi', 'scopes']);
+const CAPABILITY_KEYS = new Set([
+  'id',
+  'surface',
+  'description',
+  'required',
+  'implemented',
+  'evidence_level',
+  'require_abi',
+  'scopes',
+  'authoritative_layer',
+  'layer_files',
+  'dispatch_ops',
+  'routes',
+  'required_registry_targets',
+  'core_symbols',
+  'forbidden_shell_patterns',
+  'shell_files',
+]);
 const SCOPE_KEYS = new Set(['platform', 'variant', 'supported', 'reason', 'evidence_level', 'targets']);
 const UNSUPPORTED_PLATFORM_KEYS = new Set(['platform', 'reason']);
 
@@ -62,14 +80,25 @@ const EVIDENCE_LEVEL_RANK = Object.freeze({
   'native-verified': 3,
 });
 
-function hasEvidenceOptIn(repoRoot, config) {
-  const coverageAbs = path.join(repoRoot, `${contractsDirRel(config)}/coverage.json`);
+export function hasEvidenceOptIn(repoRoot, config) {
+  const cDir = contractsDirRel(config);
+  const coverageAbs = path.join(repoRoot, `${cDir}/coverage.json`);
+  const capabilitiesAbs = path.join(repoRoot, `${cDir}/capabilities.json`);
   let hasCoverageFile = false;
+  let hasCapabilitiesFile = false;
   try { fs.lstatSync(coverageAbs); hasCoverageFile = true; } catch {}
+  try { fs.lstatSync(capabilitiesAbs); hasCapabilitiesFile = true; } catch {}
   const explicitStrict = config?.evidence?.strict === true;
   const hasStrictKey = Boolean(config?._hasEvidenceSec && typeof config?.evidence?.strict === 'boolean');
   const hasTargets = Boolean(config?.evidence_targets && Object.keys(config.evidence_targets).length > 0);
-  return { hasCoverageFile, explicitStrict, hasStrictKey, hasTargets, optedIn: hasCoverageFile || explicitStrict || hasTargets };
+  return {
+    hasCoverageFile,
+    hasCapabilitiesFile,
+    explicitStrict,
+    hasStrictKey,
+    hasTargets,
+    optedIn: hasCoverageFile || hasCapabilitiesFile || explicitStrict || hasTargets,
+  };
 }
 
 function getGitSnapshot(repoRoot) {
@@ -137,8 +166,11 @@ export function loadAndValidateCoverage(repoRoot, config) {
     };
   }
 
-  const coverageAbs = path.join(repoRoot, `${contractsDirRel(config)}/coverage.json`);
-  if (!opt.hasCoverageFile) {
+  const cDir = contractsDirRel(config);
+  const sources = [];
+  if (opt.hasCoverageFile) sources.push({ rel: `${cDir}/coverage.json`, abs: path.join(repoRoot, `${cDir}/coverage.json`) });
+  if (opt.hasCapabilitiesFile) sources.push({ rel: `${cDir}/capabilities.json`, abs: path.join(repoRoot, `${cDir}/capabilities.json`) });
+  if (sources.length === 0) {
     const isStrict = opt.explicitStrict;
     if (isStrict) {
       return {
@@ -149,7 +181,7 @@ export function loadAndValidateCoverage(repoRoot, config) {
         capabilities: [],
         unsupportedPlatforms: [],
         referencedTargets: new Set(),
-        errors: [`INV_EVIDENCE_COVERAGE: ${COVERAGE_CONTRACT_REL} is required when [evidence] strict = true`],
+        errors: [`INV_EVIDENCE_COVERAGE: ${COVERAGE_CONTRACT_REL} or ${CAPABILITIES_LEDGER_REL} is required when [evidence] strict = true`],
       };
     }
     return {
@@ -160,59 +192,83 @@ export function loadAndValidateCoverage(repoRoot, config) {
       capabilities: [],
       unsupportedPlatforms: [],
       referencedTargets: new Set(),
-      errors: [`INV_EVIDENCE_COVERAGE: [evidence_targets.*] configured without ${COVERAGE_CONTRACT_REL} (declare coverage mapping first)`],
+      errors: [`INV_EVIDENCE_COVERAGE: [evidence_targets.*] configured without ${COVERAGE_CONTRACT_REL} or ${CAPABILITIES_LEDGER_REL} (declare coverage mapping first)`],
     };
   }
 
-  try {
-    assertNoSymlinkEscape(repoRoot, coverageAbs);
-  } catch (err) {
-    return {
-      ok: false,
-      mode: 'strict',
-      missing: false,
-      doc: null,
-      capabilities: [],
-      unsupportedPlatforms: [],
-      referencedTargets: new Set(),
-      errors: [`INV_EVIDENCE_COVERAGE: ${COVERAGE_CONTRACT_REL}: ${err.message}`],
-    };
-  }
-
-  const loaded = readJsonSafe(coverageAbs, COVERAGE_CONTRACT_REL, {
-    requireObject: true,
-    rejectDuplicateKeys: true,
-    allowMissing: false,
-  });
-  if (!loaded.ok) {
-    return {
-      ok: false,
-      mode: 'strict',
-      missing: false,
-      doc: null,
-      capabilities: [],
-      unsupportedPlatforms: [],
-      referencedTargets: new Set(),
-      errors: [`INV_EVIDENCE_COVERAGE: ${loaded.error}`],
-    };
-  }
-
-  const doc = loaded.value;
   const errors = [];
-  for (const k of Object.keys(doc)) {
-    if (!COVERAGE_TOP_KEYS.has(k)) {
-      errors.push(`INV_EVIDENCE_COVERAGE: unknown top-level key "${k}" in ${COVERAGE_CONTRACT_REL}`);
+  let doc = null;
+  let mergedStrict = null;
+  const mergedCaps = [];
+  const mergedUnsupported = [];
+  for (const src of sources) {
+    try {
+      assertNoSymlinkEscape(repoRoot, src.abs);
+    } catch (err) {
+      return {
+        ok: false,
+        mode: 'strict',
+        missing: false,
+        doc: null,
+        capabilities: [],
+        unsupportedPlatforms: [],
+        referencedTargets: new Set(),
+        errors: [`INV_EVIDENCE_COVERAGE: ${src.rel}: ${err.message}`],
+      };
     }
+    const loaded = readJsonSafe(src.abs, src.rel, {
+      requireObject: true,
+      rejectDuplicateKeys: true,
+      allowMissing: false,
+    });
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        mode: 'strict',
+        missing: false,
+        doc: null,
+        capabilities: [],
+        unsupportedPlatforms: [],
+        referencedTargets: new Set(),
+        errors: [`INV_EVIDENCE_COVERAGE: ${loaded.error}`],
+      };
+    }
+    const part = loaded.value;
+    for (const k of Object.keys(part)) {
+      if (!COVERAGE_TOP_KEYS.has(k)) {
+        errors.push(`INV_EVIDENCE_COVERAGE: unknown top-level key "${k}" in ${src.rel}`);
+      }
+    }
+    if (part.schema_version !== 1) {
+      errors.push(`INV_EVIDENCE_COVERAGE: schema_version must be 1 in ${src.rel} (got ${JSON.stringify(part.schema_version)})`);
+    }
+    if (Object.hasOwn(part, 'strict') && typeof part.strict !== 'boolean') {
+      errors.push(`INV_EVIDENCE_COVERAGE: strict must be a boolean in ${src.rel}`);
+    } else if (Object.hasOwn(part, 'strict')) {
+      if (mergedStrict !== null && mergedStrict !== part.strict) {
+        errors.push(`INV_EVIDENCE_COVERAGE: conflicting strict setting across ${sources.map((s) => s.rel).join(' and ')}`);
+      }
+      mergedStrict = part.strict;
+    }
+    if (Array.isArray(part.capabilities)) mergedCaps.push(...part.capabilities);
+    else errors.push(`INV_EVIDENCE_COVERAGE: capabilities must be an array in ${src.rel}`);
+    if (Object.hasOwn(part, 'unsupported_platforms')) {
+      if (Array.isArray(part.unsupported_platforms)) mergedUnsupported.push(...part.unsupported_platforms);
+      else errors.push(`INV_EVIDENCE_COVERAGE: unsupported_platforms must be an array in ${src.rel}`);
+    }
+    doc = part;
   }
-  if (doc.schema_version !== 1) {
-    errors.push(`INV_EVIDENCE_COVERAGE: schema_version must be 1 (got ${JSON.stringify(doc.schema_version)})`);
+  if (sources.length > 1) {
+    doc = {
+      schema_version: 1,
+      ...(mergedStrict !== null ? { strict: mergedStrict } : {}),
+      capabilities: mergedCaps,
+      unsupported_platforms: mergedUnsupported,
+    };
   }
-  if (Object.hasOwn(doc, 'strict') && typeof doc.strict !== 'boolean') {
-    errors.push(`INV_EVIDENCE_COVERAGE: strict must be a boolean in ${COVERAGE_CONTRACT_REL}`);
-  }
-  const fileStrict = Object.hasOwn(doc, 'strict') ? doc.strict : true;
-  if (opt.hasStrictKey && Object.hasOwn(doc, 'strict') && config.evidence.strict !== doc.strict) {
-    errors.push(`INV_EVIDENCE_COVERAGE: conflicting strict setting between spina.toml [evidence] (${config.evidence.strict}) and ${COVERAGE_CONTRACT_REL} (${doc.strict})`);
+  const fileStrict = mergedStrict !== null ? mergedStrict : true;
+  if (opt.hasStrictKey && mergedStrict !== null && config.evidence.strict !== mergedStrict) {
+    errors.push(`INV_EVIDENCE_COVERAGE: conflicting strict setting between spina.toml [evidence] (${config.evidence.strict}) and coverage/capabilities contract (${mergedStrict})`);
   }
   const isStrict = opt.explicitStrict || fileStrict;
   const mode = isStrict ? 'strict' : 'ratchet';
@@ -237,7 +293,7 @@ export function loadAndValidateCoverage(repoRoot, config) {
             errors.push(`INV_EVIDENCE_COVERAGE: unknown key "${k}" in unsupported_platforms[${i}]`);
           }
         }
-        if (!ALL_PLATFORMS.includes(up.platform)) {
+        if (!ALL_SURFACES.includes(up.platform)) {
           errors.push(`INV_EVIDENCE_COVERAGE: unsupported_platforms[${i}].platform invalid: ${JSON.stringify(up.platform)}`);
           continue;
         }
@@ -304,6 +360,9 @@ export function loadAndValidateCoverage(repoRoot, config) {
       if (Object.hasOwn(cap, 'require_abi') && typeof cap.require_abi !== 'boolean') {
         errors.push(`INV_EVIDENCE_COVERAGE: capability "${cap.id}" require_abi must be a boolean`);
       }
+      if (Object.hasOwn(cap, 'authoritative_layer') && !ALLOWED_AUTHORITATIVE_LAYERS.includes(cap.authoritative_layer)) {
+        errors.push(`INV_EVIDENCE_COVERAGE: capability "${cap.id}" authoritative_layer must be one of ${ALLOWED_AUTHORITATIVE_LAYERS.join(', ')}`);
+      }
       if (!EVIDENCE_LEVELS.includes(cap.evidence_level)) {
         errors.push(`INV_EVIDENCE_COVERAGE: capability "${cap.id}" evidence_level must be "fixture" or "native" (got ${JSON.stringify(cap.evidence_level)})`);
         continue;
@@ -331,7 +390,7 @@ export function loadAndValidateCoverage(repoRoot, config) {
             errors.push(`INV_EVIDENCE_COVERAGE: unknown key "${k}" in capability "${cap.id}" scopes[${j}]`);
           }
         }
-        if (!ALL_PLATFORMS.includes(sc.platform)) {
+        if (!ALL_SURFACES.includes(sc.platform)) {
           errors.push(`INV_EVIDENCE_COVERAGE: capability "${cap.id}" scopes[${j}] has invalid platform ${JSON.stringify(sc.platform)}`);
           continue;
         }
@@ -539,6 +598,34 @@ export function inspectEvidenceAbi(repoRoot, config, platform, { required = fals
     }
   }
   if (st === null) {
+    const idxRel = resolveAbiIndexRel(config);
+    const idxAbs = path.join(repoRoot, idxRel);
+    let idxExists = false;
+    try { fs.lstatSync(idxAbs); idxExists = true; } catch {}
+    if (idxExists) {
+      const idxRes = loadAndVerifyAbiIndex(repoRoot, config, idxRel);
+      if (!idxRes.ok) {
+        return { ok: false, status: 'fail', digest: null, error: `unverified ABI index (${idxRel}): ${idxRes.errors.join('; ')}` };
+      }
+      const platformExempt = (platform === 'linux' && (config.targets?.linux ?? 'rust') === 'none')
+        || idxRes.nativePort.includes(platform)
+        || config.abi?.platform_modes?.[platform] === 'native_port'
+        || config.abi?.platform_modes?.[platform] === 'none';
+      if (!platformExempt && !idxRes.verified.includes(platform)) {
+        return { ok: false, status: 'fail', digest: null, error: `incomplete ABI index (${idxRel} missing verified ABI entry for platform "${platform}")` };
+      }
+      const digest = canonicalJsonDigest({
+        manifest_sha256: sha256File(idxAbs),
+        manifest_source: idxRel,
+        manifest_version: 2,
+        abi_version: idxRes.doc.abi_version,
+        abi_sha256: idxRes.fresh.abi_sha256,
+        schema_sha256: idxRes.fresh.schema_sha256,
+        abi_surface_sha256: idxRes.fresh.abi_surface_sha256,
+        platforms: idxRes.doc.platforms,
+      });
+      return { ok: true, status: 'verified', digest, error: null };
+    }
     if (required) {
       return { ok: false, status: 'unavailable', digest: null, error: 'required generated/abi-verified.json is missing' };
     }
@@ -660,7 +747,7 @@ function isValidReceiptEnvelope(doc) {
   const keys = Object.keys(doc);
   if (!keys.every((k) => RECEIPT_ENVELOPE_ALLOWED_KEYS.has(k))) return false;
   if (!RECEIPT_ENVELOPE_REQ_KEYS.every((k) => Object.hasOwn(doc, k))) return false;
-  if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'release')) return false;
+  if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'pr' && doc.mode !== 'release')) return false;
   if (typeof doc.dirty !== 'boolean' || typeof doc.invariant_fail !== 'boolean') return false;
   if (typeof doc.spina_version !== 'string' || !GATE_RECEIPT_VERDICT_NAMES.includes(doc.verdict)) return false;
   if (!isPlainObject(doc.cell_counts) || !Array.isArray(doc.unprovisioned_cells)) return false;

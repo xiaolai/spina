@@ -21,6 +21,9 @@ export const ALL_PLATFORMS = Object.freeze([
   'tui',
 ]);
 
+export const EXTRA_SURFACES = Object.freeze(['browser-mv3', 'cli']);
+export const ALL_SURFACES = Object.freeze([...ALL_PLATFORMS, ...EXTRA_SURFACES]);
+
 export const DEFAULT_PLATFORMS = Object.freeze(['macos', 'ios', 'android', 'web']);
 
 export const ALLOWED_MODALITIES = Object.freeze(['gui', 'web', 'tui', 'headless']);
@@ -33,6 +36,8 @@ export const DEFAULT_PLATFORM_MODALITY = Object.freeze({
   linux: 'gui',
   web: 'web',
   tui: 'tui',
+  'browser-mv3': 'web',
+  cli: 'headless',
 });
 
 /** Opt-in UI/UX bookkeeping enums & defaults (Universal UI/UX Bookkeeping RFC v1.0). */
@@ -122,6 +127,9 @@ export const RECEIPT_STATUSES = Object.freeze([
 
 export const ALLOWED_ARCHETYPES = Object.freeze(['inproc', 'daemon']);
 export const ALLOWED_BRIDGES = Object.freeze(['cabi-bytes', 'uniffi']);
+export const ALLOWED_ABI_PLATFORM_MODES = Object.freeze(['cabi-bytes', 'uniffi', 'native_port', 'none']);
+export const ALLOWED_AUTHORITATIVE_LAYERS = Object.freeze(['core', 'kernel', 'shell']);
+export const ALLOWED_CHECK_MODES = Object.freeze(['dev', 'pr', 'release']);
 export const ALLOWED_TRANSPORTS = Object.freeze(['loopback-http', 'uds']);
 export const ALLOWED_TIMELINE_DIFFS = Object.freeze(['none', 'vector-diff']);
 export const ALLOWED_TOKENS = Object.freeze(['dtcg', 'dtcg-extended', 'none']);
@@ -302,6 +310,10 @@ export const DEFAULT_CONFIG_REL = 'spina.toml';
 export const DOT_SPINA_CONFIG_REL = '.spina/spina.toml';
 export const DEFAULT_CONTRACTS_DIR = 'contracts';
 export const DEFAULT_LOCK_FILE = 'spina.lock';
+export const DEFAULT_ABI_INDEX_REL = 'contracts/abi-index.json';
+export const DEFAULT_DISPATCH_OPS_REL = 'contracts/dispatch_ops.json';
+export const DEFAULT_CAPABILITIES_LEDGER_REL = 'contracts/capabilities.json';
+export const DEFAULT_RUNTIME_FLOORS_REL = 'contracts/runtime-floors.json';
 export const ROOT_ALLOWED_DOC_SYMLINKS = Object.freeze(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
 
 export function resolvePaths(config) {

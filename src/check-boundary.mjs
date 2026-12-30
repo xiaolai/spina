@@ -333,8 +333,8 @@ function checkMacosTccBoundary(repoRoot, config, allFiles, errors, p) {
 
 function checkPrebuiltAndFastLoop(repoRoot, config, mode, errors) {
   const localCore = String(process.env.SPINA_LOCAL_CORE ?? '').trim().toLowerCase();
-  if (mode === 'release' && (localCore === '1' || localCore === 'true' || localCore === 'yes')) {
-    errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: SPINA_LOCAL_CORE=1 is strictly forbidden in --mode release');
+  if ((mode === 'release' || mode === 'pr') && (localCore === '1' || localCore === 'true' || localCore === 'yes')) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: SPINA_LOCAL_CORE=1 is strictly forbidden in --mode ${mode}`);
   }
   const lockRel = lockFileRel(config);
   const lockLoaded = readJsonSafe(path.join(repoRoot, lockRel), lockRel, { allowMissing: true });
@@ -474,8 +474,8 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     return;
   }
   if (!fs.existsSync(resolved)) {
-    if (mode === 'release') {
-      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): external leak_patterns_ref missing in release mode: ${resolved}`);
+    if (mode === 'release' || mode === 'pr') {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): external leak_patterns_ref missing in ${mode} mode: ${resolved}`);
     } else {
       warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): UNPROVISIONED — external leak_patterns_ref missing: ${resolved}`);
       unprovisionedChecks.push({ axis: 'guard_dependency', row: 'secret_patterns_json', col: 'secret-scan', missing_toolchain: resolved });

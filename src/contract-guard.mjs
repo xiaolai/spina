@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   ALL_PLATFORMS,
+  ALL_SURFACES,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   contractsDirRel,
   isManagedOutputPath,
@@ -225,7 +226,7 @@ function isScopedVariancePath(filePath, platform, p) {
     const allowedPrefixes = [`${p.apple}/`, ...(p.apple === 'apple' ? ['ios/'] : [])];
     return allowedPrefixes.some((pf) => filePath.startsWith(pf));
   }
-  return filePath.startsWith(`${p[platform]}/`);
+  return filePath.startsWith(`${p[platform] ?? platform}/`);
 }
 
 function loadVariancesDoc(repoRoot, gitRef, env, config = null) {
@@ -332,7 +333,7 @@ export function checkVariances(repoRoot, config, { today = null, gitRef = null }
         seenIds.add(entry.id);
       }
       const platformValid = typeof entry.platform === 'string'
-        && ALL_PLATFORMS.includes(entry.platform)
+        && ALL_SURFACES.includes(entry.platform)
         && Array.isArray(config?.platforms)
         && config.platforms.includes(entry.platform);
       if (!platformValid) {
@@ -1332,7 +1333,7 @@ function artifactPlatforms(rel, p) {
 
 /** Invariant INV_CONTRACT_CONSUMPTION: static runtime reference proof for configured renderers. */
 export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = null, lockObj = null } = {}) {
-  const configured = ALL_PLATFORMS.filter((pl) => typeof config?.renderers?.[pl]?.consumption_check === 'string');
+  const configured = ALL_SURFACES.filter((pl) => typeof config?.renderers?.[pl]?.consumption_check === 'string');
   if (configured.length === 0) {
     return {
       invariant: 'INV_CONTRACT_CONSUMPTION',
@@ -1345,7 +1346,7 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       errors: [],
     };
   }
-  const modeNum = mode === 'release' ? 1 : 0;
+  const modeNum = mode === 'dev' ? 0 : 1;
   let lock = lockObj;
   if (!lock) {
     const lockRel = lockFileRel(config);
@@ -1693,12 +1694,12 @@ function loadConfigAtRef(repoRoot, ref, env, { required = false, configPath = nu
     : { ok: true, missing: true, config: null, errors: [] };
 }
 
-/** `spina gate diff --base <ref> [--head <ref>] [--mode dev|release]`. */
+/** `spina gate diff --base <ref> [--head <ref>] [--mode dev|pr|release]`. */
 export function runGateDiff(repoRoot, { base, head = 'HEAD', mode = 'dev', today = null, configPath = null } = {}) {
   const warnings = [];
   const errors = [];
-  if (mode !== 'dev' && mode !== 'release') {
-    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, mode, warnings, errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`] };
+  if (mode !== 'dev' && mode !== 'pr' && mode !== 'release') {
+    return { ok: false, verdict: 'FAIL_UNCONTRACTED_UI_DIFF', verdict_code: 4, mode, warnings, errors: [`Invalid --mode "${mode}" (expected "dev", "pr", or "release")`] };
   }
   const env = cleanGitEnv();
   const baseRes = resolveCommit(repoRoot, base, '--base', env);

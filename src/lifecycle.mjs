@@ -212,7 +212,7 @@ export function buildGateReceipt({
   mode = 'dev',
   checkResult,
 }) {
-  const modeNum = mode === 'release' ? 1 : 0;
+  const modeNum = mode === 'dev' ? 0 : 1;
   const counts = checkResult?.cell_matrix?.counts ?? { total: 0, pass: 0, fail: 0, not_applicable: 0, unprovisioned: 0 };
   const invariantFail = Object.values(checkResult?.invariants ?? {}).some((v) => !v?.ok);
   const cellFailCount = counts.fail ?? 0;

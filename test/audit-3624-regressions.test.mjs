@@ -510,12 +510,13 @@ test('P1-6: spina abi verify --require <csv> passes on verified partial manifest
     assert.equal(base.status, 0, base.stdout);
     assert.deepEqual(JSON.parse(base.stdout).verified, ['web']);
 
-    // --require web passes; --require web,macos fails specifically citing macos.
+    // --require web passes; --require web,macos fails with exit code 3 (unprovisioned) citing macos.
     assert.equal(runCli(['abi', 'verify', '--require', 'web', '--dir', root, '--json'], root).status, 0);
     const fail = runCli(['abi', 'verify', '--require', 'web,macos', '--dir', root, '--json'], root);
-    assert.equal(fail.status, 1);
+    assert.equal(fail.status, 3);
     const parsed = JSON.parse(fail.stdout);
     assert.equal(parsed.ok, false);
+    assert.equal(parsed.exit_code, 3);
     assert.ok(parsed.errors.some((e) => e.includes('Required platform "macos" is not ABI-verified')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

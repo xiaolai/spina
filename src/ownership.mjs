@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ALL_PLATFORMS,
+  ALL_SURFACES,
   DEFAULT_PLATFORM_MODALITY,
   contractsDirRel,
   isManagedOutputPath,
@@ -221,7 +222,7 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
     push('applicable_platforms must be a non-empty array');
   } else {
     for (const pl of doc.applicable_platforms) {
-      if (!ALL_PLATFORMS.includes(pl)) push(`unknown platform "${pl}" in applicable_platforms`);
+      if (!ALL_SURFACES.includes(pl)) push(`unknown platform "${pl}" in applicable_platforms`);
     }
   }
 
@@ -233,7 +234,7 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
       push('files must be an object mapping platform -> string[]');
     } else {
       for (const [plat, list] of Object.entries(doc.files)) {
-        if (!ALL_PLATFORMS.includes(plat)) { push(`unknown platform "${plat}" in files`); continue; }
+        if (!ALL_SURFACES.includes(plat)) { push(`unknown platform "${plat}" in files`); continue; }
         if (!Array.isArray(list)) { push(`files.${plat} must be an array of paths`); continue; }
         const clean = [];
         for (const f of list) {
@@ -282,7 +283,7 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
     tier,
     title: typeof doc.title === 'string' ? doc.title.trim() : doc.id,
     applicable_platforms: Array.isArray(doc.applicable_platforms)
-      ? [...new Set(doc.applicable_platforms.filter((p) => ALL_PLATFORMS.includes(p)))]
+      ? [...new Set(doc.applicable_platforms.filter((p) => ALL_SURFACES.includes(p)))]
       : [],
     modality_exemptions: modalityExemptions,
     spec_refs: specRefs,

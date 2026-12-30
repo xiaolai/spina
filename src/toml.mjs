@@ -87,7 +87,8 @@ function parseValue(raw, lineNo) {
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const DOTTED_TABLE_PARENTS = new Set(['renderers', 'evidence_targets']);
+const DOTTED_TABLE_PARENTS = new Set(['renderers', 'evidence_targets', 'abi']);
+const MIXED_DOTTED_PARENTS = new Set(['abi', 'ui_spec']);
 const TRIPLE_TABLE_PARENTS = new Set(['ui_spec.compilers']);
 const SECTION_SEG_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -117,10 +118,10 @@ export function parseToml(text) {
           if (!DOTTED_TABLE_PARENTS.has(parent)) {
             throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
           }
-          if (Object.hasOwn(root, parent) && !implicitParents.has(parent)) {
+          if (Object.hasOwn(root, parent) && !implicitParents.has(parent) && !(MIXED_DOTTED_PARENTS.has(parent) && explicitTables.has(parent))) {
             throw new Error(`Duplicate or colliding TOML section header on line ${lineNo}: [${name}]`);
           }
-          if (!implicitParents.has(parent)) {
+          if (!implicitParents.has(parent) && !explicitTables.has(parent)) {
             root[parent] = Object.create(null);
             implicitParents.add(parent);
           }
@@ -168,8 +169,8 @@ export function parseToml(text) {
         throw new Error(`Invalid TOML section header on line ${lineNo}: [${name}]`);
       }
       if (Object.hasOwn(root, name)) {
-        // Allow an explicit [ui_spec] after implicit [ui_spec.compilers.<id>] only once.
-        if (name === 'ui_spec' && implicitParents.has(name) && !explicitTables.has(name)) {
+        // Allow an explicit [ui_spec] or [abi] after its dotted subtable only once.
+        if (MIXED_DOTTED_PARENTS.has(name) && implicitParents.has(name) && !explicitTables.has(name)) {
           implicitParents.delete(name);
           explicitTables.add(name);
           target = root[name];

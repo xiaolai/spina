@@ -59,7 +59,10 @@ export const CHECK_EXPLAIN = Object.freeze({
   INV_VARIANCE_HONESTY: 'Fix contracts/variances.json (strict schema, non-wildcard existing platform-scoped files, unique id, valid unexpired review_by when permanent=false).',
   INV_CONTRACT_CONSUMPTION: 'Consume generated artifacts from non-test platform code or update [renderers.<platform>] consumption_check (release fails closed on unprovisioned or 0 refs).',
   INV_I18N_PARITY: 'Fix i18n placeholder multisets, CLDR plurals, RTL bidi balance, untranslated English leaks (or add to [i18n] untranslated_allowlist), locale folders, bundle wiring, or xcstrings lint errors.',
-  INV_EVIDENCE_COVERAGE: 'Define [evidence_targets.<id>] in spina.toml and contracts/coverage.json, then run "spina gate run --mode release" (or supply exact-input --evidence-receipts).',
+  INV_DISPATCH_OPS_PARITY: 'Wire unwrapped or unused dispatch ops declared in contracts/dispatch_ops.json into non-test platform callers.',
+  INV_RUNTIME_FLOORS: 'Bump platform manifest minimum versions to satisfy active API floors declared in contracts/runtime-floors.json.',
+  INV_ARCH_BOUNDARIES: 'Enforce authoritative_layer (core/kernel/shell) ownership and register every declared route in all required_registry_targets.',
+  INV_EVIDENCE_COVERAGE: 'Define [evidence_targets.<id>] in spina.toml and contracts/coverage.json or contracts/capabilities.json, then run "spina gate run --mode release" (or supply exact-input --evidence-receipts).',
   INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
 });
 
@@ -129,8 +132,8 @@ function writeSnapshotAtomic(outPath, content, { repoRoot = null, requireInsideR
  * Does not mutate `repoRoot`.
  */
 export function buildReviewSnapshot(repoRoot, { mode = 'dev', configPath = null } = {}) {
-  if (mode !== 'dev' && mode !== 'release') {
-    return { ok: false, errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`], snapshot: null };
+  if (mode !== 'dev' && mode !== 'pr' && mode !== 'release') {
+    return { ok: false, errors: [`Invalid --mode "${mode}" (expected "dev", "pr", or "release")`], snapshot: null };
   }
   let config, snapshot;
   try {

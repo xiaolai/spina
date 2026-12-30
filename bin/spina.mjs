@@ -99,8 +99,8 @@ const COMMANDS = {
   },
   abi: {
     sub: {
-      build: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--platforms': 'platforms' }, positional: 'none' },
-      verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--require': 'require' }, positional: 'none' },
+      build: { flags: { '--json': 'json', '--emit-index': 'emitIndex' }, values: { '--dir': 'dir', '--config': 'config', '--platforms': 'platforms', '--index': 'index' }, positional: 'none' },
+      verify: { flags: { '--json': 'json', '--strict-platforms': 'strictPlatforms' }, values: { '--dir': 'dir', '--config': 'config', '--require': 'require', '--index': 'index' }, positional: 'none' },
     },
   },
   evidence: {
@@ -126,7 +126,7 @@ Usage:
                     [--with-hooks] [--dry-run] [--json]
   spina adopt [--dir <p>] [--dry-run | --write] [--json]
   spina gen [--check] [--dry-run] [--dir <p>] [--config <p>] [--json]
-  spina check [--mode dev|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--config <p>] [--json]
+  spina check [--mode dev|pr|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--config <p>] [--json]
   spina ownership [--mode dev|release] [--dir <p>] [--config <p>] [--json]
   spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--config <p>] [--json]
   spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--config <p>] [--json]
@@ -143,11 +143,11 @@ Usage:
   spina upgrade [--check] [--dry-run] [--pin] [--dir <p>] [--json]
   spina doctor [--dir <p>] [--json]
   spina status [--dir <p>] [--json]
-  spina gate run [--mode dev|release] [--base <ref>] [--head <ref>] [--run-renderers] [--run-evidence] [--renderer-receipts <file>] [--evidence-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
+  spina gate run [--mode dev|pr|release] [--base <ref>] [--head <ref>] [--run-renderers] [--run-evidence] [--renderer-receipts <file>] [--evidence-receipts <file>] [--receipt <file>] | diff --base <ref> [--head <ref>] [--mode dev|pr|release] | install-hooks [--pre-commit] [--pre-push] | init-ci [--provider github|legion]
   spina ledger [--limit <N>] [--dir <p>] [--json]
   spina evidence status [--evidence-receipts <file>] [--dir <p>] [--json]
-  spina abi build [--platforms <csv>] | verify [--require <csv>] [--dir <p>] [--json]
-  spina review-snapshot [--mode dev|release] [--dir <p>] [--out <file>] [--open] [--json]
+  spina abi build [--platforms <csv>] [--emit-index] [--index <file>] | verify [--require <csv>] [--strict-platforms] [--index <file>] [--dir <p>] [--json]
+  spina review-snapshot [--mode dev|pr|release] [--dir <p>] [--out <file>] [--open] [--json]
   spina --version | -v  |  spina --help | -h`);
 }
 
@@ -626,20 +626,23 @@ function main() {
   }
   if (fullCmd === 'abi build') {
     const platforms = opts.platforms ? opts.platforms.split(',').map((s) => s.trim()).filter(Boolean) : null;
-    const res = buildAbi(dir, { platforms, configPath });
-    emit(fullCmd, opts, res, () => console.log(`OK abi build [${res.built.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] -> ${res.manifest_path}`));
+    const res = buildAbi(dir, { platforms, emitIndex: Boolean(opts.emitIndex), indexPath: opts.index ?? null, configPath });
+    emit(fullCmd, opts, res, () => console.log(`OK abi build [${res.built.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] -> ${res.manifest_path}${res.index_path ? ` (+ ${res.index_path})` : ''}`));
     return;
   }
   if (fullCmd === 'abi verify') {
     const requirePlatforms = opts.require ? opts.require.split(',').map((s) => s.trim()).filter(Boolean) : null;
-    const res = verifyAbi(dir, { requirePlatforms, configPath });
-    emit(fullCmd, opts, res, () => console.log(`OK abi verify [${res.verified.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}]`));
+    const res = verifyAbi(dir, { requirePlatforms, strictPlatforms: Boolean(opts.strictPlatforms), indexPath: opts.index ?? null, configPath });
+    if (opts.json) console.log(JSON.stringify(jsonEnvelope(fullCmd, res.ok, res), null, 2));
+    else if (!res.ok) (res.errors ?? []).forEach((e) => console.error(`ERR ${e}`));
+    else console.log(`OK abi verify [${res.verified.join(', ')}]${res.native_port_platforms?.length ? ` native_port=[${res.native_port_platforms.join(', ')}]` : ''} unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] (${res.manifest_source})`);
+    process.exitCode = res.exit_code ?? (res.ok ? 0 : 1);
     return;
   }
   if (fullCmd === 'review-snapshot') {
     const mode = opts.mode ?? 'dev';
-    if (mode !== 'dev' && mode !== 'release') {
-      failUsage(`Invalid --mode "${mode}" (expected "dev" or "release")`, opts.json);
+    if (mode !== 'dev' && mode !== 'pr' && mode !== 'release') {
+      failUsage(`Invalid --mode "${mode}" (expected "dev", "pr", or "release")`, opts.json);
       return;
     }
     const res = runReviewSnapshot(dir, { mode, outPath: opts.out ?? null, open: Boolean(opts.open), configPath });

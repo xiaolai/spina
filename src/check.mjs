@@ -18,7 +18,8 @@ import { runImpact } from './impact.mjs';
 import { runEvidence } from './evidence.mjs';
 import { buildOwnershipGraph, checkOwnership } from './ownership.mjs';
 import { checkJournalAppendOnly, checkNoFakeWaiver, checkUiChangeAccounted } from './journal.mjs';
-import { checkHermeticGate, checkProofDiffBounded } from './proof-shards.mjs';
+import { checkProofDiffBounded, checkHermeticGate } from './proof-shards.mjs';
+import { checkArchBoundaries, checkDispatchOps, checkRuntimeFloors } from './runtime-guards.mjs';
 import { runClassify } from './classify.mjs';
 
 export const ALL_INVARIANT_IDS = Object.freeze([
@@ -31,6 +32,9 @@ export const ALL_INVARIANT_IDS = Object.freeze([
   'INV_VARIANCE_HONESTY',
   'INV_CONTRACT_CONSUMPTION',
   'INV_I18N_PARITY',
+  'INV_DISPATCH_OPS_PARITY',
+  'INV_RUNTIME_FLOORS',
+  'INV_ARCH_BOUNDARIES',
   'INV_UI_OWNERSHIP_COMPLETE',
   'INV_JOURNAL_APPEND_ONLY',
   'INV_UI_CHANGE_ACCOUNTED',
@@ -60,11 +64,11 @@ export function runCheck(repoRoot, {
   configPath = null,
   _ctx = null,
 } = {}) {
-  if (mode !== 'dev' && mode !== 'release') {
+  if (mode !== 'dev' && mode !== 'pr' && mode !== 'release') {
     return {
       ok: false,
       mode,
-      errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`],
+      errors: [`Invalid --mode "${mode}" (expected "dev", "pr", or "release")`],
       invariants: {},
       cell_matrix: null,
       coverage: null,
@@ -170,6 +174,9 @@ export function runCheck(repoRoot, {
   const variances = need('INV_VARIANCE_HONESTY') ? checkVariances(repoRoot, config) : skipResult('INV_VARIANCE_HONESTY');
   const consumption = need('INV_CONTRACT_CONSUMPTION') ? checkConsumption(repoRoot, config, { mode, inventory }) : skipResult('INV_CONTRACT_CONSUMPTION');
   const i18nParity = need('INV_I18N_PARITY') ? checkI18nParity(repoRoot, config, { mode, inventory }) : skipResult('INV_I18N_PARITY');
+  const dispatchOps = need('INV_DISPATCH_OPS_PARITY') ? checkDispatchOps(repoRoot, config, { mode, inventory }) : skipResult('INV_DISPATCH_OPS_PARITY');
+  const runtimeFloors = need('INV_RUNTIME_FLOORS') ? checkRuntimeFloors(repoRoot, config, { mode, inventory }) : skipResult('INV_RUNTIME_FLOORS');
+  const archBoundaries = need('INV_ARCH_BOUNDARIES') ? checkArchBoundaries(repoRoot, config, { mode, inventory }) : skipResult('INV_ARCH_BOUNDARIES');
 
   // Phase 1 UI/UX bookkeeping invariants (strictly opt-in via [ownership] / [journal]).
   const needOwnInv = need('INV_UI_OWNERSHIP_COMPLETE');
@@ -239,6 +246,7 @@ export function runCheck(repoRoot, {
   const hermeticEnforce = Boolean(config.proofs?.enabled)
     || Boolean(config.evidence?.strict)
     || mode === 'release'
+    || mode === 'pr'
     || Boolean(onlySet?.has('INV_HERMETIC_GATE'));
   const hermeticGateRes = need('INV_HERMETIC_GATE')
     ? checkHermeticGate(repoRoot, config, { enforce: hermeticEnforce })
@@ -262,6 +270,9 @@ export function runCheck(repoRoot, {
     INV_VARIANCE_HONESTY: variances,
     INV_CONTRACT_CONSUMPTION: consumption,
     INV_I18N_PARITY: i18nParity,
+    INV_DISPATCH_OPS_PARITY: dispatchOps,
+    INV_RUNTIME_FLOORS: runtimeFloors,
+    INV_ARCH_BOUNDARIES: archBoundaries,
   };
 
   let evidenceRes = null;

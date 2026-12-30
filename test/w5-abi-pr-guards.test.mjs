@@ -1,0 +1,532 @@
+/**
+ * W5 Comprehensive Test Suite — ABI strict-platforms & exit codes 0/2/3,
+ * committed hermetic `contracts/abi-index.json`, `native_port` & `browser-mv3`/`cli`
+ * surfaces, `contracts/dispatch_ops.json`, `contracts/capabilities.json` wired to
+ * `INV_EVIDENCE_COVERAGE`, `--mode pr`, `[runtime_floors]` (`claviger#11`),
+ * `authoritative_layer` + `required_registry_targets` (`tonus#1/#2`, route registry drop),
+ * and 0.5.x/0.6.x backward compatibility.
+ *
+ * NOTE: Zero literal secret-like token strings anywhere in this file.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ALL_PLATFORMS, ALL_SURFACES, CABI_BYTES_ABI_VERSION, CABI_BYTES_SYMBOLS } from '../src/constants.mjs';
+import { loadSpinaConfig } from '../src/config.mjs';
+import { hashAbiSurface, hashContractsDir, formatSpinaToml } from '../src/hash.mjs';
+import { initProject } from '../src/scaffold.mjs';
+import { runGen } from '../src/gen.mjs';
+import { runCheck } from '../src/check.mjs';
+import { buildAbi, verifyAbi } from '../src/abi.mjs';
+import { compareVersions, checkArchBoundaries, checkDispatchOps, checkRuntimeFloors } from '../src/runtime-guards.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BIN = path.resolve(HERE, '..', 'bin', 'spina.mjs');
+
+function mkTmp(prefix = 'spina-w5-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function wf(root, rel, content) {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content, 'utf8');
+  return abs;
+}
+
+function runCli(args, cwd) {
+  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8' });
+}
+
+function initGit(root) {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@spina.local'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Spina Test'], { cwd: root, stdio: 'ignore' });
+}
+
+function commitAll(root, msg) {
+  execFileSync('git', ['add', '-A'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', msg], { cwd: root, stdio: 'ignore' });
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+}
+
+test('W5 (1): abi verify exit codes 0/2/3, --strict-platforms, native_port mode, browser-mv3/cli surfaces, and hermetic abi-index.json', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(ALL_PLATFORMS.length, 8);
+    assert.ok(ALL_SURFACES.includes('browser-mv3'));
+    assert.ok(ALL_SURFACES.includes('cli'));
+
+    assert.equal(initProject(root, { name: 'w5abi', platforms: ['macos', 'android', 'web'] }).ok, true);
+    // Missing manifest -> exit 2
+    const miss = runCli(['abi', 'verify', '--dir', root, '--json'], root);
+    assert.equal(miss.status, 2, miss.stdout + miss.stderr);
+    assert.equal(JSON.parse(miss.stdout).exit_code, 2);
+
+    // Enable browser-mv3, cli, and mark android as native_port in spina.toml
+    const tomlPath = path.join(root, 'spina.toml');
+    const orig = fs.readFileSync(tomlPath, 'utf8');
+    fs.writeFileSync(
+      tomlPath,
+      orig.replace('platforms = ["macos", "android", "web"]', 'platforms = ["macos", "android", "web", "browser-mv3", "cli"]')
+        + '\n[abi]\nindex_file = "contracts/abi-index.json"\n\n[abi.platform_modes]\nandroid = "native_port"\n',
+    );
+    const cfgR = loadSpinaConfig(root);
+    assert.equal(cfgR.ok, true, cfgR.errors.join('; '));
+    // Round-trip formatSpinaToml preserves [abi] and [abi.platform_modes]
+    const formatted = formatSpinaToml(cfgR.config);
+    assert.match(formatted, /\[abi\]/);
+    assert.match(formatted, /index_file = "contracts\/abi-index\.json"/);
+    assert.match(formatted, /\[abi\.platform_modes\]/);
+    assert.match(formatted, /android = "native_port"/);
+    assert.equal(runGen(root).ok, true);
+
+    // Build web cdylib + emit hermetic contracts/abi-index.json
+    const built = runCli(['abi', 'build', '--platforms', 'web', '--emit-index', '--dir', root, '--json'], root);
+    assert.equal(built.status, 0, built.stdout + built.stderr);
+    const idxAbs = path.join(root, 'contracts/abi-index.json');
+    assert.ok(fs.existsSync(idxAbs));
+    const idxDoc = JSON.parse(fs.readFileSync(idxAbs, 'utf8'));
+    assert.equal(idxDoc.schema_version, 1);
+    assert.equal(idxDoc.manifest_version, 2);
+    assert.equal(idxDoc.platforms.android.mode, 'native_port');
+    assert.equal(idxDoc.platforms.web.mode, 'cabi-bytes');
+    assert.equal(Object.hasOwn(idxDoc, 'generated_at'), false);
+
+    // Ordinary verify passes (exit 0) even with macos unprovisioned; android is native_port (not unprovisioned!)
+    const okPartial = runCli(['abi', 'verify', '--dir', root, '--json'], root);
+    assert.equal(okPartial.status, 0, okPartial.stdout);
+    const pJson = JSON.parse(okPartial.stdout);
+    assert.equal(pJson.exit_code, 0);
+    assert.deepEqual(pJson.verified, ['web']);
+    assert.ok(pJson.native_port_platforms.includes('android'));
+    assert.ok(pJson.native_port_platforms.includes('browser-mv3'));
+    assert.ok(pJson.native_port_platforms.includes('cli'));
+    assert.deepEqual(pJson.unprovisioned.map((u) => u.platform), ['macos']);
+
+    // --strict-platforms fails closed with exit 3 citing macos (NOT android/browser-mv3/cli!)
+    const strictFail = runCli(['abi', 'verify', '--strict-platforms', '--dir', root, '--json'], root);
+    assert.equal(strictFail.status, 3, strictFail.stdout);
+    const sJson = JSON.parse(strictFail.stdout);
+    assert.equal(sJson.ok, false);
+    assert.equal(sJson.exit_code, 3);
+    assert.equal(sJson.status, 'UNPROVISIONED');
+    assert.deepEqual(sJson.missing_required, ['macos']);
+
+    // Remove gitignored generated/abi-verified.json -> falls back cleanly to committed hermetic contracts/abi-index.json
+    fs.rmSync(path.join(root, 'generated/abi-verified.json'));
+    const viaIdx = runCli(['abi', 'verify', '--dir', root, '--json'], root);
+    assert.equal(viaIdx.status, 0, viaIdx.stdout);
+    assert.equal(JSON.parse(viaIdx.stdout).manifest_source, 'contracts/abi-index.json');
+    assert.equal(JSON.parse(viaIdx.stdout).artifact_modes.web, 'digest_only');
+
+    // --strict-platforms on abi-index.json also returns exit 3 when macos missing
+    assert.equal(runCli(['abi', 'verify', '--strict-platforms', '--dir', root, '--json'], root).status, 3);
+
+    // Cell matrix marks android/browser-mv3/cli cabi_x_platform as NOT_APPLICABLE (not silently dropped!)
+    const chk = runCheck(root, { mode: 'dev', toolchains: { macos: true, android: true, web: true, 'browser-mv3': true, cli: true }, skipEvidence: true });
+    const cabiAndroid = chk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'android');
+    assert.equal(cabiAndroid.length, CABI_BYTES_SYMBOLS.length);
+    assert.ok(cabiAndroid.every((c) => c.status === 'NOT_APPLICABLE' && /native_port/.test(c.reason)));
+    const cabiWeb = chk.cell_matrix.cells.filter((c) => c.axis === 'cabi_x_platform' && c.col === 'web');
+    assert.ok(cabiWeb.every((c) => c.status === 'PASS'));
+
+    // Tamper stale abi-index.json -> exit 2
+    idxDoc.abi_surface_sha256 = '0'.repeat(64);
+    fs.writeFileSync(idxAbs, JSON.stringify(idxDoc, null, 2) + '\n');
+    const staleIdx = runCli(['abi', 'verify', '--dir', root, '--json'], root);
+    assert.equal(staleIdx.status, 2, staleIdx.stdout);
+
+    // Banned timestamp key in abi-index.json -> exit 2
+    const freshDomains = hashContractsDir(root, cfgR.config).domains;
+    fs.writeFileSync(idxAbs, JSON.stringify({
+      schema_version: 1,
+      manifest_version: 2,
+      abi_version: CABI_BYTES_ABI_VERSION,
+      abi_sha256: freshDomains.abi_sha256,
+      schema_sha256: freshDomains.schema_sha256,
+      abi_surface_sha256: hashAbiSurface(root, cfgR.config),
+      generated_at: '2026-12-30T00:00:00Z',
+      platforms: { android: { mode: 'native_port' } },
+    }));
+    assert.equal(runCli(['abi', 'verify', '--index', 'contracts/abi-index.json', '--dir', root, '--json'], root).status, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (1b): stale generated/abi-verified.json is NEVER masked by a valid contracts/abi-index.json', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'abimask', platforms: ['web'] }).ok, true);
+    assert.equal(buildAbi(root, { platforms: ['web'], emitIndex: true }).ok, true);
+    // Corrupt local generated/abi-verified.json while contracts/abi-index.json remains valid.
+    wf(root, 'generated/abi-verified.json', JSON.stringify({ manifest_version: 2, abi_version: 1, abi_sha256: '0'.repeat(64), schema_sha256: '0'.repeat(64), abi_surface_sha256: '0'.repeat(64), platforms: {} }));
+    const res = verifyAbi(root, { strictPlatforms: true });
+    assert.equal(res.ok, false);
+    assert.equal(res.exit_code, 2);
+    assert.equal(res.manifest_source, 'generated/abi-verified.json');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (2): contracts/dispatch_ops.json scans Swift/C#/Go wrappers vs prod callers and catches wrapped_unused + unwrapped', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'w5ops', platforms: ['macos', 'windows', 'linux'] }).ok, true);
+    wf(root, 'contracts/dispatch_ops.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      ops: [
+        { op: 'subtitle.parse', namespace: 'subtitle', owner: 'core', required_platforms: ['macos', 'windows', 'linux'] },
+        { op: 'ratings.import_gzip', namespace: 'ratings', owner: 'core', required_platforms: ['macos', 'windows', 'linux'] },
+        { op: 'watch_history.save_atomic', namespace: 'watch_history', owner: 'core', required_platforms: ['macos', 'windows', 'linux'] },
+      ],
+    }, null, 2));
+
+    // macOS Swift bridge: wraps subtitle.parse (called), ratings.import_gzip (unused), omits watch_history.save_atomic
+    wf(root, 'apple/Sources/CoreBridge.swift', [
+      'public final class CoreBridge {',
+      '  public func parseSubtitle(_ s: String) -> String {',
+      '    return spina_kernel_dispatch("subtitle.parse")',
+      '  }',
+      '  public func importRatings() {',
+      '    _ = spina_kernel_dispatch("ratings.import_gzip")',
+      '  }',
+      '  // watch_history.save_atomic mentioned only in comment',
+      '}',
+    ].join('\n'));
+    wf(root, 'apple/Sources/PlayerView.swift', 'func run(b: CoreBridge) { _ = b.parseSubtitle("x") }\n');
+    // Test file calling importRatings MUST NOT count as prod caller!
+    wf(root, 'apple/Tests/CoreBridgeTests.swift', 'func testImp(b: CoreBridge) { b.importRatings() }\n');
+
+    // Windows C# bridge: wraps & calls all 3
+    wf(root, 'windows/Services/CoreKernelService.cs', [
+      'public class CoreKernelService {',
+      '  public void ParseSub() { Dispatch("subtitle.parse"); }',
+      '  public void ImportGz() { Dispatch("ratings.import_gzip"); }',
+      '  public void SaveHist() { Dispatch("watch_history.save_atomic"); }',
+      '}',
+    ].join('\n'));
+    wf(root, 'windows/Views/MainPage.cs', 'class MainPage { void Go(CoreKernelService k) { k.ParseSub(); k.ImportGz(); k.SaveHist(); } }\n');
+
+    // Linux Go bridge: wraps subtitle.parse (called) and watch_history.save_atomic (unused)
+    wf(root, 'linux/internal/coreabi/kernel.go', [
+      'package coreabi',
+      'func (k *Kernel) ParseSubtitle() { k.Dispatch("subtitle.parse") }',
+      'func (k *Kernel) SaveHistory() { k.Dispatch("watch_history.save_atomic") }',
+    ].join('\n'));
+    wf(root, 'linux/internal/ui/view.go', 'package ui\nfunc Render(k *Kernel) { k.ParseSubtitle() }\n');
+
+    const cfg = loadSpinaConfig(root).config;
+    const devRes = checkDispatchOps(root, cfg, { mode: 'dev' });
+    assert.equal(devRes.ok, true);
+    assert.equal(devRes.platforms.macos.wrapped_ratio, '2/3');
+    assert.equal(devRes.platforms.macos.called_ratio, '1/3');
+    assert.deepEqual(devRes.platforms.macos.wrapped_unused, ['ratings.import_gzip']);
+    assert.deepEqual(devRes.platforms.macos.unwrapped, ['watch_history.save_atomic']);
+    assert.equal(devRes.platforms.windows.called_ratio, '3/3');
+    assert.equal(devRes.platforms.linux.wrapped_ratio, '2/3');
+    assert.equal(devRes.platforms.linux.called_ratio, '1/3');
+    assert.deepEqual(devRes.platforms.linux.wrapped_unused, ['watch_history.save_atomic']);
+    assert.deepEqual(devRes.platforms.linux.unwrapped, ['ratings.import_gzip']);
+
+    // In --mode pr (and strict/release), missing prod callers FAIL CLOSED!
+    const prRes = checkDispatchOps(root, cfg, { mode: 'pr' });
+    assert.equal(prRes.ok, false);
+    assert.equal(prRes.verdict, 'FAIL');
+    assert.match(prRes.errors.join('\n'), /macos.*1\/3/);
+    assert.match(prRes.errors.join('\n'), /linux.*1\/3/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (3): contracts/capabilities.json wires cleanly into INV_EVIDENCE_COVERAGE and rejects duplicate IDs with coverage.json', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'w5caps', platforms: ['web'] }).ok, true);
+    const tomlPath = path.join(root, 'spina.toml');
+    fs.appendFileSync(tomlPath, '\n[evidence_targets.web-smoke]\ncommand = "node -e \\"process.exit(0)\\""\nplatform = "web"\nscope = "fixture"\n');
+    wf(root, 'contracts/capabilities.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      capabilities: [{
+        id: 'cap.playback',
+        surface: 'player',
+        required: true,
+        implemented: true,
+        evidence_level: 'fixture',
+        authoritative_layer: 'core',
+        scopes: [{ platform: 'web', supported: true, targets: ['web-smoke'] }],
+      }],
+    }, null, 2));
+
+    const chk = runCheck(root, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(chk.coverage.counts.declared, 1);
+    assert.equal(chk.invariants.INV_EVIDENCE_COVERAGE.ok, true);
+    assert.equal(chk.invariants.INV_EVIDENCE_COVERAGE.mode, 'ratchet');
+
+    // Duplicate ID across coverage.json + capabilities.json fails closed.
+    wf(root, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      capabilities: [{
+        id: 'cap.playback',
+        required: true,
+        implemented: true,
+        evidence_level: 'fixture',
+        scopes: [{ platform: 'web', supported: true, targets: ['web-smoke'] }],
+      }],
+    }));
+    const dupChk = runCheck(root, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(dupChk.invariants.INV_EVIDENCE_COVERAGE.ok, false);
+    assert.match(dupChk.invariants.INV_EVIDENCE_COVERAGE.errors.join('\n'), /duplicate capability id/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (4): --mode pr fails closed on unexpected UNPROVISIONED cells and honors [pr].allow_unprovisioned strictly in pr (never release)', () => {
+  const root = mkTmp();
+  try {
+    initGit(root);
+    assert.equal(initProject(root, { name: 'w5pr', platforms: ['macos', 'web'] }).ok, true);
+    commitAll(root, 'init');
+
+    // No generated/abi-verified.json -> macos/web C-ABI cells are UNPROVISIONED.
+    // dev mode passes with warning; pr mode FAILS CLOSED on unexpected UNPROVISIONED!
+    const devRes = runCli(['check', '--mode', 'dev', '--dir', root, '--json'], root);
+    assert.equal(devRes.status, 0, devRes.stdout + devRes.stderr);
+    const prFail = runCli(['check', '--mode', 'pr', '--dir', root, '--json'], root);
+    assert.equal(prFail.status, 1, prFail.stdout);
+    const prJson = JSON.parse(prFail.stdout);
+    assert.equal(prJson.ok, false);
+    assert.ok(prJson.cell_matrix.counts.unexpected_unprovisioned > 0);
+    assert.match(prJson.errors.join('\n'), /INV_NO_SILENT_SKIP \(pr mode\):.*unexpected UNPROVISIONED/);
+
+    // Allow-list macos & web in [pr].allow_unprovisioned -> pr passes with UNPROVISIONED_ALLOWED,
+    // while --mode release STILL FAILS CLOSED (never honors [pr].allow_unprovisioned)!
+    fs.appendFileSync(path.join(root, 'spina.toml'), '\n[pr]\nallow_unprovisioned = ["macos", "web"]\n');
+    const cfgR = loadSpinaConfig(root);
+    assert.equal(cfgR.ok, true, cfgR.errors.join('; '));
+    assert.match(formatSpinaToml(cfgR.config), /allow_unprovisioned = \["macos", "web"\]/);
+    commitAll(root, 'allow unprov in pr');
+
+    // Set SPINA_TOOLCHAINS_OVERRIDE in pr -> forbidden!
+    const prEnvBad = spawnSync(process.execPath, [BIN, 'check', '--mode', 'pr', '--dir', root, '--json'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, SPINA_TOOLCHAINS_OVERRIDE: 'web,macos' },
+    });
+    assert.equal(prEnvBad.status, 1);
+    assert.match(prEnvBad.stdout, /forbidden in pr checks/);
+
+    const prAllowed = runCli(['check', '--mode', 'pr', '--only', 'INV_SPINA_CLEAN_GEN,INV_NO_SILENT_SKIP', '--dir', root, '--json'], root);
+    assert.equal(prAllowed.status, 0, prAllowed.stdout + prAllowed.stderr);
+    const paJson = JSON.parse(prAllowed.stdout);
+    assert.equal(paJson.cell_matrix.verdict, 'UNPROVISIONED_ALLOWED');
+    assert.equal(paJson.cell_matrix.counts.unexpected_unprovisioned, 0);
+    assert.ok(paJson.cell_matrix.counts.expected_unprovisioned > 0);
+
+    const relStillFails = runCli(['check', '--mode', 'release', '--dir', root, '--json'], root);
+    assert.equal(relStillFails.status, 1);
+    assert.match(relStillFails.stdout, /INV_NO_SILENT_SKIP \(release mode\):/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (5): [runtime_floors] catches claviger#11 Firefox MV3 documentId < 153.0 and supports plist/gradle/package-swift/toml/text', () => {
+  assert.equal(compareVersions('128.0', '153.0'), -1);
+  assert.equal(compareVersions('153.0', '153.0'), 0);
+  assert.equal(compareVersions('153.1', '153.0'), 1);
+  assert.equal(compareVersions('153.0-beta.1', '153.0'), -1);
+  assert.equal(compareVersions('invalid', '153.0'), null);
+
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'w5rf', platforms: ['web', 'macos', 'android'] }).ok, true);
+    fs.writeFileSync(
+      path.join(root, 'spina.toml'),
+      fs.readFileSync(path.join(root, 'spina.toml'), 'utf8')
+        .replace('platforms = ["macos", "android", "web"]', 'platforms = ["macos", "android", "web", "browser-mv3"]')
+        + '\n[runtime_floors]\nenabled = true\n',
+    );
+    wf(root, 'contracts/runtime-floors.json', JSON.stringify({
+      schema_version: 1,
+      rules: [
+        {
+          id: 'firefox-mv3-document-id',
+          platform: 'browser-mv3',
+          api_symbol: 'documentId',
+          scan_paths: ['extensions/mv3'],
+          manifest_file: 'extensions/mv3/manifest.json',
+          manifest_format: 'webext-gecko',
+          min_version: '153.0',
+          reason: 'claviger#11: documentId requires Firefox >= 153.0',
+        },
+        {
+          id: 'macos-swift-floor',
+          platform: 'macos',
+          always_check: true,
+          manifest_file: 'apple/Package.swift',
+          manifest_format: 'package-swift',
+          manifest_key: 'macOS',
+          min_version: '14.0',
+        },
+        {
+          id: 'android-minsdk',
+          platform: 'android',
+          always_check: true,
+          manifest_file: 'android/app/build.gradle.kts',
+          manifest_format: 'gradle',
+          manifest_key: 'minSdk',
+          min_version: '26',
+        },
+      ],
+    }, null, 2));
+
+    wf(root, 'extensions/mv3/bg.js', 'chrome.tabs.sendMessage(tabId, msg, { documentId });\n');
+    wf(root, 'extensions/mv3/manifest.json', JSON.stringify({
+      manifest_version: 3,
+      browser_specific_settings: { gecko: { strict_min_version: '128.0' } },
+    }));
+    wf(root, 'apple/Package.swift', 'let p = Package(name: "A", platforms: [.macOS(.v14)])\n');
+    wf(root, 'android/app/build.gradle.kts', 'android { defaultConfig { minSdk = 26 } }\n');
+
+    const cfg = loadSpinaConfig(root).config;
+    const bad = checkRuntimeFloors(root, cfg);
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors.join('\n'), /firefox-mv3-document-id.*128\.0.*below required floor 153\.0/);
+
+    // Comment-only mention must NOT trigger
+    wf(root, 'extensions/mv3/bg.js', '// future: documentId support\nchrome.tabs.sendMessage(tabId, msg);\n');
+    assert.equal(checkRuntimeFloors(root, cfg).ok, true);
+
+    // Real usage + bumped Gecko floor to 153.0 -> PASS
+    wf(root, 'extensions/mv3/bg.js', 'chrome.scripting.executeScript({ target: { tabId, documentIds: [frame.documentId] } });\n');
+    wf(root, 'extensions/mv3/manifest.json', JSON.stringify({
+      manifest_version: 3,
+      browser_specific_settings: { gecko: { strict_min_version: '153.0' } },
+    }));
+    const good = checkRuntimeFloors(root, cfg);
+    assert.equal(good.ok, true, good.errors.join('; '));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (6): INV_ARCH_BOUNDARIES catches tonus#2 shell bypass, tonus#1 sibling drift, and MochieIOSDeckView missing route registration', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'w5arch', platforms: ['macos', 'ios', 'web'] }).ok, true);
+    wf(root, 'contracts/routes.json', JSON.stringify({
+      schema_version: 1,
+      routes: [
+        {
+          id: 'board',
+          required_registry_targets: [
+            { platform: 'ios', file: 'apple/Apps/AppIOS/SidecarNativePaneRegistry.swift', symbol: 'SidecarNativePaneRegistry', forbid_default_fallback: true },
+          ],
+        },
+        {
+          id: 'practice_pause',
+          authoritative_layer: 'core',
+          core_symbols: ['pause_session'],
+          forbidden_shell_patterns: ['var\\s+isPaused\\s*:\\s*Bool'],
+          shell_files: ['apple/Sources/PracticeStore.swift'],
+        },
+      ],
+    }, null, 2));
+    wf(root, 'contracts/capabilities/CHORD-01.json', JSON.stringify({
+      schema_version: 1,
+      id: 'CHORD-01',
+      title: 'Chord practice sync',
+      authoritative_layer: 'core',
+      applicable_platforms: ['macos', 'web'],
+      layer_files: {
+        core: ['core/src/practice.rs'],
+      },
+      files: {
+        macos: ['apple/Sources/ChordView.swift'],
+      },
+    }, null, 2));
+    wf(root, 'core/src/practice.rs', 'pub fn other_fn() {}\n');
+    wf(root, 'apple/Sources/ChordView.swift', 'struct ChordView {}\n');
+    wf(root, 'apple/Sources/PracticeStore.swift', 'class PracticeStore { var isPaused: Bool = false }\n');
+    wf(root, 'apple/Apps/AppIOS/SidecarNativePaneRegistry.swift', [
+      'enum SidecarNativePaneRegistry {',
+      '  static func view(for tab: String) -> String {',
+      '    switch tab {',
+      '    case .settings: return "Settings"',
+      '    case .machines: return "Machines"',
+      '    default: return "Settings"',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'));
+
+    const cfg = loadSpinaConfig(root).config;
+    const bad = checkArchBoundaries(root, cfg);
+    assert.equal(bad.ok, false);
+    const errText = bad.errors.join('\n');
+    assert.match(errText, /ERR_MISSING_ROUTE_REGISTRATION.*board.*SidecarNativePaneRegistry/);
+    assert.match(errText, /forbidden silent default fallback/);
+    assert.match(errText, /core_symbol "pause_session" not found/);
+    assert.match(errText, /shell layer bypass.*PracticeStore\.swift/);
+    assert.match(errText, /missing sibling platform implementation\(s\) \[web\]/);
+
+    // Fix all 3 issues -> PASS!
+    wf(root, 'core/src/practice.rs', 'pub fn pause_session() {}\n');
+    wf(root, 'apple/Sources/PracticeStore.swift', 'class PracticeStore { func pause() { bridge.pause() } }\n');
+    wf(root, 'apple/Apps/AppIOS/SidecarNativePaneRegistry.swift', [
+      'enum SidecarNativePaneRegistry {',
+      '  static func view(for tab: Tab) -> String {',
+      '    switch tab {',
+      '    case .settings: return "Settings"',
+      '    case .machines: return "Machines"',
+      '    case .board: return "Board"',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'));
+    wf(root, 'web/src/ChordView.tsx', 'export const ChordView = () => null;\n');
+    wf(root, 'contracts/capabilities/CHORD-01.json', JSON.stringify({
+      schema_version: 1,
+      id: 'CHORD-01',
+      title: 'Chord practice sync',
+      authoritative_layer: 'core',
+      applicable_platforms: ['macos', 'web'],
+      layer_files: {
+        core: ['core/src/practice.rs'],
+      },
+      files: {
+        macos: ['apple/Sources/ChordView.swift'],
+        web: ['web/src/ChordView.tsx'],
+      },
+    }, null, 2));
+    const good = checkArchBoundaries(root, cfg);
+    assert.equal(good.ok, true, good.errors.join('; '));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('W5 (7): unmodified 0.5.x/0.6.x repos keep all 3 new W5 invariants NOT_APPLICABLE with zero regression', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'w5legacy', platforms: ['web'] }).ok, true);
+    const chk = runCheck(root, { mode: 'dev', toolchains: { web: true } });
+    assert.equal(chk.ok, true, chk.errors.join('; '));
+    assert.equal(chk.invariants.INV_DISPATCH_OPS_PARITY.verdict, 'NOT_APPLICABLE');
+    assert.equal(chk.invariants.INV_RUNTIME_FLOORS.verdict, 'NOT_APPLICABLE');
+    assert.equal(chk.invariants.INV_ARCH_BOUNDARIES.verdict, 'NOT_APPLICABLE');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

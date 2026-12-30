@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ALL_PLATFORMS,
+  ALL_SURFACES,
+  ALLOWED_ABI_PLATFORM_MODES,
   ALLOWED_ARCHETYPES,
   ALLOWED_BRIDGES,
   ALLOWED_CONSUMPTION_POLICIES,
@@ -62,6 +64,9 @@ const TOP_LEVEL_KEYS = new Set([
   'ownership',
   'journal',
   'proofs',
+  'abi',
+  'runtime_floors',
+  'pr',
   'ui_spec',
   'sla',
   'governance',
@@ -119,6 +124,17 @@ const PROOFS_KEYS = new Set([
   'max_shard_bytes',
   'max_file_bytes',
   'receipts_file',
+]);
+const ABI_KEYS = new Set([
+  'index_file',
+  'platform_modes',
+]);
+const RUNTIME_FLOORS_KEYS = new Set([
+  'enabled',
+  'contract',
+]);
+const PR_KEYS = new Set([
+  'allow_unprovisioned',
 ]);
 const UI_SPEC_KEYS = new Set([
   'dir',
@@ -231,6 +247,9 @@ function collectUnknownKeys(raw) {
     ['ownership', OWNERSHIP_KEYS],
     ['journal', JOURNAL_KEYS],
     ['proofs', PROOFS_KEYS],
+    ['abi', ABI_KEYS],
+    ['runtime_floors', RUNTIME_FLOORS_KEYS],
+    ['pr', PR_KEYS],
     ['ui_spec', UI_SPEC_KEYS],
     ['sla', SLA_KEYS],
     ['governance', GOVERNANCE_KEYS],
@@ -269,13 +288,23 @@ function collectUnknownKeys(raw) {
       }
     }
   }
+  if (Object.hasOwn(raw, 'abi') && raw.abi && typeof raw.abi === 'object' && !Array.isArray(raw.abi) && Object.hasOwn(raw.abi, 'platform_modes')) {
+    const pm = raw.abi.platform_modes;
+    if (!pm || typeof pm !== 'object' || Array.isArray(pm)) {
+      unknown.push('abi.platform_modes (must be table)');
+    } else {
+      for (const k of Object.keys(pm)) {
+        if (!ALL_SURFACES.includes(k)) unknown.push(`abi.platform_modes.${k}`);
+      }
+    }
+  }
   if (Object.hasOwn(raw, 'modality')) {
     const md = raw.modality;
     if (!md || typeof md !== 'object' || Array.isArray(md)) {
       unknown.push('modality (must be table)');
     } else {
       for (const k of Object.keys(md)) {
-        if (!ALL_PLATFORMS.includes(k)) unknown.push(`modality.${k}`);
+        if (!ALL_SURFACES.includes(k)) unknown.push(`modality.${k}`);
       }
     }
   }
@@ -285,7 +314,7 @@ function collectUnknownKeys(raw) {
       unknown.push('viewports (must be table)');
     } else {
       for (const k of Object.keys(vp)) {
-        if (!ALL_PLATFORMS.includes(k)) unknown.push(`viewports.${k}`);
+        if (!ALL_SURFACES.includes(k)) unknown.push(`viewports.${k}`);
       }
     }
   }
@@ -295,7 +324,7 @@ function collectUnknownKeys(raw) {
       unknown.push('ui_surfaces (must be table)');
     } else {
       for (const k of Object.keys(us)) {
-        if (!ALL_PLATFORMS.includes(k)) unknown.push(`ui_surfaces.${k}`);
+        if (!ALL_SURFACES.includes(k)) unknown.push(`ui_surfaces.${k}`);
       }
     }
   }
@@ -305,7 +334,7 @@ function collectUnknownKeys(raw) {
       unknown.push('renderers (must be table)');
     } else {
       for (const plat of Object.keys(rn)) {
-        if (!ALL_PLATFORMS.includes(plat)) {
+        if (!ALL_SURFACES.includes(plat)) {
           unknown.push(`renderers.${plat}`);
           continue;
         }
@@ -386,8 +415,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   }
   const platforms = Array.isArray(platformsInput) ? [...new Set(platformsInput)] : [];
   for (const p of platforms) {
-    if (!ALL_PLATFORMS.includes(p)) {
-      errors.push(`Unknown platform ${JSON.stringify(p)} (allowed: ${ALL_PLATFORMS.join(', ')})`);
+    if (!ALL_SURFACES.includes(p)) {
+      errors.push(`Unknown platform ${JSON.stringify(p)} (allowed: ${ALL_SURFACES.join(', ')})`);
     }
   }
 
@@ -414,6 +443,12 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const journalRaw = hasJournalSec ? raw.journal : {};
   const hasProofsSec = Object.hasOwn(raw, 'proofs') && raw.proofs && typeof raw.proofs === 'object' && !Array.isArray(raw.proofs);
   const proofsRaw = hasProofsSec ? raw.proofs : {};
+  const hasAbiSec = Object.hasOwn(raw, 'abi') && raw.abi && typeof raw.abi === 'object' && !Array.isArray(raw.abi);
+  const abiRaw = hasAbiSec ? raw.abi : {};
+  const hasRuntimeFloorsSec = Object.hasOwn(raw, 'runtime_floors') && raw.runtime_floors && typeof raw.runtime_floors === 'object' && !Array.isArray(raw.runtime_floors);
+  const runtimeFloorsRaw = hasRuntimeFloorsSec ? raw.runtime_floors : {};
+  const hasPrSec = Object.hasOwn(raw, 'pr') && raw.pr && typeof raw.pr === 'object' && !Array.isArray(raw.pr);
+  const prRaw = hasPrSec ? raw.pr : {};
   const hasUiSpecSec = Object.hasOwn(raw, 'ui_spec') && raw.ui_spec && typeof raw.ui_spec === 'object' && !Array.isArray(raw.ui_spec);
   const uiSpecRaw = hasUiSpecSec ? raw.ui_spec : {};
   const hasSlaSec = Object.hasOwn(raw, 'sla') && raw.sla && typeof raw.sla === 'object' && !Array.isArray(raw.sla);
@@ -643,7 +678,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const viewports = {};
   if (hasViewportsSec) {
     for (const [plat, list] of Object.entries(viewportsRaw)) {
-      if (!ALL_PLATFORMS.includes(plat)) continue;
+      if (!ALL_SURFACES.includes(plat)) continue;
       if (!platforms.includes(plat)) {
         errors.push(`viewports.${plat} targets platform "${plat}" which is not enabled in platforms`);
         continue;
@@ -670,7 +705,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   const uiSurfaces = {};
   if (hasUiSurfacesSec) {
-    for (const plat of ALL_PLATFORMS) {
+    for (const plat of ALL_SURFACES) {
       if (!Object.hasOwn(uiSurfacesRaw, plat)) continue;
       const list = uiSurfacesRaw[plat];
       if (!platforms.includes(plat)) {
@@ -732,7 +767,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   const renderers = {};
   if (hasRenderersSec) {
-    for (const plat of ALL_PLATFORMS) {
+    for (const plat of ALL_SURFACES) {
       if (!Object.hasOwn(renderersRaw, plat)) continue;
       const entry = renderersRaw[plat];
       if (!platforms.includes(plat)) {
@@ -799,8 +834,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         errors.push(`${prefix}.command cannot be a bare documentation file (${JSON.stringify(cmd)})`);
         okEntry = false;
       }
-      if (!ALL_PLATFORMS.includes(entry.platform)) {
-        errors.push(`${prefix}.platform must be one of: ${ALL_PLATFORMS.join(', ')}`);
+      if (!ALL_SURFACES.includes(entry.platform)) {
+        errors.push(`${prefix}.platform must be one of: ${ALL_SURFACES.join(', ')}`);
         okEntry = false;
       } else if (!platforms.includes(entry.platform)) {
         errors.push(`${prefix}.platform targets "${entry.platform}" which is not enabled in platforms`);
@@ -916,13 +951,13 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   // [modality] — built-in default per platform, overridable ONLY to "headless".
   const resolvedModality = {};
-  for (const plat of ALL_PLATFORMS) {
+  for (const plat of ALL_SURFACES) {
     if (!platforms.includes(plat)) continue;
     resolvedModality[plat] = DEFAULT_PLATFORM_MODALITY[plat];
   }
   if (hasModalitySec) {
     for (const [plat, modVal] of Object.entries(modalityRaw)) {
-      if (!ALL_PLATFORMS.includes(plat)) continue;
+      if (!ALL_SURFACES.includes(plat)) continue;
       if (!platforms.includes(plat)) {
         errors.push(`modality.${plat} targets platform "${plat}" which is not enabled in platforms`);
         continue;
@@ -1081,6 +1116,83 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
         errors.push(`proofs.receipts_file (${JSON.stringify(v)}) must reside outside ${contractsDir}/, proofs.dir, generated/, and journal.dir`);
       } else {
         resolvedProofs.receipts_file = v;
+      }
+    }
+  }
+
+  // [abi] — optional committed hermetic abi-index.json & per-platform ABI modes (native_port, cabi-bytes, uniffi, none).
+  const resolvedAbi = {
+    index_file: null,
+    platform_modes: {},
+  };
+  if (hasAbiSec) {
+    if (Object.hasOwn(abiRaw, 'index_file')) {
+      const idx = abiRaw.index_file;
+      if (!isSafeRepoRelPath(idx) || !idx.endsWith('.json')) {
+        errors.push(`abi.index_file must be a safe repo-relative .json path: ${JSON.stringify(idx)}`);
+      } else if (idx.toLowerCase() === 'generated' || idx.toLowerCase().startsWith('generated/')) {
+        errors.push(`abi.index_file (${JSON.stringify(idx)}) cannot reside under generated/ (use committed contracts/abi-index.json)`);
+      } else {
+        resolvedAbi.index_file = idx;
+      }
+    }
+    if (Object.hasOwn(abiRaw, 'platform_modes') && abiRaw.platform_modes && typeof abiRaw.platform_modes === 'object' && !Array.isArray(abiRaw.platform_modes)) {
+      for (const [plat, modeVal] of Object.entries(abiRaw.platform_modes)) {
+        if (!ALL_SURFACES.includes(plat)) continue;
+        if (!platforms.includes(plat)) {
+          errors.push(`abi.platform_modes.${plat} targets platform "${plat}" which is not enabled in platforms`);
+          continue;
+        }
+        if (typeof modeVal !== 'string' || !ALLOWED_ABI_PLATFORM_MODES.includes(modeVal)) {
+          errors.push(`Invalid abi.platform_modes.${plat}: ${JSON.stringify(modeVal)} (allowed: ${ALLOWED_ABI_PLATFORM_MODES.join(', ')})`);
+          continue;
+        }
+        resolvedAbi.platform_modes[plat] = modeVal;
+      }
+    }
+  }
+
+  // [runtime_floors] — opt-in OS/browser/SDK minimum-version compatibility contract (W5 / Pillar 4).
+  const resolvedRuntimeFloors = {
+    enabled: null,
+    contract: `${contractsDir}/runtime-floors.json`,
+  };
+  if (hasRuntimeFloorsSec) {
+    if (Object.hasOwn(runtimeFloorsRaw, 'enabled')) {
+      if (typeof runtimeFloorsRaw.enabled !== 'boolean') errors.push('runtime_floors.enabled must be a boolean');
+      else resolvedRuntimeFloors.enabled = runtimeFloorsRaw.enabled;
+    } else {
+      resolvedRuntimeFloors.enabled = true;
+    }
+    if (Object.hasOwn(runtimeFloorsRaw, 'contract')) {
+      const rf = runtimeFloorsRaw.contract;
+      if (!isSafeRepoRelPath(rf) || !rf.startsWith(`${contractsDir}/`) || !rf.endsWith('.json')) {
+        errors.push(`runtime_floors.contract must be a safe .json path under ${contractsDir}/: ${JSON.stringify(rf)}`);
+      } else {
+        resolvedRuntimeFloors.contract = rf;
+      }
+    }
+  }
+
+  // [pr] — opt-in PR-mode expected-unprovisioned allowlist (never honored in --mode release).
+  const resolvedPr = {
+    allow_unprovisioned: [],
+  };
+  if (hasPrSec && Object.hasOwn(prRaw, 'allow_unprovisioned')) {
+    const au = prRaw.allow_unprovisioned;
+    if (!Array.isArray(au)) {
+      errors.push('pr.allow_unprovisioned must be an array of enabled platform names');
+    } else {
+      const seen = new Set();
+      for (const pl of au) {
+        if (typeof pl !== 'string' || !ALL_SURFACES.includes(pl)) {
+          errors.push(`Invalid platform ${JSON.stringify(pl)} in pr.allow_unprovisioned (allowed: ${ALL_SURFACES.join(', ')})`);
+        } else if (!platforms.includes(pl)) {
+          errors.push(`pr.allow_unprovisioned entry "${pl}" is not enabled in platforms`);
+        } else if (!seen.has(pl)) {
+          seen.add(pl);
+          resolvedPr.allow_unprovisioned.push(pl);
+        }
       }
     }
   }
@@ -1291,7 +1403,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     ...(spinaVersionPin ? { spina_version: spinaVersionPin } : {}),
     app_name: typeof appName === 'string' ? appName : '',
     archetype: archetypeStr,
-    platforms: ALL_PLATFORMS.filter((p) => platforms.includes(p)),
+    platforms: ALL_SURFACES.filter((p) => platforms.includes(p)),
     core: {
       bridge: expandedBridgeIdx === 2 ? null : ALLOWED_BRIDGES[expandedBridgeIdx],
       audio_rt: archetype === 0 ? core.audio_rt === true : false,
@@ -1326,6 +1438,9 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     ownership: resolvedOwnership,
     journal: resolvedJournal,
     proofs: resolvedProofs,
+    abi: resolvedAbi,
+    runtime_floors: resolvedRuntimeFloors,
+    pr: resolvedPr,
     ui_spec: resolvedUiSpec,
     sla: resolvedSla,
     governance: resolvedGovernance,
@@ -1343,6 +1458,9 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_hasOwnershipSec', { value: hasOwnershipSec });
   Object.defineProperty(expanded, '_hasJournalSec', { value: hasJournalSec });
   Object.defineProperty(expanded, '_hasProofsSec', { value: hasProofsSec });
+  Object.defineProperty(expanded, '_hasAbiSec', { value: hasAbiSec });
+  Object.defineProperty(expanded, '_hasRuntimeFloorsSec', { value: hasRuntimeFloorsSec });
+  Object.defineProperty(expanded, '_hasPrSec', { value: hasPrSec });
   Object.defineProperty(expanded, '_hasUiSpecSec', { value: hasUiSpecSec });
   Object.defineProperty(expanded, '_hasSlaSec', { value: hasSlaSec });
   Object.defineProperty(expanded, '_hasGovernanceSec', { value: hasGovernanceSec });
@@ -1368,6 +1486,9 @@ const CONFIG_FLAG_KEYS = Object.freeze([
   '_hasOwnershipSec',
   '_hasJournalSec',
   '_hasProofsSec',
+  '_hasAbiSec',
+  '_hasRuntimeFloorsSec',
+  '_hasPrSec',
   '_hasUiSpecSec',
   '_hasSlaSec',
   '_hasGovernanceSec',

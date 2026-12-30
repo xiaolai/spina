@@ -9,13 +9,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { ALL_PLATFORMS, SPINA_VERSION, configFileRel, contractsDirRel, lockFileRel } from './constants.mjs';
+import { ALL_SURFACES, SPINA_VERSION, configFileRel, contractsDirRel, lockFileRel } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { runCheck } from './check.mjs';
 import { gitCatFileBatch, resolveCommit } from './git.mjs';
 import { hashContractsDir, sha256String } from './hash.mjs';
 import { GATE_RECEIPT_VERDICT_NAMES, buildGateReceipt, canonicalJsonDigest, cleanGitEnv } from './lifecycle.mjs';
-import { revalidateEvidenceBindings, runEvidence } from './evidence.mjs';
+import { hasEvidenceOptIn, revalidateEvidenceBindings, runEvidence } from './evidence.mjs';
 import { isPlainObject, writeFileAtomicExcl } from './utils.mjs';
 
 const HOOK_MARKER = '# spina-managed-hook';
@@ -76,7 +76,7 @@ function isExistingSpinaReceipt(abs) {
     if (Object.hasOwn(doc, 'renderer_tests') && (!Array.isArray(doc.renderer_tests) || !doc.renderer_tests.every(isPlainObject))) return false;
     if (Object.hasOwn(doc, 'evidence_targets') && (!Array.isArray(doc.evidence_targets) || !doc.evidence_targets.every(isPlainObject))) return false;
     if (Object.hasOwn(doc, 'coverage') && !isPlainObject(doc.coverage)) return false;
-    if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'release')) return false;
+    if (doc.schema_version !== 1 || (doc.mode !== 'dev' && doc.mode !== 'pr' && doc.mode !== 'release')) return false;
     if (typeof doc.dirty !== 'boolean' || typeof doc.invariant_fail !== 'boolean') return false;
     if (typeof doc.spina_version !== 'string' || !GATE_RECEIPT_VERDICT_NAMES.includes(doc.verdict)) return false;
     if (!isPlainObject(doc.cell_counts) || !Array.isArray(doc.unprovisioned_cells)) return false;
@@ -205,14 +205,7 @@ export function runGate(repoRoot, {
       }
     }
   }
-  let hasCoverageOptIn = false;
-  if (config) {
-    const cDir = config.paths?.contracts ?? config._contractsDir ?? 'contracts';
-    try { fs.lstatSync(path.join(repoRoot, cDir, 'coverage.json')); hasCoverageOptIn = true; } catch {}
-    if (config.evidence?.strict === true || (config.evidence_targets && Object.keys(config.evidence_targets).length > 0)) {
-      hasCoverageOptIn = true;
-    }
-  }
+  const hasCoverageOptIn = config ? hasEvidenceOptIn(repoRoot, config).optedIn : false;
   const check = runCheck(repoRoot, {
     mode,
     base,
@@ -275,7 +268,7 @@ export function runGate(repoRoot, {
   }
 
   const configuredRenderers = config
-    ? ALL_PLATFORMS.filter((pl) => typeof config.renderers?.[pl]?.test_cmd === 'string' && config.renderers[pl].test_cmd.length > 0)
+    ? ALL_SURFACES.filter((pl) => typeof config.renderers?.[pl]?.test_cmd === 'string' && config.renderers[pl].test_cmd.length > 0)
     : [];
 
   if (configuredRenderers.length > 0) {

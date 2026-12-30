@@ -8,10 +8,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, GATE_VERDICT, resolvePaths } from './constants.mjs';
+import { CABI_BYTES_SYMBOLS, CABI_BYTES_WASM_SIGNATURES, CELL_STATUS, CELL_STATUS_NAMES, DEFAULT_ABI_INDEX_REL, GATE_VERDICT, contractsDirRel, resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, checkAbiManifestFreshness, sha256File } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
 
 export function resolveCellStatus(applicable, hasReason, toolchainAvailable, checkPassed) {
   if (applicable === 0) return hasReason === 1 ? CELL_STATUS.NOT_APPLICABLE : CELL_STATUS.FAIL;
@@ -129,6 +131,8 @@ export function detectToolchains() {
       linux: hasBinary('cargo') && hasPkgConfig('gtk4'),
       web: hasBinary('node'),
       tui: hasBinary('go'),
+      'browser-mv3': hasBinary('node'),
+      cli: hasBinary('node') || hasBinary('go') || hasBinary('cargo'),
     },
     overrideActive: false,
   };
@@ -356,16 +360,45 @@ export function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests, { 
 }
 
 function loadCompiledAbiManifest(repoRoot, config) {
-  const res = readJsonSafe(path.join(repoRoot, 'generated', 'abi-verified.json'), 'generated/abi-verified.json', { allowMissing: true });
-  if (!res.ok || res.missing || !isPlainObject(res.value)) return null;
-  if (!isPlainObject(res.value.platforms)) return null;
-  const fresh = checkAbiManifestFreshness(res.value, repoRoot, config);
+  const localPath = path.join(repoRoot, 'generated', 'abi-verified.json');
+  const res = readJsonSafe(localPath, 'generated/abi-verified.json', { allowMissing: true });
+  if (!res.missing) {
+    if (!res.ok || !isPlainObject(res.value) || !isPlainObject(res.value.platforms)) return null;
+    const fresh = checkAbiManifestFreshness(res.value, repoRoot, config);
+    if (!fresh.ok) return null;
+    const verified = Object.create(null);
+    const seenDigests = new Set();
+    for (const [p, rec] of Object.entries(res.value.platforms)) {
+      const syms = verifyPlatformAbiRecord(repoRoot, p, rec, seenDigests);
+      if (syms) verified[p] = syms;
+    }
+    return verified;
+  }
+  const cDir = contractsDirRel(config);
+  const idxRel = (typeof config?.abi?.index_file === 'string' && config.abi.index_file)
+    ? config.abi.index_file
+    : (cDir === 'contracts' ? DEFAULT_ABI_INDEX_REL : `${cDir}/abi-index.json`);
+  const idxAbs = path.join(repoRoot, idxRel);
+  const idxRes = readJsonSafe(idxAbs, idxRel, { allowMissing: true });
+  if (!idxRes.ok || idxRes.missing || !isPlainObject(idxRes.value) || !isPlainObject(idxRes.value.platforms)) return null;
+  try { assertNoSymlinkEscape(repoRoot, idxAbs); } catch { return null; }
+  const doc = idxRes.value;
+  if (doc.schema_version !== 1 || doc.manifest_version !== 2) return null;
+  const fresh = checkAbiManifestFreshness(doc, repoRoot, config);
   if (!fresh.ok) return null;
   const verified = Object.create(null);
   const seenDigests = new Set();
-  for (const [p, rec] of Object.entries(res.value.platforms)) {
-    const syms = verifyPlatformAbiRecord(repoRoot, p, rec, seenDigests);
-    if (syms) verified[p] = syms;
+  for (const [p, rec] of Object.entries(doc.platforms)) {
+    if (!isPlainObject(rec) || (rec.mode ?? 'cabi-bytes') !== 'cabi-bytes') continue;
+    if (typeof rec.artifact_sha256 !== 'string' || !HEX64_RE.test(rec.artifact_sha256) || seenDigests.has(rec.artifact_sha256)) continue;
+    if (!Array.isArray(rec.symbols) || rec.symbols.length !== CABI_BYTES_SYMBOLS.length || !CABI_BYTES_SYMBOLS.every((s) => rec.symbols.includes(s))) continue;
+    if (rec.artifact_path && fs.existsSync(path.join(repoRoot, rec.artifact_path))) {
+      const syms = verifyPlatformAbiRecord(repoRoot, p, rec, seenDigests);
+      if (syms) verified[p] = syms;
+      continue;
+    }
+    seenDigests.add(rec.artifact_sha256);
+    verified[p] = [...CABI_BYTES_SYMBOLS];
   }
   return verified;
 }
@@ -383,17 +416,21 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
   const cells = [];
   const errors = [];
   const warnings = [];
-  const activePlatforms = (mode === 'dev' && Array.isArray(platformsOverride))
+  const strictFailClosed = mode === 'release' || mode === 'pr';
+  const activePlatforms = (mode !== 'release' && Array.isArray(platformsOverride))
     ? config.platforms.filter((pl) => platformsOverride.includes(pl))
     : config.platforms;
-  const runCabi = mode === 'release' ? true : includeCabi;
+  const runCabi = strictFailClosed ? true : includeCabi;
+  const prAllowUnprov = mode === 'pr'
+    ? new Set(Array.isArray(config?.pr?.allow_unprovisioned) ? config.pr.allow_unprovisioned : [])
+    : new Set();
 
   for (const res of Object.values(invariantResults)) {
     for (const w of res?.warnings ?? []) warnings.push(w);
   }
   if (envOverride || injected) {
-    if (mode === 'release') {
-      errors.push('INV_NO_SILENT_SKIP (release mode): SPINA_TOOLCHAINS_OVERRIDE and injected toolchains are forbidden in release checks');
+    if (strictFailClosed) {
+      errors.push(`INV_NO_SILENT_SKIP (${mode} mode): SPINA_TOOLCHAINS_OVERRIDE and injected toolchains are forbidden in ${mode} checks`);
     } else {
       warnings.push('SPINA_TOOLCHAINS_OVERRIDE is active (toolchain detection overridden)');
     }
@@ -409,6 +446,9 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_VARIANCE_HONESTY',
     'INV_CONTRACT_CONSUMPTION',
     'INV_I18N_PARITY',
+    'INV_DISPATCH_OPS_PARITY',
+    'INV_RUNTIME_FLOORS',
+    'INV_ARCH_BOUNDARIES',
     'INV_UI_OWNERSHIP_COMPLETE',
     'INV_JOURNAL_APPEND_ONLY',
     'INV_UI_CHANGE_ACCOUNTED',
@@ -494,6 +534,15 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       const hdrProtoRe = CABI_PROTO_RES[sym];
       const stubRe = new RegExp(`["']${sym}["']|\\b${sym}\\s*\\(`);
       for (const platform of activePlatforms) {
+        const abiPlatMode = config?.abi?.platform_modes?.[platform] ?? null;
+        if (abiPlatMode === 'native_port') {
+          cells.push(makeCell('cabi_x_platform', sym, platform, false, `abi.platform_modes.${platform} = "native_port" (no C-ABI bridge expected)`, true, true));
+          continue;
+        }
+        if (abiPlatMode === 'none') {
+          cells.push(makeCell('cabi_x_platform', sym, platform, false, `abi.platform_modes.${platform} = "none"`, true, true));
+          continue;
+        }
         if (platform === 'linux' && linuxTarget === 'rust') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'direct Cargo link in gtk4-rs', true, true));
           continue;
@@ -504,6 +553,10 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
         }
         if (platform === 'tui') {
           cells.push(makeCell('cabi_x_platform', sym, platform, false, 'tui modality has no generated C-ABI bridge stub', true, true));
+          continue;
+        }
+        if ((platform === 'browser-mv3' || platform === 'cli') && abiPlatMode !== 'cabi-bytes') {
+          cells.push(makeCell('cabi_x_platform', sym, platform, false, `surface "${platform}" has no generated C-ABI bridge stub`, true, true));
           continue;
         }
         const rel = bridgeFiles[platform];
@@ -534,26 +587,44 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
 
   let failCount = 0;
   let unprovisionedCount = 0;
+  let expectedUnprovisionedCount = 0;
+  let unexpectedUnprovisionedCount = 0;
   for (const c of cells) {
     if (c.status === 'FAIL') failCount++;
-    else if (c.status === 'UNPROVISIONED') unprovisionedCount++;
+    else if (c.status === 'UNPROVISIONED') {
+      unprovisionedCount++;
+      const cellPlat = c.axis === 'platform_x_verifier' ? c.row : (c.axis === 'cabi_x_platform' ? c.col : null);
+      if (mode === 'pr' && cellPlat && prAllowUnprov.has(cellPlat)) {
+        c.expected_unprovisioned = true;
+        expectedUnprovisionedCount++;
+      } else {
+        unexpectedUnprovisionedCount++;
+      }
+    }
   }
-  const modeCode = mode === 'release' ? 1 : 0;
-  const overrideFail = detected.overrideActive && mode === 'release';
-  const verdictCode = (overrideFail || abiHashFailed) ? GATE_VERDICT.GATE_FAIL : evaluateMatrixGate(modeCode, failCount, unprovisionedCount, 0);
+  const modeCode = strictFailClosed ? 1 : 0;
+  const overrideFail = detected.overrideActive && strictFailClosed;
+  const gatedUnprov = mode === 'pr' ? unexpectedUnprovisionedCount : unprovisionedCount;
+  const verdictCode = (overrideFail || abiHashFailed) ? GATE_VERDICT.GATE_FAIL : evaluateMatrixGate(modeCode, failCount, gatedUnprov, 0);
   if (failCount > 0) {
     errors.push(`${failCount} cell(s) resolved to FAIL`);
   }
-  if (unprovisionedCount > 0 && mode === 'release') {
+  if (mode === 'release' && unprovisionedCount > 0) {
     errors.push(`INV_NO_SILENT_SKIP (release mode): ${unprovisionedCount} UNPROVISIONED cell(s) fail closed`);
+  }
+  if (mode === 'pr' && unexpectedUnprovisionedCount > 0) {
+    errors.push(`INV_NO_SILENT_SKIP (pr mode): ${unexpectedUnprovisionedCount} unexpected UNPROVISIONED cell(s) fail closed`);
+  }
+  if (mode === 'pr' && expectedUnprovisionedCount > 0) {
+    warnings.push(`INV_NO_SILENT_SKIP (pr mode): ${expectedUnprovisionedCount} expected UNPROVISIONED cell(s) allowed via [pr].allow_unprovisioned`);
   }
   if (unprovisionedCount > 0 && mode === 'dev') {
     warnings.push(`INV_NO_SILENT_SKIP (dev mode): ${unprovisionedCount} UNPROVISIONED cell(s) surfaced (not PASS)`);
   }
 
   return {
-    ok: verdictCode === GATE_VERDICT.GATE_PASS || (mode === 'dev' && verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN),
-    verdict: verdictCode === GATE_VERDICT.GATE_PASS ? 'PASS' : verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN ? 'UNPROVISIONED' : 'FAIL',
+    ok: verdictCode === GATE_VERDICT.GATE_PASS || (mode === 'dev' && verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN) || (mode === 'pr' && verdictCode === GATE_VERDICT.GATE_PASS),
+    verdict: verdictCode === GATE_VERDICT.GATE_PASS ? (mode === 'pr' && expectedUnprovisionedCount > 0 ? 'UNPROVISIONED_ALLOWED' : 'PASS') : verdictCode === GATE_VERDICT.GATE_DEV_UNPROVISIONED_WARN ? 'UNPROVISIONED' : 'FAIL',
     verdictCode,
     mode,
     toolchains_override_active: detected.overrideActive,
@@ -563,6 +634,7 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
       fail: cells.filter((c) => c.status === 'FAIL').length,
       not_applicable: cells.filter((c) => c.status === 'NOT_APPLICABLE').length,
       unprovisioned: unprovisionedCount,
+      ...(mode === 'pr' ? { expected_unprovisioned: expectedUnprovisionedCount, unexpected_unprovisioned: unexpectedUnprovisionedCount } : {}),
     },
     cells,
     errors,

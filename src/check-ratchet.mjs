@@ -363,7 +363,7 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev', configRel = 'spina.tom
       ? ` (base ${gitBase.ref}:${configRel} already declared guards.ratchet_file; renaming ratchet file is forbidden)`
       : ' (set SPINA_RATCHET_BASE_REF)';
     const msg = `INV_ONE_OWNER_RATCHET: no git baseline found at ${gitBase.ref ?? 'base'}:${ratchetFile}${why}`;
-    if (mode === 'release' || gitBase.inGit) return { data, prev: null, history: [], onboarding: false, errors: [msg], warnings: [] };
+    if (mode === 'release' || mode === 'pr' || gitBase.inGit) return { data, prev: null, history: [], onboarding: false, errors: [msg], warnings: [] };
     warnings.push(msg);
   }
   return { data, prev, history, onboarding, errors: [], warnings };

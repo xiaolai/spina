@@ -397,6 +397,10 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   const capDir = normDir(config.ownership?.capabilities_dir, `${cDir}/capabilities`);
   const infraFile = normDir(config.ownership?.infra_file, `${cDir}/ownership-infra.json`);
   const routesFile = normDir(config.ownership?.routes_file, `${cDir}/routes.json`);
+  const capLedgerFile = `${cDir}/capabilities.json`;
+  const abiIndexFile = normDir(config.abi?.index_file, `${cDir}/abi-index.json`);
+  const dispatchOpsFile = `${cDir}/dispatch_ops.json`;
+  const runtimeFloorsFile = normDir(config.runtime_floors?.contract, `${cDir}/runtime-floors.json`);
   const journalDir = normDir(config.journal?.dir, '.spina/journal');
   const proofsDir = normDir(config.proofs?.dir, `${cDir}/proofs`);
   const surfaceRoots = resolveSurfaceRoots(config);
@@ -453,8 +457,31 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       addPhase1Journal();
       continue;
     }
+    if (rel === abiIndexFile) {
+      changedDomains.add('abi');
+      abiContractChanged = true;
+      requiredInvariants.add('INV_HERMETIC_GATE');
+      continue;
+    }
+    if (rel === dispatchOpsFile) {
+      changedDomains.add('abi');
+      requiredInvariants.add('INV_DISPATCH_OPS_PARITY');
+      continue;
+    }
+    if (rel === runtimeFloorsFile) {
+      changedDomains.add('runtime_floors');
+      requiredInvariants.add('INV_RUNTIME_FLOORS');
+      continue;
+    }
+    if (rel === capLedgerFile) {
+      changedDomains.add('ownership');
+      requiredInvariants.add('INV_EVIDENCE_COVERAGE');
+      requiredInvariants.add('INV_ARCH_BOUNDARIES');
+      continue;
+    }
     if (rel === capDir || rel.startsWith(`${capDir}/`) || rel === infraFile || rel === routesFile) {
       changedDomains.add('ownership');
+      requiredInvariants.add('INV_ARCH_BOUNDARIES');
       addPhase1Ownership();
       if (config.journal?.enabled) {
         requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');

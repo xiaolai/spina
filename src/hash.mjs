@@ -9,6 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   ALL_PLATFORMS,
+  ALL_SURFACES,
   CABI_BYTES_ABI_VERSION,
   CONTRACT_DOMAINS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
@@ -882,7 +883,7 @@ export function hashContractsDir(repoRoot, config = null) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);
       domainBuckets[CONTRACT_DOMAINS[cat - 1]].push([rel, digest]);
-    } else if (rel === `${cDirRel}/coverage.json`) {
+    } else if (rel === `${cDirRel}/coverage.json` || rel === `${cDirRel}/capabilities.json`) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);
     } else if (isContractPathIncluded(rel, config)) {
@@ -1010,7 +1011,7 @@ export function formatSpinaToml(config) {
     }
   }
   const uiEntries = config.ui_surfaces
-    ? ALL_PLATFORMS.filter((pl) => Array.isArray(config.ui_surfaces[pl]) && config.ui_surfaces[pl].length > 0)
+    ? ALL_SURFACES.filter((pl) => Array.isArray(config.ui_surfaces[pl]) && config.ui_surfaces[pl].length > 0)
     : [];
   if (uiEntries.length > 0) {
     lines.push('');
@@ -1020,7 +1021,7 @@ export function formatSpinaToml(config) {
     }
   }
   if (config.renderers && typeof config.renderers === 'object') {
-    for (const pl of ALL_PLATFORMS) {
+    for (const pl of ALL_SURFACES) {
       const entry = config.renderers[pl];
       if (!entry || typeof entry !== 'object') continue;
       const hasCc = typeof entry.consumption_check === 'string';
@@ -1040,7 +1041,7 @@ export function formatSpinaToml(config) {
     if (typeof config.evidence?.strict === 'boolean') lines.push(`strict = ${config.evidence.strict ? 'true' : 'false'}`);
   }
   if (config._hasModalitySec && config.modality && typeof config.modality === 'object') {
-    const modPlats = ALL_PLATFORMS.filter((pl) => Object.hasOwn(config.modality, pl));
+    const modPlats = ALL_SURFACES.filter((pl) => Object.hasOwn(config.modality, pl));
     if (modPlats.length > 0) {
       lines.push('');
       lines.push('[modality]');
@@ -1083,6 +1084,31 @@ export function formatSpinaToml(config) {
     if (typeof pf.max_shard_bytes === 'number' && pf.max_shard_bytes !== 4095) lines.push(`max_shard_bytes = ${pf.max_shard_bytes}`);
     if (typeof pf.max_file_bytes === 'number' && pf.max_file_bytes !== 32768) lines.push(`max_file_bytes = ${pf.max_file_bytes}`);
     if (pf.receipts_file && pf.receipts_file !== defReceipts) lines.push(`receipts_file = ${JSON.stringify(pf.receipts_file)}`);
+  }
+  if ((config._hasAbiSec || config.abi?.index_file || Object.keys(config.abi?.platform_modes ?? {}).length > 0) && config.abi && typeof config.abi === 'object') {
+    lines.push('');
+    lines.push('[abi]');
+    if (config.abi.index_file) lines.push(`index_file = ${JSON.stringify(config.abi.index_file)}`);
+    const pmKeys = ALL_SURFACES.filter((pl) => Object.hasOwn(config.abi.platform_modes ?? {}, pl));
+    if (pmKeys.length > 0) {
+      lines.push('');
+      lines.push('[abi.platform_modes]');
+      for (const pl of pmKeys) lines.push(`${pl} = ${JSON.stringify(config.abi.platform_modes[pl])}`);
+    }
+  }
+  if ((config._hasRuntimeFloorsSec || typeof config.runtime_floors?.enabled === 'boolean') && config.runtime_floors && typeof config.runtime_floors === 'object') {
+    const defRf = `${contractsDirRel(config)}/runtime-floors.json`;
+    lines.push('');
+    lines.push('[runtime_floors]');
+    if (typeof config.runtime_floors.enabled === 'boolean') lines.push(`enabled = ${config.runtime_floors.enabled ? 'true' : 'false'}`);
+    if (config.runtime_floors.contract && config.runtime_floors.contract !== defRf) {
+      lines.push(`contract = ${JSON.stringify(config.runtime_floors.contract)}`);
+    }
+  }
+  if ((config._hasPrSec || (Array.isArray(config.pr?.allow_unprovisioned) && config.pr.allow_unprovisioned.length > 0)) && config.pr && typeof config.pr === 'object') {
+    lines.push('');
+    lines.push('[pr]');
+    lines.push(`allow_unprovisioned = [${(config.pr.allow_unprovisioned ?? []).map((p) => JSON.stringify(p)).join(', ')}]`);
   }
   if (config._hasUiSpecSec && config.ui_spec && typeof config.ui_spec === 'object') {
     const us = config.ui_spec;
