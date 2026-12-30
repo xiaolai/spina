@@ -385,13 +385,12 @@ function buildKeyArgSpecs(locales, keys, dicts, namedMode) {
         }
       }
       pluralSpec = { order, indexMap, typeMap };
-      const hasDupOrReordered = (pv) => {
+      const hasNonSequential = (pv) => {
         const toks = tokenizeNamed(pv).filter((t) => t.kind === 'ph');
-        const names = toks.map((t) => t.name);
-        return names.length !== new Set(names).size || isNamedOrderReordered(pv, pluralSpec.indexMap);
+        return !toks.every((tok, idx) => pluralSpec.indexMap.get(tok.name) === idx + 1);
       };
       pluralReordered = locales.some((loc) => (
-        Object.values(dicts[loc][k].plural ?? {}).some(hasDupOrReordered)
+        Object.values(dicts[loc][k].plural ?? {}).some(hasNonSequential)
       ));
     }
     specs[k] = { valSpec, valReordered, pluralSpec, pluralReordered };
@@ -785,15 +784,72 @@ function hasBinaryUtil(cmd) {
   try { execFileSync('which', [cmd], { stdio: 'ignore' }); return true; } catch { return false; }
 }
 
+function stripGoCommentsKeepEmbed(raw) {
+  let out = '';
+  let i = 0;
+  const n = raw.length;
+  let atLineStart = true;
+  while (i < n) {
+    const c = raw[i];
+    const next = raw[i + 1];
+    if (c === '\n') { out += '\n'; atLineStart = true; i++; continue; }
+    if (c === ' ' || c === '\t' || c === '\r') { out += c; i++; continue; }
+    if (c === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(raw[i] === '*' && raw[i + 1] === '/')) {
+        if (raw[i] === '\n') out += '\n';
+        i++;
+      }
+      i = Math.min(n, i + 2);
+      atLineStart = false;
+      continue;
+    }
+    if (c === '/' && next === '/') {
+      const end = raw.indexOf('\n', i);
+      const lineEnd = end === -1 ? n : end;
+      const line = raw.slice(i, lineEnd);
+      if (atLineStart && /^\/\/go:embed[ \t]+\S/.test(line)) out += line;
+      i = lineEnd;
+      continue;
+    }
+    atLineStart = false;
+    if (c === '"' || c === '\'') {
+      const quote = c;
+      out += c; i++;
+      while (i < n) {
+        if (raw[i] === '\\' && i + 1 < n) { out += raw[i] + raw[i + 1]; i += 2; continue; }
+        out += raw[i];
+        if (raw[i++] === quote) break;
+      }
+      continue;
+    }
+    if (c === '`') {
+      const end = raw.indexOf('`', i + 1);
+      const stop = end === -1 ? n : end + 1;
+      out += raw.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
 function stripBundleFileComments(rel, raw) {
   if (/\.(?:xml|csproj|wapproj|props|targets|html)$/.test(rel)) {
     return raw.replace(/<!--[\s\S]*?-->/g, ' ');
   }
-  if (/(?:CMakeLists\.txt|Makefile|meson\.build|\.sh|project\.yml|\.xcconfig)$/.test(rel)) {
+  if (rel.endsWith('CMakeLists.txt')) {
+    const noBracket = raw.replace(/#\[(=*)\[[\s\S]*?\]\1\]/g, ' ');
+    return noBracket.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s+#.*$/, '')).join('\n');
+  }
+  if (/(?:Makefile|meson\.build|\.sh|project\.yml)$/.test(rel)) {
     return raw.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s+#.*$/, '')).join('\n');
   }
+  if (rel.endsWith('.go')) return stripGoCommentsKeepEmbed(raw);
   if (rel.endsWith('package.json') || rel.endsWith('.json')) return raw;
-  return stripComments(raw, { lang: rel.endsWith('.go') ? 'go' : 'c' });
+  return stripComments(raw, { lang: 'c' });
 }
 
 function checkBundleWiring(repoRoot, config, inventory) {

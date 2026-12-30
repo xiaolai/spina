@@ -190,6 +190,29 @@ test('W1A (2): opt-in placeholder_style="named" compiles neutral IR cleanly acro
     assert.equal(poZhPosix.includes('%@'), false);
     assert.match(poZhPosix, /msgstr "%3\$f 比率下 %2\$d 个文件已为 %1\$s 准备就绪"/);
 
+    // Decision #581 / Round 2 P1 #2: skipped plural arg index (one='{count} file: {name}', other='{count} files in {folder}')
+    // must trigger positional tokens across Android, Swift, and .po (both Go and POSIX).
+    const enGap = { ...en, gapPl: { $leaf: true, plural: { one: '{count} file: {name}', other: '{count} files in {folder}' }, value: '{count} files in {folder}' } };
+    const zhGap = { ...zh, gapPl: { $leaf: true, plural: { other: '{count} 个文件在 {folder}' }, value: '{count} 个文件在 {folder}' } };
+    wf(root, 'contracts/i18n/en.json', JSON.stringify(enGap, null, 2) + '\n');
+    wf(root, 'contracts/i18n/zh-Hans.json', JSON.stringify(zhGap, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+    const gapXml = fs.readFileSync(path.join(root, 'android/generated/res/values/strings.xml'), 'utf8');
+    assert.match(gapXml, /<item quantity="one">%1\$d file: %3\$s<\/item>/);
+    assert.match(gapXml, /<item quantity="other">%1\$d files in %2\$s<\/item>/);
+    const gapXcs = JSON.parse(fs.readFileSync(path.join(root, 'apple/Generated/Localizable.xcstrings'), 'utf8'));
+    assert.equal(gapXcs.strings['gapPl.plural'].localizations.en.variations.plural.one.stringUnit.value, '%1$lld file: %3$@');
+    assert.equal(gapXcs.strings['gapPl.plural'].localizations.en.variations.plural.other.stringUnit.value, '%1$lld files in %2$@');
+    const gapPoPosix = fs.readFileSync(path.join(root, 'linux/generated/po/en.po'), 'utf8');
+    assert.match(gapPoPosix, /msgid "%1\$d file: %3\$s"/);
+    assert.match(gapPoPosix, /msgid_plural "%1\$d files in %2\$s"/);
+    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "rust"', 'linux = "go"'));
+    assert.equal(runGen(root).ok, true);
+    const gapPoGo = fs.readFileSync(path.join(root, 'linux/generated/po/en.po'), 'utf8');
+    assert.match(gapPoGo, /msgid "%\[1\]d file: %\[3\]s"/);
+    assert.match(gapPoGo, /msgid_plural "%\[1\]d files in %\[2\]s"/);
+    wf(root, 'spina.toml', fs.readFileSync(path.join(root, 'spina.toml'), 'utf8').replace('linux = "go"', 'linux = "rust"'));
+
     // Round 1 P1 #2: plural variant with placeholder present in `one` but absent from `other` must never emit %undefined$.
     const enExtraOne = { ...en, extraOne: { $leaf: true, plural: { one: '{count} file: {name}', other: '{count} files' }, value: '{count} files' } };
     const zhExtraOne = { ...zh, extraOne: { $leaf: true, plural: { other: '{count} 个文件' }, value: '{count} 个文件' } };
@@ -471,6 +494,35 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
     wf(app, 'linux/CMakeLists.txt', 'install(DIRECTORY generated/po DESTINATION share/locale)\n');
     const bPass = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
     assert.equal(bPass.invariants.INV_I18N_PARITY.ok, true, bPass.invariants.INV_I18N_PARITY.errors.join('\n'));
+
+    // Decision #581 / Round 2 P1 #3: .xcconfig // comments and CMake #[[...]] bracket comments must NOT satisfy bundle_check.
+    fs.rmSync(path.join(app, 'apple/Package.swift'), { force: true });
+    wf(app, 'apple/Config.xcconfig', '// RESOURCES = Generated/Localizable.xcstrings\n');
+    wf(app, 'linux/CMakeLists.txt', '#[[\ninstall(DIRECTORY generated/po DESTINATION share/locale)\n]]\n');
+    const bCmtExtraFail = runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(bCmtExtraFail.invariants.INV_I18N_PARITY.ok, false);
+    assert.match(bCmtExtraFail.invariants.INV_I18N_PARITY.errors.join('\n'), /apple build\/bundle/);
+    assert.match(bCmtExtraFail.invariants.INV_I18N_PARITY.errors.join('\n'), /linux build/);
+    wf(app, 'apple/Config.xcconfig', 'RESOURCES = Generated/Localizable.xcstrings\n');
+    wf(app, 'linux/CMakeLists.txt', 'install(DIRECTORY generated/po DESTINATION share/locale)\n');
+    assert.equal(runCheck(app, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true }).invariants.INV_I18N_PARITY.ok, true);
+
+    // Decision #581 / Round 2 P1 #1: real generated //go:embed passes bundle_check, while // //go:embed or /* //go:embed */ fail.
+    const goEmbedApp = path.join(root, 'go-embed-bundle');
+    assert.equal(initProject(goEmbedApp, { name: 'goeb', platforms: ['linux'] }).ok, true);
+    fs.appendFileSync(path.join(goEmbedApp, 'spina.toml'), '\n[targets]\nlinux = "go"\n\n[i18n]\ngo_embed = true\nbundle_check = true\n');
+    assert.equal(runGen(goEmbedApp).ok, true);
+    const goPass = runCheck(goEmbedApp, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(goPass.invariants.INV_I18N_PARITY.ok, true, goPass.invariants.INV_I18N_PARITY.errors.join('\n'));
+    const embedAbs = path.join(goEmbedApp, 'linux/generated/po/embed.go');
+    const origEmbed = fs.readFileSync(embedAbs, 'utf8');
+    wf(goEmbedApp, 'linux/generated/po/embed.go', 'package po\n// //go:embed en.po\n/*\n//go:embed zh-Hans.po\n*/\n');
+    const goCmtFail = runCheck(goEmbedApp, { mode: 'dev', only: ['INV_I18N_PARITY'], skipEvidence: true });
+    assert.equal(goCmtFail.invariants.INV_I18N_PARITY.ok, false);
+    assert.match(goCmtFail.invariants.INV_I18N_PARITY.errors.join('\n'), /linux build/);
+    wf(goEmbedApp, 'linux/generated/po/embed.go', origEmbed);
+    wf(app, 'apple/Package.swift', 'resources: [.process("Generated/Localizable.xcstrings")]\n');
+    fs.rmSync(path.join(app, 'apple/Config.xcconfig'), { force: true });
 
     // Round 1 P1 #8: Hebrew CLDR plurals require one/two/other and accept valid two without gettext rejection.
     const heApp = path.join(root, 'he-i18n');
