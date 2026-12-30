@@ -1,6 +1,6 @@
 /**
  * Invariant #6: INV_ADAPTIVE_NO_DEVICE_HARDCODE.
- * Comment- and string-aware detector across all 6 UI surfaces reusing `src/lexer.mjs`.
+ * Comment- and string-aware detector across all 6 UI surfaces reusing `src/kernel/lexer.mjs`.
  * When `config.adaptive.enabled === false`, returns NOT_APPLICABLE (`skipped_reason`).
  */
 

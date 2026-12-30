@@ -1,6 +1,6 @@
 /**
  * INV_RT_AND_WIRING_ISOLATION:
- *   - Uses shared string/comment-aware lexer (`src/lexer.mjs`).
+ *   - Uses shared string/comment-aware lexer (`src/kernel/lexer.mjs`).
  *   - `core-rt`: `#![no_std]`, deny lints (blocks BOTH `#![allow(...)]` and `#[allow(...)]`),
  *     zero `catch_unwind`, Linux `timeout_add*` ban, HarmonyOS `OHAudio` NDK + multiline
  *     ArkTS `setInterval` ban, Web zero-DOM `AudioWorklet` (follows relative imports, zero

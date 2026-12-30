@@ -2,6 +2,63 @@
 
 All notable changes to Spina are documented in this file.
 
+## [1.0.0] - 2026-12-30
+
+Local `v1.0.0` release preparation (`#3850`, child of `#3787`) completing Stages 0A, 1, Tier 2, and 2 across Waves `W1A`–`W6B`. Generated code banners stay on `SPINA_GENERATOR_ABI_REV = '1'` (`spina-gen/1`), while `v1.0.0` introduces intentional codegen upgrades (`.resw` `{0}`, pure GTK 4 `@define-color`, compact `xcstrings`, Go GTK 4 scalars) that warrant a major version bump from `0.6.0`.
+
+### Stage 0A — Cross-Platform Emitter Fixes (`#3708`, `#3733`, `#3734`)
+- Converted `.resw` printf specifiers to `.NET` `{0}` placeholders with `@` parity checks and escaped mixed braces.
+- Emitted pure GTK 4 `@define-color` CSS without `:root` / `--*` custom properties.
+- Added `targets.linux = "go"` with package-relative `//go:embed` scanning.
+- Added `[renderers.<plat>] i18n_helpers` and Apple `localizedString(forKey:)` consumption matching.
+
+### Wave W1A — i18n Hygiene, Named Placeholder IR & `INV_I18N_PARITY` (`#3788`)
+- Stabilized `Localizable.xcstrings` writer by dropping per-key `i18n_sha256` fallback comments (1-key additions change only that key stanza).
+- Added opt-in `[i18n] placeholder_style = "named"` neutral `{name}` IR compiling deterministically to Swift, Android XML, `.resw`, and `.po` (zero `%@` leaks in `.po`).
+- Added opt-in `[i18n] win_helper = true` emitting `windows/Generated/LocalizedStrings.g.cs` (cached `ResourceLoader` + safe `Format()`).
+- Added `INV_I18N_PARITY` covering placeholder multisets, CLDR plurals, RTL bidi checks, untranslated-EN guard + allowlist, locale folders, optional bundle wiring, and Darwin `plutil -lint`.
+
+### Wave W1B — `dtcg-extended` v2, GTK 4 Scalars & Go Adaptive (`#3810`)
+- Extended `dtcg-extended` with `contrast-pairs.json` WCAG 2.x contrast validation, `palettes/` discovery, `$meta`/`summary` tolerance, and `compact`/`balanced`/`comfortable` density tier bundles.
+- Added typed GTK 4 non-color scalar tokens (`linux/generated/spina_tokens.go` and `linux/generated/spina_tokens.rs`) for explicit `targets.linux = "go" | "rust"`.
+- Added Go adaptive emitter (`linux/generated/spina_adaptive.go`) and matching consumption guards.
+
+### Wave W2 — Config Discovery, Scoped Symlinks & Literal Policy (`#3822`)
+- Added `--config <path>`, `.spina/spina.toml` auto-discovery, and `[paths] contracts` / `[paths] lock_file` overrides.
+- Enforced scoped symlink policy allowing root doc symlinks (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) while blocking escapes and symlinks inside `contracts/`, `generated/`, and `core/`.
+- Externalized secret-scan metadata and removed hardcoded rule names from `src/invariants/check-boundary.mjs`.
+- Added `spina literal-policy check|prune|compact` (`src/invariants/literal-policy.mjs`) for compact policy validation and dead-entry pruning.
+
+### Wave W3 — Proof Shards, Receipts Cache, Migrations & `INV_HERMETIC_GATE` (`#3831`)
+- Added content-addressed per-capability proof shards (`<4 KB`, zero banned timestamp/`runner_head_sha` keys) and `INV_PROOF_DIFF_BOUNDED` (`<= 32 KB` per proof file/diff) plus `spina proofs check`.
+- Added `.spina/cache/receipts.jsonl` keyed by `semantic_signature_sha256` and deterministic projection mode (`spina project --deterministic`).
+- Added `spina migrate --from-drift-queue` and `--from-variances-md`.
+- Added `INV_HERMETIC_GATE` failing closed on gitignored/untracked/symlinked baselines referenced by `.legion/verification.yaml` or `[evidence_targets]` (warnings when `enforce = false`).
+- Refreshed formal Rattle T2 proof in `verification/targets/spina_journal`.
+
+### Wave W4 — Polyglot Symbols, Causal Attribution & Ratchet v2 (`#3832`)
+- Added `platform_scaffolding` auto-classification in `src/invariants/ownership.mjs`.
+- Added zero-dependency 6-language lexer symbol/import extractor (`src/invariants/lang-symbols.mjs`: Swift, Kotlin, ArkTS, C#, Go, Rust) and `file#Symbol` causal anchors in `src/invariants/classify.mjs`.
+- Added opt-in `[guards] ratchet_mode = "v2"` with formatting-invariant structural metrics and type/extension cluster anti-evasion.
+- Refreshed formal Rattle T2 proof in `verification/targets/spina_invariants`.
+
+### Wave W5 — ABI Strictness, PR Mode, Runtime Floors & Layer Boundaries (`#3836`)
+- Added `spina abi verify --strict-platforms` with granular exit codes (`0`/`2`/`3`), `native_port` ABI mode, `browser-mv3`/`cli` surfaces, and optional committed `contracts/abi-index.json` (`spina abi build --emit-index`).
+- Added `contracts/dispatch_ops.json` (`INV_DISPATCH_OPS_PARITY`) and `contracts/capabilities.json` ledger support wired into `INV_EVIDENCE_COVERAGE`.
+- Added `spina check --mode pr` (fail-closed on `UNPROVISIONED` required platforms).
+- Added `[runtime_floors]` (`contracts/runtime-floors.json`, `INV_RUNTIME_FLOORS`) and cross-layer `authoritative_layer` + `required_registry_targets` (`INV_ARCH_BOUNDARIES`).
+
+### Wave W6A — `RepoContext`, Faber Export, `--max-errors` & Regression Corpus (`#3839`)
+- Added shared `RepoContext` (`src/kernel/context.mjs`) with optional `.spina/cache/context-v1.json` caching (`--no-cache | --write-cache`), `ast_cache`, and batched `checkHermeticGate`.
+- Added `--max-errors <N> | --full` parity on `ownership`, `drift`, and `abi verify`.
+- Added `spina export --format faber-tokens [--out <file>] --json`.
+- Added 9-case historical bug regression corpus (`test/regression-corpus/historical-bugs.test.mjs`, `test/w6a-regression-corpus.test.mjs`).
+
+### Wave W6B — Modular Architecture & In-Process Test Runner (`#3843`)
+- Reorganized flat `src/*.mjs` into modular `src/{kernel,emitters,invariants,proofs,cli}/` with zero shims and split all modules under 1,000 LOC (67 `.mjs` files across `bin/` + `src/`, max 927 LOC).
+- Updated all 5 Rattle verification target paths and re-proved oracles on the remote Linux prover host.
+- Converted CLI subprocess test spawns to in-process `runCommand(argv, io)` via `src/cli/main.mjs`.
+
 ## [0.6.0] - 2026-12-30
 
 ### Phase 0 — Multi-Modality, UI/UX Bookkeeping Schema & Token SoT (`#3464`)
@@ -17,7 +74,7 @@ All notable changes to Spina are documented in this file.
 - Added formal Rattle T2 target `verification/targets/spina_journal` (0 escapes, 10/10 mutants killed) and lexer / secret-scan performance improvements.
 
 ### Pre-v0.6.0 Codebase Audit & Hardening (`#3624`)
-- Resolved P0-1..3, P1-1..9, 6 P2 quick wins, and all Round 1 and Round 2 audit findings across `packaging/launcher/spina.c`, `src/abi.mjs`, `src/check*.mjs`, `src/classify.mjs`, `src/gate.mjs`, `src/gen.mjs`, `src/git.mjs`, `src/hash.mjs`, `src/impact.mjs`, `src/journal.mjs`, `src/lexer.mjs`, `src/lifecycle.mjs`, `src/migrate.mjs`, `src/ops.mjs`, and `src/ownership.mjs`.
+- Resolved P0-1..3, P1-1..9, 6 P2 quick wins, and all Round 1 and Round 2 audit findings across `packaging/launcher/spina.c` and the pre-W6B `src/*.mjs` layout (`abi.mjs`, `check*.mjs`, `classify.mjs`, `gate.mjs`, `gen.mjs`, `git.mjs`, `hash.mjs`, `impact.mjs`, `journal.mjs`, `lexer.mjs`, `lifecycle.mjs`, `migrate.mjs`, `ops.mjs`, `ownership.mjs`).
 - Hardened `0.5.x -> 0.6.x` legacy banner compatibility and strict prerelease semver gating.
 - Added regression coverage in `test/audit-3624-regressions.test.mjs` and updated `README.md` with the 14 invariants and UI/UX bookkeeping commands.
 

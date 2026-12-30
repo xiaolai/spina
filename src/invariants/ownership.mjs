@@ -8,7 +8,7 @@
  *   4. routes (contracts/routes.json or ownership.routes_file)
  *   5. capabilities (contracts/capabilities/<ID>.json)
  *
- * Uses vendored pure-JS TypeScript 5.9.3 AST (`src/js-ast.mjs`) to build the
+ * Uses vendored pure-JS TypeScript 5.9.3 AST (`src/kernel/js-ast.mjs`) to build the
  * transitive reverse import graph from `shared_primitive` files to consuming
  * capabilities, capping fan-out at `ownership.fanout_cap` (default 5) -> `DESIGN_SYSTEM`.
  */

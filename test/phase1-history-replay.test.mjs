@@ -11,7 +11,6 @@ import { buildReverseImportGraph, resolveSharedPrimitiveOwners } from '../src/in
 import { inventoryRepo } from '../src/kernel/hash.mjs';
 import { runCheck } from '../src/invariants/check.mjs';
 import { loadSpinaConfig } from '../src/kernel/config.mjs';
-import { SPINA_VERSION } from '../src/kernel/constants.mjs';
 import { buildAllArtifacts } from '../src/emitters/gen.mjs';
 import { isPatchBannerEquivalent } from '../src/kernel/lifecycle.mjs';
 
@@ -138,8 +137,10 @@ test('history replay: unmodified tonus stays backward-compatible under Phase 1',
         assert.equal(diskText, genText, `unexpected non-comment body drift on ${rel}`);
         continue;
       }
+      // `isCompatLegacy05xBanner` scopes legacy 0.5.x banner equivalence strictly to 0.6.x (not major 1.0.0);
+      // compare against '0.6.0' here to verify zero non-banner body drift on unmodified tonus.
       assert.equal(
-        isPatchBannerEquivalent(rel, diskText, genText, lockVersion, SPINA_VERSION, { allowLegacy05x: true }),
+        isPatchBannerEquivalent(rel, diskText, genText, lockVersion, '0.6.0', { allowLegacy05x: true }),
         true,
         `unexpected non-banner body drift on ${rel}`,
       );

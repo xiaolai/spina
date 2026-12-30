@@ -261,7 +261,7 @@ export function extractCssImports(raw) {
 /**
  * Build polyglot reverse static import graph across JS/TS/TSX/JSX/MJS/CJS/ETS/CSS
  * (vendored TS 5.9.3 AST + CSS state machine) AND Swift/Kotlin/C#/Go/Rust
- * (zero-dep `src/lang-symbols.mjs` module/namespace/package/symbol resolution).
+ * (zero-dep `src/invariants/lang-symbols.mjs` module/namespace/package/symbol resolution).
  */
 export function buildPolyglotIndex(repoRoot, allFileSet, ctx = null) {
   const byDir = new Map(); // dir -> string[]

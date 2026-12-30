@@ -168,7 +168,7 @@ test('W4 ownership: platform_scaffolding auto-classifies packaging/build/asset f
 });
 
 // ---------------------------------------------------------------------------
-// 2. Zero-dep 6-language extractor (`src/lang-symbols.mjs`)
+// 2. Zero-dep 6-language extractor (`src/invariants/lang-symbols.mjs`)
 // ---------------------------------------------------------------------------
 
 test('W4 lang-symbols: extracts symbols, imports, types, fields & metrics across all 6 languages', () => {
