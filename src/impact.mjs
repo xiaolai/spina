@@ -13,7 +13,11 @@ import {
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_PATHS,
   FORBIDDEN_LOCAL_GENERATORS,
+  configFileRel,
+  contractsDirRel,
   isManagedOutputPath,
+  isUnderContractsDir,
+  lockFileRel,
   managedOutputDirs,
   resolvePaths,
 } from './constants.mjs';
@@ -42,25 +46,26 @@ function stripGitPrefix(repoRel, gitPrefix) {
   return null;
 }
 
-function loadConfigForImpact(repoRoot, headSha, includeWorkingTree, env) {
+function loadConfigForImpact(repoRoot, headSha, includeWorkingTree, env, configPath = null) {
   if (includeWorkingTree) {
-    const res = loadSpinaConfig(repoRoot);
+    const res = loadSpinaConfig(repoRoot, { configPath });
     return { ...res, useWorkingTree: true };
   }
-  const blob = readGitBlob(repoRoot, headSha, 'spina.toml', env);
-  if (!blob.exists) {
-    return { ok: false, errors: [`Missing spina.toml at ${headSha.slice(0, 12)}`], config: null, useWorkingTree: false };
+  const cands = configPath ? [configPath.replace(/\\/g, '/')] : ['spina.toml', '.spina/spina.toml'];
+  for (const rel of cands) {
+    const blob = readGitBlob(repoRoot, headSha, rel, env);
+    if (!blob.exists) continue;
+    if (blob.error) return { ok: false, errors: [blob.error], config: null, useWorkingTree: false };
+    try {
+      const parsed = parseToml(blob.text);
+      const res = validateAndExpandConfig(parsed);
+      if (res.ok) Object.defineProperty(res.config, '_configPath', { value: rel, configurable: true });
+      return { ...res, useWorkingTree: false };
+    } catch (err) {
+      return { ok: false, errors: [`Failed parsing ${rel} at ${headSha.slice(0, 12)}: ${err.message}`], config: null, useWorkingTree: false };
+    }
   }
-  if (blob.error) {
-    return { ok: false, errors: [blob.error], config: null, useWorkingTree: false };
-  }
-  try {
-    const parsed = parseToml(blob.text);
-    const res = validateAndExpandConfig(parsed);
-    return { ...res, useWorkingTree: false };
-  } catch (err) {
-    return { ok: false, errors: [`Failed parsing spina.toml at ${headSha.slice(0, 12)}: ${err.message}`], config: null, useWorkingTree: false };
-  }
+  return { ok: false, errors: [`Missing spina config (${cands.join(' or ')}) at ${headSha.slice(0, 12)}`], config: null, useWorkingTree: false };
 }
 
 function collectWorkingTreeChanges(repoRoot, gitPrefix, env) {
@@ -94,7 +99,8 @@ function listManagedGeneratedPaths(repoRoot, config, headSha, useWorkingTree, en
       const bundle = buildAllArtifacts(repoRoot, config);
       return [...new Set(bundle.outputs.map((o) => o.relPath))].sort(cmpCodeUnit);
     } catch {}
-    const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+    const lockRel = lockFileRel(config);
+    const lockLoaded = readJsonSafe(path.join(repoRoot, lockRel), lockRel, { allowMissing: true });
     const out = new Set(['generated/manifest.json']);
     if (lockLoaded.ok && isPlainObject(lockLoaded.value?.generated)) {
       for (const rel of Object.keys(lockLoaded.value.generated)) {
@@ -115,7 +121,7 @@ function listManagedGeneratedPaths(repoRoot, config, headSha, useWorkingTree, en
       }
     } catch {}
   }
-  const lockBlob = readGitBlob(repoRoot, headSha, 'spina.lock', env);
+  const lockBlob = readGitBlob(repoRoot, headSha, lockFileRel(config), env);
   if (lockBlob.exists && !lockBlob.error) {
     try {
       const lock = JSON.parse(lockBlob.text);
@@ -129,10 +135,11 @@ function listManagedGeneratedPaths(repoRoot, config, headSha, useWorkingTree, en
   return [...out].sort(cmpCodeUnit);
 }
 
-function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env) {
+function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env, config = null) {
+  const varRel = `${contractsDirRel(config)}/variances.json`;
   let text = null;
   if (useWorkingTree) {
-    const abs = path.join(repoRoot, 'contracts', 'variances.json');
+    const abs = path.join(repoRoot, varRel);
     try {
       if (!fs.existsSync(abs)) return { files: new Set(), invalid: false };
       text = fs.readFileSync(abs, 'utf8');
@@ -140,7 +147,7 @@ function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env) {
       return { files: new Set(), invalid: true };
     }
   } else {
-    const blob = readGitBlob(repoRoot, headSha, 'contracts/variances.json', env);
+    const blob = readGitBlob(repoRoot, headSha, varRel, env);
     if (!blob.exists) return { files: new Set(), invalid: false };
     if (blob.error) return { files: new Set(), invalid: true };
     text = blob.text;
@@ -159,10 +166,11 @@ function loadVarianceReferencedFiles(repoRoot, headSha, useWorkingTree, env) {
   }
 }
 
-function loadPrebuiltArtifactPaths(repoRoot, headSha, useWorkingTree, env) {
+function loadPrebuiltArtifactPaths(repoRoot, headSha, useWorkingTree, env, config = null) {
+  const lockRel = lockFileRel(config);
   let text = null;
   if (useWorkingTree) {
-    const abs = path.join(repoRoot, 'spina.lock');
+    const abs = path.join(repoRoot, lockRel);
     try {
       if (!fs.existsSync(abs)) return { files: new Set(), invalid: false };
       text = fs.readFileSync(abs, 'utf8');
@@ -170,7 +178,7 @@ function loadPrebuiltArtifactPaths(repoRoot, headSha, useWorkingTree, env) {
       return { files: new Set(), invalid: true };
     }
   } else {
-    const blob = readGitBlob(repoRoot, headSha, 'spina.lock', env);
+    const blob = readGitBlob(repoRoot, headSha, lockRel, env);
     if (!blob.exists) return { files: new Set(), invalid: false };
     if (blob.error) return { files: new Set(), invalid: true };
     text = blob.text;
@@ -232,7 +240,7 @@ function matchPlatformRoots(rel, config) {
   return hits;
 }
 
-export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = false } = {}) {
+export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = false, configPath = null } = {}) {
   const env = cleanGitEnv();
   const baseRes = resolveCommit(repoRoot, base, '--base', env);
   if (!baseRes.ok) {
@@ -261,7 +269,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     };
   }
 
-  const cfgRes = loadConfigForImpact(repoRoot, headRes.sha, includeWorkingTree, env);
+  const cfgRes = loadConfigForImpact(repoRoot, headRes.sha, includeWorkingTree, env, configPath);
   if (!cfgRes.ok) {
     return {
       ok: false,
@@ -336,8 +344,8 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
   const managedGeneratedPaths = listManagedGeneratedPaths(repoRoot, config, headRes.sha, useWorkingTree, env);
   const managedSet = new Set(managedGeneratedPaths);
   const managedDirs = managedOutputDirs(config);
-  const varianceRef = loadVarianceReferencedFiles(repoRoot, headRes.sha, useWorkingTree, env);
-  const prebuiltRef = loadPrebuiltArtifactPaths(repoRoot, headRes.sha, useWorkingTree, env);
+  const varianceRef = loadVarianceReferencedFiles(repoRoot, headRes.sha, useWorkingTree, env, config);
+  const prebuiltRef = loadPrebuiltArtifactPaths(repoRoot, headRes.sha, useWorkingTree, env, config);
 
   const p = resolvePaths(config);
   const adaptiveRel = config.adaptive?.enabled === false
@@ -362,10 +370,14 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
   }
 
+  const cDir = contractsDirRel(config);
+  const cfgRel = configFileRel(config);
+  const lockRel = lockFileRel(config);
+  const escapedCDir = cDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const normDir = (d, fallback) => path.posix.normalize(String(d ?? fallback).replace(/\\/g, '/')).replace(/\/+$/, '');
-  const capDir = normDir(config.ownership?.capabilities_dir, 'contracts/capabilities');
-  const infraFile = normDir(config.ownership?.infra_file, 'contracts/ownership-infra.json');
-  const routesFile = normDir(config.ownership?.routes_file, 'contracts/routes.json');
+  const capDir = normDir(config.ownership?.capabilities_dir, `${cDir}/capabilities`);
+  const infraFile = normDir(config.ownership?.infra_file, `${cDir}/ownership-infra.json`);
+  const routesFile = normDir(config.ownership?.routes_file, `${cDir}/routes.json`);
   const journalDir = normDir(config.journal?.dir, '.spina/journal');
   const surfaceRoots = resolveSurfaceRoots(config);
   const addPhase1Ownership = () => {
@@ -416,7 +428,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       }
     }
 
-    if (rel === 'spina.toml') {
+    if (rel === cfgRel) {
       changedDomains.add('config');
       addAllPlatforms();
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
@@ -434,7 +446,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       abiContractChanged = true;
       continue;
     }
-    if (rel === 'spina.lock') {
+    if (rel === lockRel) {
       changedDomains.add('lock');
       addAllPlatforms();
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
@@ -474,7 +486,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         addAllPlatforms();
       }
     }
-    if (rel === 'contracts/surfaces.json') {
+    if (rel === `${cDir}/surfaces.json`) {
       changedDomains.add('surfaces');
       addAllPlatforms();
       requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
@@ -484,14 +496,14 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       }
       continue;
     }
-    if (rel === 'contracts/coverage.json') {
+    if (rel === `${cDir}/coverage.json`) {
       changedDomains.add('coverage');
       addAllPlatforms();
       requiredInvariants.add('INV_SPINA_CLEAN_GEN');
       requiredInvariants.add('INV_EVIDENCE_COVERAGE');
       continue;
     }
-    if (rel === 'contracts/brand.json') {
+    if (rel === `${cDir}/brand.json`) {
       changedDomains.add('brand');
       addAllPlatforms();
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
@@ -501,11 +513,11 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       }
       continue;
     }
-    if (rel.startsWith('contracts/')) {
-      const cat = classifyContractDomain(rel, adaptiveRel);
-      const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
-      const isUiSpecPath = rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/');
-      const isTokenSibling = /^contracts\/tokens[^/]*\.json$/.test(rel);
+    if (isUnderContractsDir(rel, config)) {
+      const cat = classifyContractDomain(rel, adaptiveRel, cDir);
+      const uiSpecDir = (config?.ui_spec?.dir ?? `${cDir}/ui-spec`).replace(/\/+$/, '');
+      const isUiSpecPath = rel.startsWith(`${uiSpecDir}/`) || rel.startsWith(`${cDir}/ui-spec/`);
+      const isTokenSibling = new RegExp(`^${escapedCDir}/tokens[^/]*\\.json$`).test(rel);
       if (cat >= 1 && cat <= 6) {
         const domain = CONTRACT_DOMAINS[cat - 1];
         changedDomains.add(domain);

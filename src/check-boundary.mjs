@@ -10,37 +10,50 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_LEAK_PATTERNS_REF, resolvePaths } from './constants.mjs';
+import { DEFAULT_LEAK_PATTERNS_REF, contractsDirRel, lockFileRel, resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, inventoryRepo, sha256File } from './hash.mjs';
 import { langForPath, maskStrings, stripComments } from './lexer.mjs';
-import { HARMONY_HEX_RE, HARMONY_OHOS_RE, readJsonSafe } from './utils.mjs';
+import { LEGACY_V1_RULE_META } from './secret-v1-compat.mjs';
+import { HARMONY_HEX_RE, HARMONY_OHOS_RE, isPlainObject, readJsonSafe } from './utils.mjs';
 
 const NON_MACOS_RE = /(?:^|\/)(?:ios|android|harmony|windows|linux|web|tui)\//i;
 const HARMONY_ANY_RE = /(?::\s*(?:[^;\n=]*\b(?:any|unknown|ESObject)\b)|\bas\s+(?:any|unknown|ESObject)\b|<\s*(?:[^>\n]*\b(?:any|unknown|ESObject)\b)\s*>|\btype\s+\w+\s*=\s*(?:(?:(?!\n\s*(?:export|async|const|let|var|function|class|interface|type|enum|import|return)\b)[^;])*\b(?:any|unknown|ESObject)\b))/s;
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
-// Display/log-redaction rules in secret_patterns.json that match benign source identifiers or loopback ports.
-const DISPLAY_ONLY_SECRET_RULE_NAMES = new Set([
-  'account_id',
-  'proxy_port_8787',
-  'tailscale_url',
-]);
+const ALLOWED_RHS_FILTERS = new Set(['none', 'env_assign', 'cli_flag', 'bearer']);
+const META_FIELD_NAMES = new Set(['display_only', 'source_min_len', 'rhs_filter', 'doc_prose_exempt', 'anchor_trailing_token']);
 
-// Enforce real secret lengths on source-code scans (matching Legion-13 SECRET_PATTERNS).
-const SOURCE_MIN_LEN_BY_RULE = new Map([
-  ['anthropic_key', 20],
-  ['openai_key', 20],
-  ['xai_key', 20],
-  ['github_token', 20],
-  ['google_api_key', 35],
-  ['bearer_token', 16],
-]);
-
-const ASSIGNMENT_RHS_FILTER_RULES = new Set([
-  'generic_secret_env',
-  'provider_env_assign',
-  'cli_secret_flag',
-]);
+function validateRuleMeta(rawMeta, label, errors) {
+  if (!isPlainObject(rawMeta)) {
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): ${label} must be a JSON object`);
+    return null;
+  }
+  const out = {};
+  for (const k of ['display_only', 'doc_prose_exempt', 'anchor_trailing_token']) {
+    if (Object.hasOwn(rawMeta, k) && rawMeta[k] !== undefined) {
+      if (typeof rawMeta[k] !== 'boolean') {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): ${label}.${k} must be a boolean`);
+      } else {
+        out[k] = rawMeta[k];
+      }
+    }
+  }
+  if (Object.hasOwn(rawMeta, 'source_min_len') && rawMeta.source_min_len !== undefined) {
+    if (!Number.isInteger(rawMeta.source_min_len) || rawMeta.source_min_len < 1) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): ${label}.source_min_len must be a positive integer`);
+    } else {
+      out.source_min_len = rawMeta.source_min_len;
+    }
+  }
+  if (Object.hasOwn(rawMeta, 'rhs_filter') && rawMeta.rhs_filter !== undefined) {
+    if (typeof rawMeta.rhs_filter !== 'string' || !ALLOWED_RHS_FILTERS.has(rawMeta.rhs_filter)) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): ${label}.rhs_filter invalid (${JSON.stringify(rawMeta.rhs_filter)})`);
+    } else {
+      out.rhs_filter = rawMeta.rhs_filter;
+    }
+  }
+  return out;
+}
 
 const BENIGN_TOGGLE_OR_SENTINEL_RE = /^(?:0|1|true|false|yes|no|on|off|placeholder|changeme|change[-_]me|example|dummy|fixture|synthetic|unset|none|null|nil|todo|tbd|redacted|masked|\[REDACTED\]|<REDACTED>|\*{3,}|x{3,}|\.{3,})$/i;
 const DESCRIPTIVE_PLACEHOLDER_RE = /^(?:replace[-_]with[-_][a-z0-9._-]{2,64}|your[-_][a-z0-9._-]{2,40}[-_]here|insert[-_][a-z0-9._-]{2,40}[-_]here)$/i;
@@ -125,8 +138,8 @@ function isBenignSecretAssignmentRhs(rawRhs, restAfterMatch = '') {
   return false;
 }
 
-function extractAssignmentRhs(ruleName, match) {
-  if (ruleName === 'cli_secret_flag') {
+function extractAssignmentRhs(rhsFilter, match) {
+  if (rhsFilter === 'cli_flag') {
     if (typeof match[1] === 'string' && match[0].startsWith(match[1])) {
       return match[0].slice(match[1].length);
     }
@@ -141,29 +154,31 @@ const MARKDOWN_EXT_RE = /\.(?:md|markdown)$/i;
 const PROSE_LOWER_WORD_RE = /^[a-z]{1,20}[.,;:!?)]*$/;
 
 function isSourceSecretMatch(entry, match, text, rel = '') {
-  if (entry.name === 'bearer_token') {
-    const tok = match[0].replace(/^Bearer\s+/i, '');
+  const meta = entry.meta ?? {};
+  const rhsFilter = meta.rhs_filter ?? 'none';
+  if (rhsFilter === 'bearer') {
+    const tok = match[0].replace(/^\S+\s+/, '');
     return !DESCRIPTIVE_PLACEHOLDER_RE.test(tok) && !ANGLE_OR_MUSTACHE_PLACEHOLDER_RE.test(tok);
   }
-  if (entry.name === 'cli_secret_flag') {
+  if (rhsFilter === 'cli_flag') {
     const matched = match[0];
     // Reject markdown inline-code hyphenated prose compounds where a backtick precedes a single dash.
-    if (MARKDOWN_EXT_RE.test(rel) && matched.startsWith('-') && !matched.startsWith('--') && match.index > 0 && text[match.index - 1] === '`') {
+    if (meta.doc_prose_exempt && MARKDOWN_EXT_RE.test(rel) && matched.startsWith('-') && !matched.startsWith('--') && match.index > 0 && text[match.index - 1] === '`') {
       return false;
     }
-    const rhs = extractAssignmentRhs(entry.name, match);
+    const rhs = extractAssignmentRhs(rhsFilter, match);
     if (rhs !== null) {
-      if (MARKDOWN_EXT_RE.test(rel) && /^--?[A-Za-z0-9_-]+\s+/.test(matched) && PROSE_LOWER_WORD_RE.test(rhs.trim())) {
+      if (meta.doc_prose_exempt && MARKDOWN_EXT_RE.test(rel) && /^--?[A-Za-z0-9_-]+\s+/.test(matched) && PROSE_LOWER_WORD_RE.test(rhs.trim())) {
         return false;
       }
       const afterIdx = match.index + matched.length;
-      const restAfterMatch = text.slice(afterIdx, afterIdx + 4096);
+      const restAfterMatch = meta.anchor_trailing_token === false ? '' : text.slice(afterIdx, afterIdx + 4096);
       if (isBenignSecretAssignmentRhs(rhs, restAfterMatch)) return false;
     }
     return true;
   }
-  if (ASSIGNMENT_RHS_FILTER_RULES.has(entry.name)) {
-    const rhs = extractAssignmentRhs(entry.name, match);
+  if (rhsFilter === 'env_assign') {
+    const rhs = extractAssignmentRhs(rhsFilter, match);
     if (rhs !== null) {
       const afterIdx = match.index + match[0].length;
       const restAfterMatch = text.slice(afterIdx, afterIdx + 4096);
@@ -316,12 +331,13 @@ function checkMacosTccBoundary(repoRoot, config, allFiles, errors, p) {
   }
 }
 
-function checkPrebuiltAndFastLoop(repoRoot, mode, errors) {
+function checkPrebuiltAndFastLoop(repoRoot, config, mode, errors) {
   const localCore = String(process.env.SPINA_LOCAL_CORE ?? '').trim().toLowerCase();
   if (mode === 'release' && (localCore === '1' || localCore === 'true' || localCore === 'yes')) {
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: SPINA_LOCAL_CORE=1 is strictly forbidden in --mode release');
   }
-  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  const lockRel = lockFileRel(config);
+  const lockLoaded = readJsonSafe(path.join(repoRoot, lockRel), lockRel, { allowMissing: true });
   if (!lockLoaded.ok) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: ${lockLoaded.error}`); return; }
   if (lockLoaded.missing) return;
   const prebuilt = lockLoaded.value.prebuilt_artifacts ?? {};
@@ -388,8 +404,9 @@ function checkHarmonyDtos(repoRoot, allFiles, errors, p) {
   }
 }
 
-function checkBrandGuard(repoRoot, allFiles, errors) {
-  const brandLoaded = readJsonSafe(path.join(repoRoot, 'contracts', 'brand.json'), 'contracts/brand.json', { allowMissing: true });
+function checkBrandGuard(repoRoot, config, allFiles, errors) {
+  const brandRel = `${contractsDirRel(config)}/brand.json`;
+  const brandLoaded = readJsonSafe(path.join(repoRoot, brandRel), brandRel, { allowMissing: true });
   if (!brandLoaded.ok) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): ${brandLoaded.error}`); return; }
   if (brandLoaded.missing) return;
   const brand = brandLoaded.value;
@@ -400,13 +417,13 @@ function checkBrandGuard(repoRoot, allFiles, errors) {
   try {
     masks = (Array.isArray(brand.allow_masks) ? brand.allow_masks : []).map((p) => new RegExp(p, 'gi'));
   } catch (err) {
-    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): invalid allow_masks regex in contracts/brand.json: ${err.message}`);
+    errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (brand): invalid allow_masks regex in ${brandRel}: ${err.message}`);
     return;
   }
   const allowPaths = Array.isArray(brand.allow_paths) ? brand.allow_paths : [];
   for (const abs of allFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (rel === 'contracts/brand.json' || rel.endsWith('.lock') || rel.endsWith('.png')) continue;
+    if (rel === brandRel || rel.endsWith('.lock') || rel.endsWith('.png')) continue;
     if (allowPaths.some((p) => rel === p || (p.endsWith('/') && rel.startsWith(p)))) continue;
     let masked = safeReadText(abs, errors, rel);
     if (masked === null) continue;
@@ -482,6 +499,30 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     errors.push('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): unrecognized or empty secret_patterns.json catalog');
     return;
   }
+  const catalogVersion = (catalog && !Array.isArray(catalog) && Number.isInteger(catalog.version)) ? catalog.version : 1;
+  const allowV1Compat = catalogVersion < 2 && !(catalog && !Array.isArray(catalog) && catalog.strict_metadata === true);
+  const catalogMetaMap = (catalog && !Array.isArray(catalog) && isPlainObject(catalog.metadata)) ? catalog.metadata : {};
+  const companionMetaPath = path.resolve(legionRoot, 'scripts', 'secret_patterns.meta.json');
+  let companionMetaMap = {};
+  if (fs.existsSync(companionMetaPath)) {
+    let compReal;
+    try {
+      compReal = fs.realpathSync(companionMetaPath);
+      if (compReal === rootReal || compReal.startsWith(rootReal + path.sep)) {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): secret_patterns.meta.json resolves inside repository root: ${compReal}`);
+        return;
+      }
+      const compLoaded = readJsonSafe(compReal, 'secret_patterns.meta.json', { requireObject: true });
+      if (!compLoaded.ok) {
+        errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): ${compLoaded.error}`);
+        return;
+      }
+      companionMetaMap = isPlainObject(compLoaded.value.rules) ? compLoaded.value.rules : {};
+    } catch (err) {
+      errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): cannot read secret_patterns.meta.json: ${err.message}`);
+      return;
+    }
+  }
   const compiled = [];
   let skippedDisplayOnly = 0;
   for (const p of rawPatterns) {
@@ -513,11 +554,28 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): unsupported flag "${badFlag}" in pattern "${name}"`);
       continue;
     }
-    if (DISPLAY_ONLY_SECRET_RULE_NAMES.has(name)) {
+    const inlineRaw = {};
+    let hasInlineMeta = false;
+    if (p && typeof p === 'object') {
+      for (const mk of META_FIELD_NAMES) {
+        if (Object.hasOwn(p, mk)) { inlineRaw[mk] = p[mk]; hasInlineMeta = true; }
+      }
+    }
+    const hasCatMeta = Object.hasOwn(catalogMetaMap, name);
+    const hasCompMeta = Object.hasOwn(companionMetaMap, name);
+    const compMeta = hasCompMeta ? (validateRuleMeta(companionMetaMap[name], `secret_patterns.meta.json.${name}`, errors) ?? {}) : {};
+    const catMeta = hasCatMeta ? (validateRuleMeta(catalogMetaMap[name], `secret_patterns.json.metadata.${name}`, errors) ?? {}) : {};
+    const inlineMeta = hasInlineMeta ? (validateRuleMeta(inlineRaw, `secret_patterns.json[${name}]`, errors) ?? {}) : {};
+    const baseMeta = (allowV1Compat && !hasInlineMeta && !hasCatMeta && !hasCompMeta && Object.hasOwn(LEGACY_V1_RULE_META, name))
+      ? LEGACY_V1_RULE_META[name]
+      : {};
+    const meta = { ...baseMeta, ...compMeta, ...catMeta, ...inlineMeta };
+
+    if (meta.display_only === true) {
       skippedDisplayOnly++;
       continue;
     }
-    const minLen = SOURCE_MIN_LEN_BY_RULE.get(name);
+    const minLen = meta.source_min_len;
     if (minLen !== undefined) {
       let rewrote = 0;
       pat = pat.replace(/\{(\d+),\}(?=$|\||\)|\$|\\b)/g, (_, n) => {
@@ -530,7 +588,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     }
     try {
       flagSet.add('g');
-      compiled.push({ name, rx: new RegExp(pat, [...flagSet].join('')) });
+      compiled.push({ name, meta, rx: new RegExp(pat, [...flagSet].join('')) });
     } catch (err) {
       errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): failed to compile pattern "${name}": ${err.message}`);
     }
@@ -551,6 +609,7 @@ function checkExternalSecretPatterns(repoRoot, config, allFiles, errors, warning
     const enc = detectUtfEncoding(head) ?? 'utf8';
     let matchedRule;
     if (size > MAX_FULL_TEXT_SCAN_BYTES) {
+      warnings.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP (secret-scan): large file (${size} bytes) scanned in ${TEXT_CHUNK_BYTES}-byte streaming chunks: ${rel}`);
       try { matchedRule = scanLargeTextFile(abs, enc, compiled, rel); } catch (err) { errors.push(`INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: failed scanning ${rel}: ${err.message}`); continue; }
     } else {
       let buf;
@@ -578,9 +637,9 @@ export function checkPlatformBoundary(repoRoot, config, { mode = 'dev', inventor
   const p = resolvePaths(config);
   errors.push(...inv.readErrors);
   checkMacosTccBoundary(repoRoot, config, inv.files, errors, p);
-  checkPrebuiltAndFastLoop(repoRoot, mode, errors);
+  checkPrebuiltAndFastLoop(repoRoot, config, mode, errors);
   checkHarmonyDtos(repoRoot, inv.files, errors, p);
-  checkBrandGuard(repoRoot, inv.files, errors);
+  checkBrandGuard(repoRoot, config, inv.files, errors);
   checkExternalSecretPatterns(repoRoot, config, inv.files, errors, warnings, unprovisionedChecks, mode);
 
   return {

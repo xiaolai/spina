@@ -11,7 +11,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolvePaths } from './constants.mjs';
+import { contractsDirRel, resolvePaths } from './constants.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
 import { foldStrConcat, langForPath, stripComments } from './lexer.mjs';
 import { readJsonSafe } from './utils.mjs';
@@ -210,8 +210,9 @@ function checkCoreRt(repoRoot, config, errors, paths, allFiles) {
   }
 }
 
-function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile, strippedCache) {
-  const loaded = readJsonSafe(path.join(repoRoot, 'contracts', 'surfaces.json'), 'contracts/surfaces.json', { allowMissing: true });
+function checkWiringReachability(repoRoot, config, allFiles, errors, p, isShellFile, strippedCache) {
+  const surfRel = `${contractsDirRel(config)}/surfaces.json`;
+  const loaded = readJsonSafe(path.join(repoRoot, surfRel), surfRel, { allowMissing: true });
   if (!loaded.ok) { errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): ${loaded.error}`); return; }
   if (loaded.missing) return;
   const commands = Array.isArray(loaded.value.commands) ? loaded.value.commands : [];
@@ -245,8 +246,8 @@ function checkWiringReachability(repoRoot, allFiles, errors, p, isShellFile, str
   for (const cmd of commands) {
     if (typeof cmd !== 'string' || !cmd.trim()) continue;
     const cmdRe = new RegExp(`(?<![A-Za-z0-9_.])${cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_.])`);
-    if (!cmdRe.test(coreBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in contracts/surfaces.json has no backend handler in ${p.core}/ or ${p.daemon}/`);
-    if (!cmdRe.test(shellBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in contracts/surfaces.json is unwired in platform shells`);
+    if (!cmdRe.test(coreBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in ${surfRel} has no backend handler in ${p.core}/ or ${p.daemon}/`);
+    if (!cmdRe.test(shellBlob)) errors.push(`INV_RT_AND_WIRING_ISOLATION (wiring): command "${cmd}" in ${surfRel} is unwired in platform shells`);
   }
 }
 
@@ -287,7 +288,7 @@ export function checkRtAndWiringIsolation(repoRoot, config, { inventory = null }
 
   const strippedCache = makeStrippedCache();
   if (config.core.audio_rt) checkCoreRt(repoRoot, config, errors, p, inv.files);
-  checkWiringReachability(repoRoot, inv.files, errors, p, isShellFile, strippedCache);
+  checkWiringReachability(repoRoot, config, inv.files, errors, p, isShellFile, strippedCache);
 
   let rawUrlCount = 0;
   const purityCache = new Map();

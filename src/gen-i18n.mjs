@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { SPINA_GENERATOR_ABI_REV, resolvePaths } from './constants.mjs';
+import { SPINA_GENERATOR_ABI_REV, contractsDirRel, resolvePaths } from './constants.mjs';
 import { cmpCodeUnit, generatedBanner, inventoryRepo } from './hash.mjs';
 import { stripComments } from './lexer.mjs';
 import { IDENT_KEYWORDS, isPlainObject, readJsonSafe, sanitizeSegment } from './utils.mjs';
@@ -261,19 +261,19 @@ function windowsLocaleFolder(loc) {
   return loc === 'en' ? 'en-US' : loc === 'ja' ? 'ja-JP' : loc;
 }
 
-export function loadI18nCatalogs(repoRoot, { placeholderStyle = 'printf' } = {}) {
-  const dir = path.join(repoRoot, 'contracts', 'i18n');
-  if (!fs.existsSync(dir)) throw new Error('Missing contracts/i18n/ directory');
+export function loadI18nCatalogs(repoRoot, { placeholderStyle = 'printf', contractsDir = 'contracts' } = {}) {
+  const dir = path.join(repoRoot, contractsDir, 'i18n');
+  if (!fs.existsSync(dir)) throw new Error(`Missing ${contractsDir}/i18n/ directory`);
   const files = fs.readdirSync(dir).sort(cmpCodeUnit);
   const ftlFiles = files.filter((f) => f.endsWith('.ftl'));
   if (ftlFiles.length > 0) throw new Error(`Project Fluent (.ftl) is deferred in Spina v1; found: ${ftlFiles.join(', ')}`);
   const locales = files.filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort(cmpCodeUnit);
-  if (!locales.includes(SOURCE_LOCALE)) throw new Error(`contracts/i18n/ must contain source locale ${SOURCE_LOCALE}.json`);
+  if (!locales.includes(SOURCE_LOCALE)) throw new Error(`${contractsDir}/i18n/ must contain source locale ${SOURCE_LOCALE}.json`);
 
   const dicts = {};
   for (const loc of locales) {
     if (!BCP47_RE.test(loc)) throw new Error(`Invalid BCP 47 locale filename: "${loc}.json"`);
-    const loaded = readJsonSafe(path.join(dir, `${loc}.json`), `contracts/i18n/${loc}.json`, { rejectDuplicateKeys: true });
+    const loaded = readJsonSafe(path.join(dir, `${loc}.json`), `${contractsDir}/i18n/${loc}.json`, { rejectDuplicateKeys: true });
     if (!loaded.ok) throw new Error(loaded.error);
     const flat = flattenI18nTree(loaded.value, loc);
     dicts[loc] = Object.create(null);
@@ -940,7 +940,7 @@ export function checkI18nParity(repoRoot, config, { mode = 'dev', inventory = nu
 
   let catalog;
   try {
-    catalog = loadI18nCatalogs(repoRoot, { placeholderStyle });
+    catalog = loadI18nCatalogs(repoRoot, { placeholderStyle, contractsDir: contractsDirRel(config) });
   } catch (err) {
     return {
       invariant: 'INV_I18N_PARITY',
@@ -1091,7 +1091,7 @@ export function generateI18n(config, repoRoot, i18nSha256) {
   if (config.contracts.i18n === 'none') return [];
   const placeholderStyle = config.i18n?.placeholder_style ?? 'printf';
   const namedMode = placeholderStyle === 'named';
-  const { locales, keys, dicts } = loadI18nCatalogs(repoRoot, { placeholderStyle });
+  const { locales, keys, dicts } = loadI18nCatalogs(repoRoot, { placeholderStyle, contractsDir: contractsDirRel(config) });
   const argSpecs = buildKeyArgSpecs(locales, keys, dicts, namedMode);
   const platforms = new Set(config.platforms);
   const p = resolvePaths(config);

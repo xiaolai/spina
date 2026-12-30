@@ -12,8 +12,12 @@ import {
   CABI_BYTES_ABI_VERSION,
   CONTRACT_DOMAINS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
+  DEFAULT_CONTRACTS_DIR,
   DEFAULT_PATHS,
+  ROOT_ALLOWED_DOC_SYMLINKS,
   SPINA_GENERATOR_ABI_REV,
+  contractsDirRel,
+  isUnderContractsDir,
   resolvePaths,
 } from './constants.mjs';
 import { cmpCodeUnit, isPlainObject } from './utils.mjs';
@@ -66,6 +70,59 @@ export function assertNoSymlinkEscape(repoRoot, targetPath) {
     }
   }
   return resolved;
+}
+
+const BENIGN_DOC_LINK_RE = /^(?:\.\.\/){0,2}(?:AGENTS|CLAUDE|GEMINI)\.md$/;
+const ALLOWED_DOC_SYMLINK_SET = new Set(ROOT_ALLOWED_DOC_SYMLINKS);
+
+/**
+ * Scoped symlink security policy:
+ * Allows ONLY repo-root instruction symlinks (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
+ * whose relative link target stays within at most 2 parent hops (`../` or `../../`,
+ * matching worktree-hub layouts), resolves to an existing regular file with an allowlisted
+ * instruction basename, and remains inside the 2-level hub boundary.
+ * Every symlink inside `contracts/`, `generated/`, `core/`, `.spina/`, platform dirs, or
+ * anywhere escaping the boundary is strictly rejected.
+ */
+export function isAllowedBenignRepoSymlink(repoRoot, symAbs, config = null) {
+  const rootResolved = path.resolve(repoRoot);
+  const absResolved = path.resolve(symAbs);
+  const rel = path.relative(rootResolved, absResolved).split(path.sep).join('/');
+  if (!rel || rel.includes('/') || !ALLOWED_DOC_SYMLINK_SET.has(rel)) return false;
+  if (isUnderContractsDir(rel, config)) return false;
+  let lst;
+  try {
+    lst = fs.lstatSync(absResolved);
+  } catch {
+    return false;
+  }
+  if (!lst.isSymbolicLink()) return false;
+  let rawTarget;
+  try {
+    rawTarget = fs.readlinkSync(absResolved);
+  } catch {
+    return false;
+  }
+  if (path.isAbsolute(rawTarget) || rawTarget.includes('\\') || !BENIGN_DOC_LINK_RE.test(rawTarget)) {
+    return false;
+  }
+  let realTarget;
+  let targetStat;
+  try {
+    realTarget = fs.realpathSync(absResolved);
+    targetStat = fs.statSync(realTarget);
+  } catch {
+    return false;
+  }
+  if (!targetStat.isFile()) return false;
+  if (!ALLOWED_DOC_SYMLINK_SET.has(path.basename(realTarget))) return false;
+  let hubRoot;
+  try {
+    hubRoot = fs.realpathSync(path.resolve(rootResolved, '..', '..'));
+  } catch {
+    hubRoot = path.resolve(rootResolved, '..', '..');
+  }
+  return realTarget.startsWith(hubRoot + path.sep);
 }
 
 /**
@@ -701,9 +758,9 @@ export function isContractPathIncluded(rel, config = null) {
  * v2 binds strictly to `domains.abi_sha256` + `domains.schema_sha256` + `abi_surface_sha256`.
  * Legacy v1 manifests (without v2 fields) fall back to `contract_sha256` + `core_sha256`.
  */
-function hashLegacyContractsNonMd(repoRoot) {
-  const contractsDir = path.join(repoRoot, 'contracts');
-  const inv = inventoryRepo(contractsDir, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
+function hashLegacyContractsNonMd(repoRoot, contractsDir = DEFAULT_CONTRACTS_DIR) {
+  const contractsAbs = path.join(repoRoot, contractsDir);
+  const inv = inventoryRepo(contractsAbs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
   if (inv.symlinks.length > 0) throw new Error(`Symlink rejected inside repository boundary: ${path.relative(repoRoot, inv.symlinks[0]).split(path.sep).join('/')}`);
   if (inv.readErrors.length > 0) throw new Error(inv.readErrors[0]);
   const rows = [];
@@ -743,7 +800,7 @@ export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
     };
   }
   const contractSha = hashContractsDir(repoRoot, config).contractSha256;
-  const legacyContractSha = doc.contract_sha256 === contractSha ? contractSha : hashLegacyContractsNonMd(repoRoot);
+  const legacyContractSha = doc.contract_sha256 === contractSha ? contractSha : hashLegacyContractsNonMd(repoRoot, contractsDirRel(config));
   const coreSha = hashCoreSources(repoRoot, config);
   if (doc.contract_sha256 !== contractSha && doc.contract_sha256 !== legacyContractSha) errors.push('contract_sha256 mismatch (manifest stale)');
   if (doc.core_sha256 !== coreSha) errors.push('core_sha256 mismatch (core sources modified since build)');
@@ -757,25 +814,29 @@ export function checkAbiManifestFreshness(doc, repoRoot, config = null) {
 }
 
 /**
- * Classify a repo-relative path under `contracts/` into its domain category (matching Rattle tag 4):
+ * Classify a repo-relative path under `contracts/` (or configured `[paths].contracts`) into its domain category (matching Rattle tag 4):
  * 0=DOC_MD, 1=tokens, 2=i18n, 3=adaptive, 4=abi, 5=schema, 6=variances, 7=other.
  */
-export function classifyContractDomain(rel, adaptiveContractRel = DEFAULT_ADAPTIVE_CONTRACT_PATH) {
+export function classifyContractDomain(rel, adaptiveContractRel = DEFAULT_ADAPTIVE_CONTRACT_PATH, contractsDir = DEFAULT_CONTRACTS_DIR) {
   const norm = String(rel).split(path.sep).join('/');
   if (norm.toLowerCase().endsWith('.md')) return 0;
   if (norm === adaptiveContractRel) return 3;
-  if (norm === 'contracts/tokens.json' || norm.startsWith('contracts/tokens/')) return 1;
-  if (norm.startsWith('contracts/i18n/')) return 2;
-  if (norm.startsWith('contracts/adaptive/')) return 3;
-  if (norm === 'contracts/abi.json' || norm.startsWith('contracts/abi/')) return 4;
-  if (norm === 'contracts/schema_v1.json' || norm.startsWith('contracts/schema/')) return 5;
-  if (norm === 'contracts/variances.json' || norm.startsWith('contracts/variances/')) return 6;
+  const cNorm = contractsDir !== DEFAULT_CONTRACTS_DIR && norm.startsWith(`${contractsDir}/`)
+    ? `contracts/${norm.slice(contractsDir.length + 1)}`
+    : norm;
+  if (cNorm === 'contracts/tokens.json' || cNorm.startsWith('contracts/tokens/')) return 1;
+  if (cNorm.startsWith('contracts/i18n/')) return 2;
+  if (cNorm.startsWith('contracts/adaptive/')) return 3;
+  if (cNorm === 'contracts/abi.json' || cNorm.startsWith('contracts/abi/')) return 4;
+  if (cNorm === 'contracts/schema_v1.json' || cNorm.startsWith('contracts/schema/')) return 5;
+  if (cNorm === 'contracts/variances.json' || cNorm.startsWith('contracts/variances/')) return 6;
   return 7;
 }
 
-/** Compute per-file SHA-256 maps, domain-scoped hashes, docs hash, and aggregate non-`.md` digest for `contracts/`. */
+/** Compute per-file SHA-256 maps, domain-scoped hashes, docs hash, and aggregate non-`.md` digest for configured contracts dir. */
 export function hashContractsDir(repoRoot, config = null) {
-  const contractsDir = path.join(repoRoot, 'contracts');
+  const cDirRel = contractsDirRel(config);
+  const contractsDir = path.join(repoRoot, cDirRel);
   let st = null;
   try {
     st = fs.lstatSync(contractsDir);
@@ -784,7 +845,7 @@ export function hashContractsDir(repoRoot, config = null) {
   }
   if (st !== null) {
     assertNoSymlinkEscape(repoRoot, contractsDir);
-    if (!st.isDirectory()) throw new Error('contracts must be a directory');
+    if (!st.isDirectory()) throw new Error(`${cDirRel} must be a directory`);
   }
   const inv = inventoryRepo(contractsDir, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
   if (inv.symlinks.length > 0) {
@@ -794,9 +855,10 @@ export function hashContractsDir(repoRoot, config = null) {
   if (inv.readErrors.length > 0) {
     throw new Error(inv.readErrors[0]);
   }
+  const defaultAdaptiveRel = `${cDirRel}/adaptive.json`;
   const adaptiveRel = config?.adaptive?.enabled === false
-    ? DEFAULT_ADAPTIVE_CONTRACT_PATH
-    : (config?.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH);
+    ? defaultAdaptiveRel
+    : (config?.adaptive?.contract ?? defaultAdaptiveRel);
   const fileHashes = {};
   const docHashes = {};
   const domainBuckets = Object.fromEntries(CONTRACT_DOMAINS.map((d) => [d, []]));
@@ -807,7 +869,7 @@ export function hashContractsDir(repoRoot, config = null) {
     assertNoSymlinkEscape(repoRoot, abs);
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
     const digest = sha256File(abs);
-    const cat = classifyContractDomain(rel, adaptiveRel);
+    const cat = classifyContractDomain(rel, adaptiveRel, cDirRel);
     if (cat === 0) {
       docHashes[rel] = digest;
       docRows.push([rel, digest]);
@@ -815,7 +877,7 @@ export function hashContractsDir(repoRoot, config = null) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);
       domainBuckets[CONTRACT_DOMAINS[cat - 1]].push([rel, digest]);
-    } else if (rel === 'contracts/coverage.json') {
+    } else if (rel === `${cDirRel}/coverage.json`) {
       fileHashes[rel] = digest;
       contractRows.push([rel, digest]);
     } else if (isContractPathIncluded(rel, config)) {
@@ -1054,13 +1116,17 @@ export function formatSpinaToml(config) {
     }
   }
   const customPaths = config.paths
-    ? Object.entries(config.paths).filter(([k, v]) => config._hasPathsSec || v !== DEFAULT_PATHS[k])
+    ? Object.entries(config.paths).filter(([k, v]) => (
+      k === 'contracts' ? (config._hasContractsPath || v !== DEFAULT_CONTRACTS_DIR)
+        : k === 'lock_file' ? (config._hasLockFilePath || v !== 'spina.lock')
+          : (config._hasPathsSec || v !== DEFAULT_PATHS[k])
+    ))
     : [];
   if (customPaths.length > 0) {
     lines.push('');
     lines.push('[paths]');
     for (const [k, v] of customPaths) {
-      if (config._hasPathsSec || v !== DEFAULT_PATHS[k]) lines.push(`${k} = ${JSON.stringify(v)}`);
+      lines.push(`${k} = ${JSON.stringify(v)}`);
     }
   }
   if (config.platforms.includes('linux') && (config._hasTargetsSec || (config.targets?.linux && config.targets.linux !== 'rust'))) {

@@ -20,12 +20,17 @@ import {
   ALLOWED_TRANSPORTS,
   DEFAULT_ADAPTIVE_CONTRACT_PATH,
   DEFAULT_COMPACT_HEIGHT_MAX,
+  DEFAULT_CONFIG_REL,
+  DEFAULT_CONTRACTS_DIR,
   DEFAULT_LEAK_PATTERNS_REF,
+  DEFAULT_LOCK_FILE,
   DEFAULT_MAX_PERMANENT_VARIANCES,
   DEFAULT_PATHS,
   DEFAULT_PLATFORM_MODALITY,
   DEFAULT_PLATFORMS,
+  DOT_SPINA_CONFIG_REL,
   ERROR_CODES,
+  EXTRA_PATH_KEYS,
   PATH_KEYS,
   SLA_TIER_DEFAULTS,
   SPINA_SCHEMA_VERSION,
@@ -135,11 +140,10 @@ const TARGET_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const I18N_HELPER_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const TOOL_PROBE_RE = /^[a-zA-Z0-9._+-]{1,32}$/;
 const DOC_ONLY_CMD_RE = /\.(?:md|markdown|rst|txt)$/i;
-const PATH_KEYS_SET = new Set(PATH_KEYS);
+const PATH_KEYS_SET = new Set([...PATH_KEYS, ...EXTRA_PATH_KEYS]);
 const SAFE_PATH_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
-const CONTRACT_INCLUDE_RE = /^contracts\/[a-zA-Z0-9._/-]+$/;
 const VIEWPORT_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
-const ADAPTIVE_CONTRACT_RE = /^contracts\/[a-zA-Z0-9._/-]+\.json$/;
+const LOCK_FILE_EXT_RE = /\.(?:lock|json)$/i;
 
 /**
  * Pure model functions replayed 1:1 against frozen Rattle/AnTT vectors.
@@ -467,39 +471,56 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       }
     }
   }
-  const contractsInclude = [];
-  if (Object.hasOwn(contracts, 'include')) {
-    if (!Array.isArray(contracts.include)) {
-      errors.push('contracts.include must be an array of repo-relative paths under contracts/');
-    } else {
-      const seenInc = new Set();
-      for (const inc of contracts.include) {
-        const rawParts = typeof inc === 'string' ? inc.split('/').filter((s, idx, arr) => !(s === '' && idx === arr.length - 1)) : [];
-        const hasBadSeg = rawParts.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git');
-        if (
-          typeof inc !== 'string' || inc.trim() === '' || inc !== inc.trim()
-          || inc.includes('\\') || inc.includes('\0') || hasBadSeg
-          || path.isAbsolute(inc) || path.win32.isAbsolute(inc) || /^[a-zA-Z]:/.test(inc)
-          || inc.startsWith('-') || !CONTRACT_INCLUDE_RE.test(inc)
-        ) {
-          errors.push(`Invalid contracts.include path: ${JSON.stringify(inc)} (expected safe path under contracts/)`);
-        } else if (!seenInc.has(inc)) {
-          seenInc.add(inc);
-          contractsInclude.push(inc);
-        }
+  const resolvedPaths = { ...DEFAULT_PATHS };
+  let contractsDir = DEFAULT_CONTRACTS_DIR;
+  let lockFile = DEFAULT_LOCK_FILE;
+  let hasContractsPath = false;
+  let hasLockFilePath = false;
+  const isSafeRelPathStr = (v) => (
+    typeof v === 'string' && v.trim() !== '' && v === v.trim()
+    && !v.includes('\\') && !v.includes('\0') && !v.startsWith('-')
+    && !path.isAbsolute(v) && !path.win32.isAbsolute(v) && !/^[a-zA-Z]:/.test(v)
+    && !v.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git')
+    && SAFE_PATH_RE.test(v)
+  );
+  if (hasPathsSec) {
+    if (Object.hasOwn(pathsRaw, 'contracts')) {
+      const v = pathsRaw.contracts;
+      if (!isSafeRelPathStr(v)) {
+        errors.push(`paths.contracts must be a safe repo-relative directory path (no traversal/slashes): ${JSON.stringify(v)}`);
+      } else if (v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
+        errors.push(`paths.contracts (${JSON.stringify(v)}) cannot overlap reserved generated/ directory`);
+      } else {
+        contractsDir = v;
+        hasContractsPath = true;
       }
     }
-  }
-  const resolvedPaths = { ...DEFAULT_PATHS };
-  if (hasPathsSec) {
+    if (Object.hasOwn(pathsRaw, 'lock_file')) {
+      const v = pathsRaw.lock_file;
+      if (!isSafeRelPathStr(v) || !LOCK_FILE_EXT_RE.test(v)) {
+        errors.push(`paths.lock_file must be a safe repo-relative .lock/.json file path: ${JSON.stringify(v)}`);
+      } else if (v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
+        errors.push(`paths.lock_file (${JSON.stringify(v)}) cannot overlap reserved generated/ directory`);
+      } else {
+        lockFile = v;
+        hasLockFilePath = true;
+      }
+    }
+    const cLow = contractsDir.toLowerCase();
+    const lLow = lockFile.toLowerCase();
+    if (hasLockFilePath && (lLow === cLow || lLow.startsWith(`${cLow}/`) || cLow.startsWith(`${lLow}/`))) {
+      errors.push(`paths.lock_file (${JSON.stringify(lockFile)}) cannot overlap contracts directory (${JSON.stringify(contractsDir)})`);
+    }
     for (const [k, v] of Object.entries(pathsRaw)) {
-      if (!PATH_KEYS_SET.has(k)) continue;
-      if (typeof v !== 'string' || v.trim() === '' || v.includes('\\') || v.startsWith('-') || path.isAbsolute(v) || path.win32.isAbsolute(v) || /^[a-zA-Z]:/.test(v) || v.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') || !SAFE_PATH_RE.test(v)) {
+      if (!PATH_KEYS_SET.has(k) || k === 'contracts' || k === 'lock_file') continue;
+      if (!isSafeRelPathStr(v)) {
         errors.push(`paths.${k} must be a safe repo-relative directory path (no traversal/slashes): ${JSON.stringify(v)}`);
-      } else if (v.toLowerCase() === 'contracts' || v.toLowerCase().startsWith('contracts/')) {
-        errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap reserved contracts/ directory`);
+      } else if (v.toLowerCase() === cLow || v.toLowerCase().startsWith(`${cLow}/`) || cLow.startsWith(`${v.toLowerCase()}/`)) {
+        errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap contracts directory (${JSON.stringify(contractsDir)})`);
       } else if (v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
         errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap reserved generated/ directory`);
+      } else if (hasLockFilePath && (v.toLowerCase() === lLow || lLow.startsWith(`${v.toLowerCase()}/`))) {
+        errors.push(`paths.${k} (${JSON.stringify(v)}) cannot overlap paths.lock_file (${JSON.stringify(lockFile)})`);
       } else {
         resolvedPaths[k] = v;
       }
@@ -517,9 +538,37 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       }
     }
   }
+  const escapedContractsDir = contractsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const contractIncludeRe = new RegExp(`^${escapedContractsDir}/[a-zA-Z0-9._/-]+$`);
+  const adaptiveContractRe = new RegExp(`^${escapedContractsDir}/[a-zA-Z0-9._/-]+\\.json$`);
+  const defaultAdaptivePath = `${contractsDir}/adaptive.json`;
+
+  const contractsInclude = [];
+  if (Object.hasOwn(contracts, 'include')) {
+    if (!Array.isArray(contracts.include)) {
+      errors.push(`contracts.include must be an array of repo-relative paths under ${contractsDir}/`);
+    } else {
+      const seenInc = new Set();
+      for (const inc of contracts.include) {
+        const rawParts = typeof inc === 'string' ? inc.split('/').filter((s, idx, arr) => !(s === '' && idx === arr.length - 1)) : [];
+        const hasBadSeg = rawParts.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git');
+        if (
+          typeof inc !== 'string' || inc.trim() === '' || inc !== inc.trim()
+          || inc.includes('\\') || inc.includes('\0') || hasBadSeg
+          || path.isAbsolute(inc) || path.win32.isAbsolute(inc) || /^[a-zA-Z]:/.test(inc)
+          || inc.startsWith('-') || !contractIncludeRe.test(inc)
+        ) {
+          errors.push(`Invalid contracts.include path: ${JSON.stringify(inc)} (expected safe path under ${contractsDir}/)`);
+        } else if (!seenInc.has(inc)) {
+          seenInc.add(inc);
+          contractsInclude.push(inc);
+        }
+      }
+    }
+  }
 
   let adaptiveEnabled = false;
-  let adaptiveContract = DEFAULT_ADAPTIVE_CONTRACT_PATH;
+  let adaptiveContract = defaultAdaptivePath;
   let compactHeightMax = DEFAULT_COMPACT_HEIGHT_MAX;
   let compactHeightExplicit = false;
   if (hasAdaptiveSec) {
@@ -534,8 +583,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       const rawParts = typeof ac === 'string' ? ac.split('/') : [];
       const hasRawTraversal = rawParts.includes('..') || rawParts.includes('.');
       const norm = typeof ac === 'string' ? path.posix.normalize(ac.replace(/\\/g, '/')) : '';
-      if (typeof ac !== 'string' || ac.trim() === '' || ac.includes('\\') || hasRawTraversal || path.isAbsolute(ac) || path.win32.isAbsolute(ac) || /^[a-zA-Z]:/.test(ac) || ac.startsWith('-') || !ADAPTIVE_CONTRACT_RE.test(norm)) {
-        errors.push(`adaptive.contract must match ${ADAPTIVE_CONTRACT_RE} with no traversal: ${JSON.stringify(ac)}`);
+      if (typeof ac !== 'string' || ac.trim() === '' || ac.includes('\\') || hasRawTraversal || path.isAbsolute(ac) || path.win32.isAbsolute(ac) || /^[a-zA-Z]:/.test(ac) || ac.startsWith('-') || !adaptiveContractRe.test(norm)) {
+        errors.push(`adaptive.contract must match ${adaptiveContractRe} with no traversal: ${JSON.stringify(ac)}`);
       } else {
         adaptiveContract = norm;
       }
@@ -744,8 +793,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
             if (typeof a !== 'string' || a.trim() === '' || a !== a.trim() || a.includes('\\') || a.startsWith('-') || path.isAbsolute(a) || path.win32.isAbsolute(a) || /^[a-zA-Z]:/.test(a) || a.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') || !SAFE_PATH_RE.test(a)) {
               errors.push(`${prefix}.artifacts entry must be a safe repo-relative path: ${JSON.stringify(a)}`);
               okEntry = false;
-            } else if (a.toLowerCase() === 'contracts' || a.toLowerCase().startsWith('contracts/')) {
-              errors.push(`${prefix}.artifacts entry cannot reside inside contracts/: ${JSON.stringify(a)}`);
+            } else if (a.toLowerCase() === cLow || a.toLowerCase().startsWith(`${cLow}/`)) {
+              errors.push(`${prefix}.artifacts entry cannot reside inside ${contractsDir}/: ${JSON.stringify(a)}`);
               okEntry = false;
             } else {
               artifacts.push(a);
@@ -851,13 +900,16 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   }
 
   // [ownership] — opt-in 5-kind ownership manifest config (RFC §4.1).
+  const defaultCapsDir = `${contractsDir}/capabilities`;
+  const defaultRoutesFile = `${contractsDir}/routes.json`;
+  const defaultInfraFile = `${contractsDir}/ownership-infra.json`;
   const resolvedOwnership = {
     enabled: false,
     surface_roots: [],
     shared_ui_roots: [],
-    capabilities_dir: 'contracts/capabilities',
-    routes_file: 'contracts/routes.json',
-    infra_file: 'contracts/ownership-infra.json',
+    capabilities_dir: defaultCapsDir,
+    routes_file: defaultRoutesFile,
+    infra_file: defaultInfraFile,
     fanout_cap: 5,
   };
   if (hasOwnershipSec) {
@@ -871,17 +923,17 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       resolvedOwnership.shared_ui_roots = validateSafePathList(ownershipRaw.shared_ui_roots, 'ownership.shared_ui_roots');
     }
     if (Object.hasOwn(ownershipRaw, 'capabilities_dir')) {
-      if (!isSafeRepoRelPath(ownershipRaw.capabilities_dir) || !ownershipRaw.capabilities_dir.startsWith('contracts/')) {
-        errors.push(`ownership.capabilities_dir must be a safe path under contracts/: ${JSON.stringify(ownershipRaw.capabilities_dir)}`);
+      if (!isSafeRepoRelPath(ownershipRaw.capabilities_dir) || !ownershipRaw.capabilities_dir.startsWith(`${contractsDir}/`)) {
+        errors.push(`ownership.capabilities_dir must be a safe path under ${contractsDir}/: ${JSON.stringify(ownershipRaw.capabilities_dir)}`);
       } else {
         resolvedOwnership.capabilities_dir = ownershipRaw.capabilities_dir;
       }
     }
-    for (const [k, def] of [['routes_file', 'contracts/routes.json'], ['infra_file', 'contracts/ownership-infra.json']]) {
+    for (const k of ['routes_file', 'infra_file']) {
       if (!Object.hasOwn(ownershipRaw, k)) continue;
       const v = ownershipRaw[k];
-      if (!isSafeRepoRelPath(v) || !v.startsWith('contracts/') || !v.endsWith('.json')) {
-        errors.push(`ownership.${k} must be a safe .json path under contracts/: ${JSON.stringify(v)}`);
+      if (!isSafeRepoRelPath(v) || !v.startsWith(`${contractsDir}/`) || !v.endsWith('.json')) {
+        errors.push(`ownership.${k} must be a safe .json path under ${contractsDir}/: ${JSON.stringify(v)}`);
       } else {
         resolvedOwnership[k] = v;
       }
@@ -911,8 +963,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       const v = journalRaw[k];
       if (!isSafeRepoRelPath(v)) {
         errors.push(`journal.${k} must be a safe repo-relative directory path: ${JSON.stringify(v)}`);
-      } else if (v.toLowerCase() === 'contracts' || v.toLowerCase().startsWith('contracts/') || v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
-        errors.push(`journal.${k} (${JSON.stringify(v)}) cannot overlap contracts/ or generated/`);
+      } else if (v.toLowerCase() === cLow || v.toLowerCase().startsWith(`${cLow}/`) || v.toLowerCase() === 'generated' || v.toLowerCase().startsWith('generated/')) {
+        errors.push(`journal.${k} (${JSON.stringify(v)}) cannot overlap ${contractsDir}/ or generated/`);
       } else {
         resolvedJournal[k] = v;
       }
@@ -930,14 +982,14 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
 
   // [ui_spec] & [ui_spec.compilers.<id>] — app-specific spec plugins (RFC §4.3).
   const resolvedUiSpec = {
-    dir: 'contracts/ui-spec',
+    dir: `${contractsDir}/ui-spec`,
     compilers: {},
   };
   if (hasUiSpecSec) {
     if (Object.hasOwn(uiSpecRaw, 'dir')) {
       const d = uiSpecRaw.dir;
-      if (!isSafeRepoRelPath(d) || !d.startsWith('contracts/')) {
-        errors.push(`ui_spec.dir must be a safe path under contracts/: ${JSON.stringify(d)}`);
+      if (!isSafeRepoRelPath(d) || !d.startsWith(`${contractsDir}/`)) {
+        errors.push(`ui_spec.dir must be a safe path under ${contractsDir}/: ${JSON.stringify(d)}`);
       } else {
         resolvedUiSpec.dir = d;
       }
@@ -1117,6 +1169,9 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   );
   const expandedMacosTcc = expandDefaultMacosTcc(archetype, hasMacos, hasMacosTcc, macosTccFlag) === 1;
 
+  if (hasContractsPath) resolvedPaths.contracts = contractsDir;
+  if (hasLockFilePath) resolvedPaths.lock_file = lockFile;
+
   const expanded = {
     schema_version: SPINA_SCHEMA_VERSION,
     ...(spinaVersionPin ? { spina_version: spinaVersionPin } : {}),
@@ -1178,6 +1233,11 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_hasTargetsSec', { value: hasTargetsSec });
   Object.defineProperty(expanded, '_hasI18nSec', { value: hasI18nSec });
   Object.defineProperty(expanded, '_hasUntranslatedAllowlist', { value: hasUntranslatedAllowlist });
+  Object.defineProperty(expanded, '_configPath', { value: DEFAULT_CONFIG_REL, configurable: true });
+  Object.defineProperty(expanded, '_contractsDir', { value: contractsDir, configurable: true });
+  Object.defineProperty(expanded, '_lockFile', { value: lockFile, configurable: true });
+  Object.defineProperty(expanded, '_hasContractsPath', { value: hasContractsPath, configurable: true });
+  Object.defineProperty(expanded, '_hasLockFilePath', { value: hasLockFilePath, configurable: true });
   Object.defineProperty(expanded.adaptive, 'compact_height_max_explicit', { value: compactHeightExplicit });
   return { ok: errors.length === 0, errors, errorCode, config: expanded };
 }
@@ -1196,6 +1256,8 @@ const CONFIG_FLAG_KEYS = Object.freeze([
   '_hasTargetsSec',
   '_hasI18nSec',
   '_hasUntranslatedAllowlist',
+  '_hasContractsPath',
+  '_hasLockFilePath',
 ]);
 
 /** Copy non-enumerable section-presence flags onto a cloned/updated config object. */
@@ -1203,6 +1265,10 @@ export function copyConfigFlags(src, dest, overrides = {}) {
   for (const key of CONFIG_FLAG_KEYS) {
     const val = Object.hasOwn(overrides, key) ? overrides[key] : Boolean(src?.[key]);
     Object.defineProperty(dest, key, { value: Boolean(val), configurable: true });
+  }
+  for (const [key, def] of [['_configPath', DEFAULT_CONFIG_REL], ['_contractsDir', DEFAULT_CONTRACTS_DIR], ['_lockFile', DEFAULT_LOCK_FILE]]) {
+    const val = Object.hasOwn(overrides, key) ? overrides[key] : (src?.[key] ?? def);
+    Object.defineProperty(dest, key, { value: val, configurable: true });
   }
   return dest;
 }
@@ -1220,20 +1286,80 @@ export function hasPhase0OptIn(config) {
     || Boolean(config._hasGovernanceSec);
 }
 
+/**
+ * Resolve Spina config path with deterministic precedence:
+ *   1. Explicit `--config <path>` (resolved relative to repoRoot; never falls back)
+ *   2. Root `spina.toml` (0.5.x/0.6.x priority)
+ *   3. `.spina/spina.toml` auto-discovery (non-root private workspace layout)
+ */
+export function resolveConfigPath(repoRoot, explicitConfigPath = null) {
+  const rootResolved = path.resolve(repoRoot);
+  if (explicitConfigPath !== null && explicitConfigPath !== undefined) {
+    if (typeof explicitConfigPath !== 'string' || explicitConfigPath.trim() === '' || explicitConfigPath.includes('\0') || explicitConfigPath.startsWith('-')) {
+      return { ok: false, found: false, abs: null, rel: null, error: `Invalid --config path: ${JSON.stringify(explicitConfigPath)}` };
+    }
+    const abs = path.isAbsolute(explicitConfigPath)
+      ? path.resolve(explicitConfigPath)
+      : path.resolve(rootResolved, explicitConfigPath);
+    try {
+      assertNoSymlinkEscape(rootResolved, abs);
+    } catch (err) {
+      return { ok: false, found: false, abs, rel: null, error: err.message };
+    }
+    const rel = path.relative(rootResolved, abs).split(path.sep).join('/');
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      return { ok: false, found: false, abs, rel: null, error: `Config path escapes repository root: ${explicitConfigPath}` };
+    }
+    let found = false;
+    try {
+      fs.lstatSync(abs);
+      found = true;
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        return { ok: false, found: false, abs, rel, error: `Failed to stat ${rel}: ${err.message}` };
+      }
+    }
+    return { ok: true, found, abs, rel, explicit: true };
+  }
+  for (const rel of [DEFAULT_CONFIG_REL, DOT_SPINA_CONFIG_REL]) {
+    const abs = path.join(rootResolved, rel);
+    try {
+      fs.lstatSync(abs);
+      assertNoSymlinkEscape(rootResolved, abs);
+      return { ok: true, found: true, abs, rel, explicit: false };
+    } catch (err) {
+      if (err && err.code === 'ENOENT') continue;
+      return { ok: false, found: false, abs, rel, error: err.message };
+    }
+  }
+  return { ok: true, found: false, abs: path.join(rootResolved, DEFAULT_CONFIG_REL), rel: DEFAULT_CONFIG_REL, explicit: false };
+}
+
 export function loadSpinaConfig(repoRoot, options = {}) {
-  const tomlPath = path.join(repoRoot, 'spina.toml');
+  const resolved = resolveConfigPath(repoRoot, options.configPath ?? null);
+  if (!resolved.ok) {
+    return { ok: false, errors: [`Failed to resolve spina config: ${resolved.error}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+  }
+  if (!resolved.found) {
+    const msg = resolved.explicit
+      ? `Missing spina config at ${resolved.abs}`
+      : `Missing spina.toml (checked ${DEFAULT_CONFIG_REL} and ${DOT_SPINA_CONFIG_REL}) under ${path.resolve(repoRoot)}`;
+    return { ok: false, errors: [msg], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+  }
+  const tomlPath = resolved.abs;
+  const tomlRel = resolved.rel;
   let rawText;
   let fd = null;
   try {
     assertNoSymlinkEscape(repoRoot, tomlPath);
     fd = fs.openSync(tomlPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-    if (!fs.fstatSync(fd).isFile()) throw new Error('spina.toml must be a regular file');
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`${tomlRel} must be a regular file`);
     rawText = fs.readFileSync(fd, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { ok: false, errors: [`Missing spina.toml at ${tomlPath}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+      return { ok: false, errors: [`Missing spina config at ${tomlPath}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
     }
-    return { ok: false, errors: [`Failed to read spina.toml: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+    return { ok: false, errors: [`Failed to read ${tomlRel}: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
   } finally {
     if (fd !== null) try { fs.closeSync(fd); } catch {}
   }
@@ -1241,15 +1367,18 @@ export function loadSpinaConfig(repoRoot, options = {}) {
   try {
     parsed = parseToml(rawText);
   } catch (err) {
-    return { ok: false, errors: [`Failed to parse spina.toml: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
+    return { ok: false, errors: [`Failed to parse ${tomlRel}: ${err.message}`], errorCode: ERROR_CODES.ERR_UNKNOWN_KEY, config: null };
   }
   const res = validateAndExpandConfig(parsed, options);
-  if (res.ok && res.config._hasPathsSec) {
-    for (const [k, rel] of Object.entries(res.config.paths)) {
-      try {
-        assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
-      } catch (err) {
-        return { ok: false, errors: [`paths.${k}: ${err.message}`], errorCode: ERROR_CODES.ERR_VALIDATION, config: null };
+  if (res.ok) {
+    Object.defineProperty(res.config, '_configPath', { value: tomlRel, configurable: true });
+    if (res.config._hasPathsSec) {
+      for (const [k, rel] of Object.entries(res.config.paths)) {
+        try {
+          assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
+        } catch (err) {
+          return { ok: false, errors: [`paths.${k}: ${err.message}`], errorCode: ERROR_CODES.ERR_VALIDATION, config: null };
+        }
       }
     }
   }

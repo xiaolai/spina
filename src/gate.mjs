@@ -146,17 +146,18 @@ export function resolvePathCanonical(abs) {
 }
 
 /** Safely write a receipt JSON without clobbering symlinks, directories, non-receipt files, or `contracts/`. */
-export function writeReceiptSafe(receiptPath, receiptObj, { repoRoot = null } = {}) {
+export function writeReceiptSafe(receiptPath, receiptObj, { repoRoot = null, config = null } = {}) {
   const abs = path.resolve(receiptPath);
   if (repoRoot) {
-    const contractsRoot = path.resolve(repoRoot, 'contracts');
+    const cDir = config?.paths?.contracts ?? config?._contractsDir ?? 'contracts';
+    const contractsRoot = path.resolve(repoRoot, cDir);
     const realContractsRoot = resolvePathCanonical(contractsRoot);
     const realTarget = resolvePathCanonical(abs);
     if (
       abs === contractsRoot || abs.startsWith(contractsRoot + path.sep)
       || realTarget === realContractsRoot || realTarget.startsWith(realContractsRoot + path.sep)
     ) {
-      throw new Error(`Refusing to write receipt inside contracts/ (circular binding): ${abs}`);
+      throw new Error(`Refusing to write receipt inside ${cDir}/ (circular binding): ${abs}`);
     }
   }
   let st = null;
@@ -179,8 +180,9 @@ export function runGate(repoRoot, {
   rendererReceiptsPath = null,
   runEvidence: shouldRunEvidence = false,
   evidenceReceiptsPath = null,
+  configPath = null,
 } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   const config = cfgRes.ok ? cfgRes.config : null;
   const gs = gitState(repoRoot);
   // Fail closed if --head points to a commit other than the checked-out HEAD bound into the receipt.
@@ -205,7 +207,8 @@ export function runGate(repoRoot, {
   }
   let hasCoverageOptIn = false;
   if (config) {
-    try { fs.lstatSync(path.join(repoRoot, 'contracts', 'coverage.json')); hasCoverageOptIn = true; } catch {}
+    const cDir = config.paths?.contracts ?? config._contractsDir ?? 'contracts';
+    try { fs.lstatSync(path.join(repoRoot, cDir, 'coverage.json')); hasCoverageOptIn = true; } catch {}
     if (config.evidence?.strict === true || (config.evidence_targets && Object.keys(config.evidence_targets).length > 0)) {
       hasCoverageOptIn = true;
     }
@@ -217,6 +220,7 @@ export function runGate(repoRoot, {
     receiptsPath: evidenceReceiptsPath,
     evidenceReceiptsPath,
     skipEvidence: hasCoverageOptIn,
+    configPath,
   });
   let contractSha = null;
   try { contractSha = hashContractsDir(repoRoot, config).contractSha256; } catch {}

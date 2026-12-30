@@ -17,9 +17,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FORBIDDEN_LOCAL_GENERATORS, isManagedOutputPath } from './constants.mjs';
+import { FORBIDDEN_LOCAL_GENERATORS, contractsDirRel, isManagedOutputPath, lockFileRel } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from './hash.mjs';
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE } from './lifecycle.mjs';
+import { checkOptionalLiteralPolicy } from './literal-policy.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
 
 const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'summary', 'description', 'license', 'private']);
@@ -247,9 +248,11 @@ function containsTokenLikeValue(obj, canonicalKeySet = null, depth = 0) {
 }
 
 function isUiSpecThemeFile(rel, config) {
-  const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
+  const cDir = contractsDirRel(config);
+  const uiSpecDir = (config?.ui_spec?.dir ?? `${cDir}/ui-spec`).replace(/\/+$/, '');
   const escapedUi = uiSpecDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`^(?:${escapedUi}|contracts/ui-spec)/themes/([^/]+)\\.json$`).test(rel);
+  const escapedDef = `${cDir}/ui-spec`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(?:${escapedUi}|${escapedDef})/themes/([^/]+)\\.json$`).test(rel);
 }
 
 function isCandidateTokenFile(rel, config, verifiedCompilerOutputs) {
@@ -257,11 +260,13 @@ function isCandidateTokenFile(rel, config, verifiedCompilerOutputs) {
   if (PACKAGE_SKIP_RE.test(rel)) return false;
   if (isManagedOutputPath(rel, config)) return false;
   if (THEME_FILE_RE.test(rel) || isUiSpecThemeFile(rel, config)) return false;
+  const cDir = contractsDirRel(config);
+  const escapedC = cDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Never allow [ui_spec.compilers.*].outputs to hide canonical contracts/tokens*.
-  if (/^contracts\/tokens[^/]*\.json$/.test(rel) || rel.startsWith('contracts/tokens/')) return true;
+  if (new RegExp(`^${escapedC}/tokens[^/]*\\.json$`).test(rel) || rel.startsWith(`${cDir}/tokens/`)) return true;
   if (verifiedCompilerOutputs.has(rel)) return false;
-  const uiSpecDir = (config?.ui_spec?.dir ?? 'contracts/ui-spec').replace(/\/+$/, '');
-  if (rel.startsWith(`${uiSpecDir}/`) || rel.startsWith('contracts/ui-spec/')) return 'inspect';
+  const uiSpecDir = (config?.ui_spec?.dir ?? `${cDir}/ui-spec`).replace(/\/+$/, '');
+  if (rel.startsWith(`${uiSpecDir}/`) || rel.startsWith(`${cDir}/ui-spec/`)) return 'inspect';
   if (rel.startsWith('native/tokens/')) return true;
   if (/^packages\/[^/]*tokens[^/]*\//.test(rel)) return true;
   return false;
@@ -467,22 +472,36 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
  * AND no competing token files or undeclared generator forks exist.
  */
 export function checkSingleTokenSot(repoRoot, config, { inventory = null, existingLock = null, precomputedCompCheck = null } = {}) {
+  const litPolicyCheck = checkOptionalLiteralPolicy(repoRoot, config);
   // Strict opt-in gate: when contracts.tokens = "none" and [ui_spec] is not configured,
-  // INV_SINGLE_TOKEN_SOT stays NOT_APPLICABLE instead of spraying false errors across legacy token dirs.
+  // INV_SINGLE_TOKEN_SOT stays NOT_APPLICABLE unless an explicit literal-policy.json exists.
   if (config?.contracts?.tokens === 'none' && !config?._hasUiSpecSec) {
+    if (!litPolicyCheck.rel) {
+      return {
+        invariant: 'INV_SINGLE_TOKEN_SOT',
+        ok: true,
+        verdict: 'NOT_APPLICABLE',
+        skipped_reason: 'contracts.tokens = "none" and [ui_spec] not configured',
+        token_files: [],
+        theme_files: [],
+        duplicates: [],
+        undeclared_forks: [],
+        errors: [],
+      };
+    }
     return {
       invariant: 'INV_SINGLE_TOKEN_SOT',
-      ok: true,
-      verdict: 'NOT_APPLICABLE',
-      skipped_reason: 'contracts.tokens = "none" and [ui_spec] not configured',
+      ok: litPolicyCheck.ok,
+      verdict: litPolicyCheck.ok ? 'PASS' : 'FAIL',
       token_files: [],
       theme_files: [],
       duplicates: [],
       undeclared_forks: [],
-      errors: [],
+      literal_policy: litPolicyCheck.rel,
+      errors: litPolicyCheck.errors.map((e) => `INV_SINGLE_TOKEN_SOT: ${e}`),
     };
   }
-  const errors = [];
+  const errors = litPolicyCheck.errors.map((e) => `INV_SINGLE_TOKEN_SOT: ${e}`);
   const duplicates = [];
   const undeclaredForks = [];
   const inv = inventory ?? inventoryRepo(repoRoot);
@@ -492,7 +511,8 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
   if (!compCheck) {
     let lockObj = existingLock;
     if (!lockObj && Object.keys(getDeclaredCompilers(config)).length > 0) {
-      const loaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+      const lockRel = lockFileRel(config);
+      const loaded = readJsonSafe(path.join(repoRoot, lockRel), lockRel, { allowMissing: true });
       if (!loaded.ok) errors.push(`INV_SINGLE_TOKEN_SOT: ${loaded.error}`);
       else lockObj = loaded.value;
     }

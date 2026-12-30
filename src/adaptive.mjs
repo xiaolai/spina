@@ -10,6 +10,7 @@ import {
   ADAPTIVE_POSTURES,
   ADAPTIVE_SIZE_CLASSES,
   DEFAULT_COMPACT_HEIGHT_MAX,
+  contractsDirRel,
 } from './constants.mjs';
 import { assertNoSymlinkEscape } from './hash.mjs';
 import { isPlainObject, readJsonSafe } from './utils.mjs';
@@ -177,7 +178,7 @@ export function validateAdaptiveContract(doc, config = {}) {
 }
 
 export function loadAdaptiveContract(repoRoot, config) {
-  const rel = config.adaptive?.contract ?? 'contracts/adaptive.json';
+  const rel = config.adaptive?.contract ?? `${contractsDirRel(config)}/adaptive.json`;
   const abs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, rel));
   const loaded = readJsonSafe(abs, rel, { rejectDuplicateKeys: true });
   if (!loaded.ok) throw new Error(loaded.error);

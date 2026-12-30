@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolvePaths } from './constants.mjs';
+import { isUnderContractsDir, resolvePaths } from './constants.mjs';
 import { inventoryRepo } from './hash.mjs';
 import { foldStrConcat, langForPath, maskStrings, stripComments } from './lexer.mjs';
 
@@ -146,7 +146,7 @@ export function checkAdaptive(repoRoot, config, { inventory = null } = {}) {
 
   for (const abs of inv.files) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (rel.startsWith('contracts/') || rel.endsWith('.md')) continue;
+    if (isUnderContractsDir(rel, config) || rel.endsWith('.md')) continue;
     const match = matchSurfaceAndPrefix(rel, p);
     if (!match) continue;
     const { surface, prefix } = match;

@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ALLOWED_RATCHET_KEYS, BUDGET_CODES, LIMITS, resolvePaths } from './constants.mjs';
+import { ALLOWED_RATCHET_KEYS, BUDGET_CODES, LIMITS, configFileRel, contractsDirRel, resolvePaths } from './constants.mjs';
 import { validateSchemaDoc } from './gen-defaults.mjs';
 import { gitCatFileBatch } from './git.mjs';
 import { assertNoSymlinkEscape, inventoryRepo } from './hash.mjs';
@@ -135,14 +135,14 @@ function refExists(repoRoot, ref) {
   }
 }
 
-function baseDeclaresRatchetFile(repoRoot, ref) {
+function baseDeclaresRatchetFile(repoRoot, ref, configRel = 'spina.toml') {
   try {
-    execFileSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ref}:./spina.toml`], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ref}:./${configRel}`], { stdio: 'ignore' });
   } catch (err) {
     if (err && typeof err.status === 'number' && err.status !== 0) {
       // Only confirmed missing object authorizes onboarding; probe rev/path explicitly.
       try {
-        const ls = execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', 'spina.toml'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        const ls = execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', configRel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
         return ls.length > 0;
       } catch { return true; }
     }
@@ -150,7 +150,7 @@ function baseDeclaresRatchetFile(repoRoot, ref) {
   }
   let text;
   try {
-    text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./spina.toml`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:./${configRel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return true;
   }
@@ -252,7 +252,7 @@ function parseGitBaseline(gitBase, ratchetFile, { strictKeys = false } = {}) {
   }
 }
 
-function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
+function loadRatchet(repoRoot, ratchetFile, mode = 'dev', configRel = 'spina.toml') {
   if (!ratchetFile) return { data: null, prev: null, history: [], onboarding: false, errors: [], warnings: [] };
   let abs;
   try {
@@ -301,13 +301,13 @@ function loadRatchet(repoRoot, ratchetFile, mode = 'dev') {
     const pb = parseGitBaseline(gitBase, ratchetFile);
     if (pb.error) return { data, prev: null, history: [], onboarding: false, errors: [pb.error], warnings: [] };
     prev = pb.value;
-  } else if (gitBase.inGit && mode === 'dev' && gitBase.refValid && !baseDeclaresRatchetFile(repoRoot, gitBase.ref)) {
+  } else if (gitBase.inGit && mode === 'dev' && gitBase.refValid && !baseDeclaresRatchetFile(repoRoot, gitBase.ref, configRel)) {
     // Tonus #3090 ruling #2: allow first-time onboarding ratchet in dev mode only (verified <= measured LOC below).
     onboarding = true;
     warnings.push(`INV_ONE_OWNER_RATCHET: first-time onboarding ratchet accepted in dev mode (base ${gitBase.ref} has no guards.ratchet_file; --mode release requires committed baseline)`);
   } else {
-    const why = gitBase.inGit && gitBase.refValid && baseDeclaresRatchetFile(repoRoot, gitBase.ref)
-      ? ` (base ${gitBase.ref}:spina.toml already declared guards.ratchet_file; renaming ratchet file is forbidden)`
+    const why = gitBase.inGit && gitBase.refValid && baseDeclaresRatchetFile(repoRoot, gitBase.ref, configRel)
+      ? ` (base ${gitBase.ref}:${configRel} already declared guards.ratchet_file; renaming ratchet file is forbidden)`
       : ' (set SPINA_RATCHET_BASE_REF)';
     const msg = `INV_ONE_OWNER_RATCHET: no git baseline found at ${gitBase.ref ?? 'base'}:${ratchetFile}${why}`;
     if (mode === 'release' || gitBase.inGit) return { data, prev: null, history: [], onboarding: false, errors: [msg], warnings: [] };
@@ -500,13 +500,14 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
   const inv = inventory ?? inventoryRepo(repoRoot);
   errors.push(...inv.readErrors);
 
-  const sch = readJsonSafe(path.join(repoRoot, 'contracts', 'schema_v1.json'), 'contracts/schema_v1.json', { rejectDuplicateKeys: true });
+  const schRel = `${contractsDirRel(config)}/schema_v1.json`;
+  const sch = readJsonSafe(path.join(repoRoot, schRel), schRel, { rejectDuplicateKeys: true });
   if (!sch.ok) errors.push(sch.error);
   else {
     try { validateSchemaDoc(sch.value); } catch (err) { errors.push(err.message); }
   }
 
-  const ratchet = loadRatchet(repoRoot, config.guards.ratchet_file, mode);
+  const ratchet = loadRatchet(repoRoot, config.guards.ratchet_file, mode, configFileRel(config));
   errors.push(...ratchet.errors);
   if (ratchet.data) {
     if (!ratchet.onboarding) verifyRatchetMonotonic(ratchet.prev, ratchet.data, errors);

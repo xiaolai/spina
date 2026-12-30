@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIMITS } from './constants.mjs';
+import { LIMITS, configFileRel } from './constants.mjs';
 import { copyConfigFlags, loadSpinaConfig } from './config.mjs';
 import { scanStoreAndGoLocs, validateRatchetObject } from './check-ratchet.mjs';
 import { assertNoSymlinkEscape, formatSpinaToml } from './hash.mjs';
@@ -58,10 +58,11 @@ export function buildRatchetDoc(scan) {
   };
 }
 
-export function ratchetInit(repoRoot, { dryRun = false } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function ratchetInit(repoRoot, { dryRun = false, configPath = null } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
+  const cfgRel = configFileRel(config);
   const relFile = config.guards.ratchet_file || 'spina.ratchet.json';
   let absFile;
   try {
@@ -79,7 +80,7 @@ export function ratchetInit(repoRoot, { dryRun = false } = {}) {
   if (scan.readErrors.length > 0) return { ok: false, errors: scan.readErrors };
   const doc = buildRatchetDoc(scan);
   const entryCount = Object.keys(doc.store_files).length + Object.keys(doc.store_aggregates).length + Object.keys(doc.go_files).length;
-  const onboardingCmd = `git add ${relFile} spina.toml && git commit -m "chore(spina): establish baseline ratchet (${relFile})"`;
+  const onboardingCmd = `git add ${relFile} ${cfgRel} && git commit -m "chore(spina): establish baseline ratchet (${relFile})"`;
 
   if (dryRun) {
     return {
@@ -93,7 +94,7 @@ export function ratchetInit(repoRoot, { dryRun = false } = {}) {
     };
   }
 
-  const tomlPath = path.join(repoRoot, 'spina.toml');
+  const tomlPath = path.join(repoRoot, cfgRel);
   let prevToml = null;
   try {
     assertNoSymlinkEscape(repoRoot, tomlPath);
@@ -128,8 +129,8 @@ function resolveRatchetPath(repoRoot, config) {
   return { rel, abs };
 }
 
-export function ratchetStatus(repoRoot) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function ratchetStatus(repoRoot, { configPath = null } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
   let rp;
@@ -202,8 +203,8 @@ export function ratchetStatus(repoRoot) {
   };
 }
 
-export function ratchetTighten(repoRoot, { dryRun = false } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function ratchetTighten(repoRoot, { dryRun = false, configPath = null } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
   let rp;

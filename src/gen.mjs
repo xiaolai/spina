@@ -5,14 +5,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, isManagedOutputPath, managedOutputDirs, resolvePaths } from './constants.mjs';
+import { DEFAULT_PATHS, FORBIDDEN_LOCAL_GENERATORS, LOCK_SCHEMA_VERSION, SPINA_VERSION, artifactDomainKey, contractsDirRel, isManagedOutputPath, lockFileRel, managedOutputDirs, resolvePaths } from './constants.mjs';
 import { hasPhase0OptIn, loadSpinaConfig } from './config.mjs';
 import { generateCabi } from './gen-cabi.mjs';
 import { generateDefaults } from './gen-defaults.mjs';
 import { generateI18n } from './gen-i18n.mjs';
 import { generateTokens } from './gen-tokens.mjs';
 import { generateAdaptive } from './gen-adaptive.mjs';
-import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, sha256File, sha256String } from './hash.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit, hashContractsDir, inventoryRepo, isAllowedBenignRepoSymlink, sha256File, sha256String } from './hash.mjs';
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE, isLockPatchCompatible, isPatchBannerEquivalent } from './lifecycle.mjs';
 import { checkVariances } from './contract-guard.mjs';
 import { computeUiSpecCompilersLock, getDeclaredCompilerEntries, verifyUiSpecCompilersAgainstLock } from './token-sot.mjs';
@@ -62,10 +62,13 @@ function isOwnedTarget(abs, normRel, prevGenMap, config = null) {
 
 export function buildAllArtifacts(repoRoot, config) {
   const { files: contractFiles, contractSha256, docs: docFiles, docsSha256, domains } = hashContractsDir(repoRoot, config);
+  const cDirRel = contractsDirRel(config);
+  const lockRel = lockFileRel(config);
   const outputs = [];
 
   if (config.contracts.tokens === 'dtcg' || config.contracts.tokens === 'dtcg-extended') {
-    const tok = readJsonSafe(path.join(repoRoot, 'contracts', 'tokens.json'), 'contracts/tokens.json', { rejectDuplicateKeys: true });
+    const tokRel = `${cDirRel}/tokens.json`;
+    const tok = readJsonSafe(path.join(repoRoot, tokRel), tokRel, { rejectDuplicateKeys: true });
     if (!tok.ok) throw new Error(tok.error);
     const themes = {};
     let contrastPairs = null;
@@ -75,8 +78,8 @@ export function buildAllArtifacts(repoRoot, config) {
     if (config.contracts.tokens === 'dtcg-extended') {
       const seenThemeNorms = new Map();
       for (const subDir of ['themes', 'palettes']) {
-        const dirRel = `contracts/tokens/${subDir}`;
-        const dirAbs = path.join(repoRoot, 'contracts', 'tokens', subDir);
+        const dirRel = `${cDirRel}/tokens/${subDir}`;
+        const dirAbs = path.join(repoRoot, cDirRel, 'tokens', subDir);
         let hasDir = false;
         try {
           assertNoSymlinkEscape(repoRoot, dirAbs);
@@ -100,8 +103,8 @@ export function buildAllArtifacts(repoRoot, config) {
           themes[stem] = loaded.value;
         }
       }
-      const contrastRel = 'contracts/tokens/contrast-pairs.json';
-      const contrastAbs = path.join(repoRoot, 'contracts', 'tokens', 'contrast-pairs.json');
+      const contrastRel = `${cDirRel}/tokens/contrast-pairs.json`;
+      const contrastAbs = path.join(repoRoot, contrastRel);
       let hasContrast = false;
       try {
         assertNoSymlinkEscape(repoRoot, contrastAbs);
@@ -132,12 +135,13 @@ export function buildAllArtifacts(repoRoot, config) {
   if (config.contracts.i18n === 'json') {
     outputs.push(...generateI18n(config, repoRoot, domains.i18n_sha256));
   }
-  const sch = readJsonSafe(path.join(repoRoot, 'contracts', 'schema_v1.json'), 'contracts/schema_v1.json', { rejectDuplicateKeys: true });
+  const schRel = `${cDirRel}/schema_v1.json`;
+  const sch = readJsonSafe(path.join(repoRoot, schRel), schRel, { rejectDuplicateKeys: true });
   if (!sch.ok) throw new Error(sch.error);
   outputs.push(...generateDefaults(config, sch.value, domains.schema_sha256));
   outputs.push(...generateCabi(config, domains.abi_sha256));
   if (config.adaptive?.enabled) {
-    const adpRel = config.adaptive.contract ?? 'contracts/adaptive.json';
+    const adpRel = config.adaptive.contract ?? `${cDirRel}/adaptive.json`;
     const adpAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, adpRel));
     const adp = readJsonSafe(adpAbs, adpRel, { rejectDuplicateKeys: true });
     if (!adp.ok) throw new Error(adp.error);
@@ -164,7 +168,7 @@ export function buildAllArtifacts(repoRoot, config) {
     generatedHashes[item.relPath] = sha256String(item.content);
   }
 
-  const lockLoaded = readJsonSafe(path.join(repoRoot, 'spina.lock'), 'spina.lock', { allowMissing: true });
+  const lockLoaded = readJsonSafe(path.join(repoRoot, lockRel), lockRel, { allowMissing: true });
   if (!lockLoaded.ok) throw new Error(lockLoaded.error);
   const existingLock = lockLoaded.value;
   const previousGeneratedMap = Object.create(null);
@@ -217,9 +221,10 @@ export function buildAllArtifacts(repoRoot, config) {
   return { outputs, lockObj, lockContent: JSON.stringify(lockObj, null, 2) + '\n', contractSha256, docsSha256, domains, existingLock, previousGeneratedMap, previousPaths };
 }
 
-export function runGen(repoRoot, { check = false } = {}) {
-  const cfgResult = loadSpinaConfig(repoRoot);
+export function runGen(repoRoot, { check = false, configPath = null } = {}) {
+  const cfgResult = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors, written: [], drifted: [] };
+  const lockRel = lockFileRel(cfgResult.config);
 
   let bundle;
   try {
@@ -339,12 +344,12 @@ export function runGen(repoRoot, { check = false } = {}) {
       fs.rmSync(stageDel, { force: true });
       written.push(`removed:${del.rel}`);
     }
-    const lockAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, 'spina.lock'));
+    const lockAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, lockRel));
     const prevLock = fs.existsSync(lockAbs) ? fs.readFileSync(lockAbs) : null;
     if (!prevLock || !prevLock.equals(Buffer.from(bundle.lockContent, 'utf8'))) {
-      backups.push({ rel: 'spina.lock', abs: lockAbs, prevContent: prevLock });
+      backups.push({ rel: lockRel, abs: lockAbs, prevContent: prevLock });
       writeFileAtomicExcl(lockAbs, bundle.lockContent);
-      written.push('spina.lock');
+      written.push(lockRel);
     }
   } catch (err) {
     const rbErrs = [];
@@ -364,9 +369,12 @@ export function runGen(repoRoot, { check = false } = {}) {
 export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory = null) {
   const errors = [];
   const drifted = [];
+  const cDirRel = contractsDirRel(config);
+  const lockRel = lockFileRel(config);
   const inv = inventory ?? inventoryRepo(repoRoot, { topLevelIgnore: new Set() });
 
   for (const sym of inv.symlinks) {
+    if (isAllowedBenignRepoSymlink(repoRoot, sym, config)) continue;
     errors.push(`INV_SPINA_CLEAN_GEN: symlink forbidden inside repository: ${path.relative(repoRoot, sym).split(path.sep).join('/')}`);
   }
   const declaredCompilerEntries = getDeclaredCompilerEntries(config);
@@ -376,9 +384,9 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
     if (declaredCompilerEntries.has(rel)) continue;
     errors.push(`INV_SPINA_CLEAN_GEN: forbidden local generator fork "${rel}"`);
   }
-  const orphanAdaptive = path.join(repoRoot, 'contracts', 'adaptive.json');
+  const orphanAdaptive = path.join(repoRoot, cDirRel, 'adaptive.json');
   if (!config.adaptive?.enabled && fs.existsSync(orphanAdaptive)) {
-    errors.push('INV_SPINA_CLEAN_GEN: contracts/adaptive.json exists but [adaptive] is not enabled in spina.toml — enable [adaptive] or remove unused contract');
+    errors.push(`INV_SPINA_CLEAN_GEN: ${cDirRel}/adaptive.json exists but [adaptive] is not enabled in spina.toml — enable [adaptive] or remove unused contract`);
   }
 
   let bundle = prebuiltBundle;
@@ -411,7 +419,7 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
 
   let compCheck = null;
   try {
-    const lockPath = path.join(repoRoot, 'spina.lock');
+    const lockPath = path.join(repoRoot, lockRel);
     let diskLock = null;
     let diskLockText = null;
     const outByPath = new Map(bundle.outputs.map((o) => [o.relPath, o.content]));
@@ -464,11 +472,11 @@ export function checkCleanGen(repoRoot, config, prebuiltBundle = null, inventory
       }
     }
     if (!fs.existsSync(lockPath)) {
-      drifted.push('spina.lock');
-      errors.push('Missing spina.lock');
+      drifted.push(lockRel);
+      errors.push(`Missing ${lockRel}`);
     } else if (diskLockText !== bundle.lockContent && !lockPatchOk) {
-      drifted.push('spina.lock');
-      errors.push('spina.lock is out of sync with contracts/ or lock_schema_version');
+      drifted.push(lockRel);
+      errors.push(`${lockRel} is out of sync with ${cDirRel}/ or lock_schema_version`);
     }
   } catch (err) {
     errors.push(err.message);

@@ -13,6 +13,8 @@ import {
   DEFAULT_PLATFORM_MODALITY,
   DEFAULT_PLATFORMS,
   SPINA_SCHEMA_VERSION,
+  configFileRel,
+  contractsDirRel,
   isManagedOutputPath,
   resolvePaths,
 } from './constants.mjs';
@@ -423,11 +425,11 @@ export function initProject(targetDir, opts) {
   return { ok: true, config, generated_count: gen.count, targetDir };
 }
 
-export function addPlatforms(repoRoot, newPlatforms) {
+export function addPlatforms(repoRoot, newPlatforms, { configPath = null } = {}) {
   if (!newPlatforms || newPlatforms.length === 0) {
     return { ok: false, errors: ['Specify at least one platform to add'] };
   }
-  const cfgResult = loadSpinaConfig(repoRoot);
+  const cfgResult = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors };
   for (const p of newPlatforms) {
     if (!ALL_PLATFORMS.includes(p)) {
@@ -436,7 +438,8 @@ export function addPlatforms(repoRoot, newPlatforms) {
   }
   const addingMacos = newPlatforms.includes('macos') && !cfgResult.config.platforms.includes('macos');
   const merged = ALL_PLATFORMS.filter((p) => cfgResult.config.platforms.includes(p) || newPlatforms.includes(p));
-  const tomlPath = path.join(repoRoot, 'spina.toml');
+  const cfgRel = configFileRel(cfgResult.config);
+  const tomlPath = path.join(repoRoot, cfgRel);
   let prevToml;
   try {
     assertNoSymlinkEscape(repoRoot, tomlPath);
@@ -499,13 +502,15 @@ export function addPlatforms(repoRoot, newPlatforms) {
   }
 }
 
-export function removePlatforms(repoRoot, targetPlatforms) {
+export function removePlatforms(repoRoot, targetPlatforms, { configPath = null } = {}) {
   if (!targetPlatforms || targetPlatforms.length === 0) {
     return { ok: false, errors: ['Specify at least one platform to remove'] };
   }
-  const cfgResult = loadSpinaConfig(repoRoot);
+  const cfgResult = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors };
   const config = cfgResult.config;
+  const cfgRel = configFileRel(config);
+  const cDirRel = contractsDirRel(config);
   for (const pl of targetPlatforms) {
     if (!ALL_PLATFORMS.includes(pl)) return { ok: false, errors: [`Unknown platform "${pl}" (allowed: ${ALL_PLATFORMS.join(', ')})`] };
     if (!config.platforms.includes(pl)) return { ok: false, errors: [`Platform "${pl}" is not currently enabled`] };
@@ -515,13 +520,14 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   const isTccDep = config.archetype === 'daemon' && config.core.macos_unified_tcc && removeSet.has('macos') ? 1 : 0;
 
   // Reject removal if contracts/variances.json references any platform being removed (keeps variances valid).
-  const varAbs = path.join(repoRoot, 'contracts', 'variances.json');
+  const varRel = `${cDirRel}/variances.json`;
+  const varAbs = path.join(repoRoot, varRel);
   try {
     assertNoSymlinkEscape(repoRoot, varAbs);
   } catch (err) {
-    return { ok: false, errors: [`contracts/variances.json: ${err.message}`] };
+    return { ok: false, errors: [`${varRel}: ${err.message}`] };
   }
-  const varLoaded = readJsonSafe(varAbs, 'contracts/variances.json', { requireObject: true, rejectDuplicateKeys: true, allowMissing: true });
+  const varLoaded = readJsonSafe(varAbs, varRel, { requireObject: true, rejectDuplicateKeys: true, allowMissing: true });
   if (!varLoaded.ok) {
     return { ok: false, errors: [`Cannot safely remove platforms: ${varLoaded.error}`] };
   }
@@ -532,7 +538,7 @@ export function removePlatforms(repoRoot, targetPlatforms) {
     if (offending.length > 0) {
       return {
         ok: false,
-        errors: [`Cannot remove platform(s) referenced by contracts/variances.json: ${offending.join(', ')}. Update or remove those variance entries first.`],
+        errors: [`Cannot remove platform(s) referenced by ${varRel}: ${offending.join(', ')}. Update or remove those variance entries first.`],
       };
     }
   }
@@ -586,13 +592,13 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   if (code === REMOVE_PLATFORM_CODES.ERR_MACOS_TCC_DEP) return { ok: false, code, errors: ['Cannot remove "macos" while archetype = "daemon" and core.macos_unified_tcc = true'] };
   if (code === REMOVE_PLATFORM_CODES.ERR_LOCAL_EDITS) return { ok: false, code, errors: [`Refusing to remove platforms with locally edited generated file(s): ${localEditFiles.join(', ')}`] };
 
-  const tomlPath = path.join(repoRoot, 'spina.toml');
+  const tomlPath = path.join(repoRoot, cfgRel);
   let prevToml;
   try {
     assertNoSymlinkEscape(repoRoot, tomlPath);
     prevToml = fs.readFileSync(tomlPath, 'utf8');
     writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
-    const gen = runGen(repoRoot);
+    const gen = runGen(repoRoot, { configPath });
     if (!gen.ok) {
       writeFileAtomicExcl(tomlPath, prevToml);
       return { ok: false, errors: gen.errors };
@@ -604,15 +610,17 @@ export function removePlatforms(repoRoot, targetPlatforms) {
   }
 }
 
-export function initAdaptive(repoRoot, { compactHeightMax = null } = {}) {
-  const cfgResult = loadSpinaConfig(repoRoot);
+export function initAdaptive(repoRoot, { compactHeightMax = null, configPath = null } = {}) {
+  const cfgResult = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) return { ok: false, errors: cfgResult.errors };
   const config = cfgResult.config;
+  const cfgRel = configFileRel(config);
+  const cDirRel = contractsDirRel(config);
   const chm = compactHeightMax ?? config.adaptive?.compact_height_max ?? DEFAULT_COMPACT_HEIGHT_MAX;
   if (!Number.isInteger(chm) || chm < 240 || chm > 720) {
     return { ok: false, errors: [`compact_height_max must be an integer in [240, 720] (got ${compactHeightMax})`] };
   }
-  const contractRel = config.adaptive?.contract ?? DEFAULT_ADAPTIVE_CONTRACT_PATH;
+  const contractRel = config.adaptive?.contract ?? `${cDirRel}/adaptive.json`;
   const contractAbs = path.join(repoRoot, contractRel);
   try { assertNoSymlinkEscape(repoRoot, contractAbs); } catch (err) { return { ok: false, errors: [err.message] }; }
 
@@ -635,7 +643,7 @@ export function initAdaptive(repoRoot, { compactHeightMax = null } = {}) {
     catch (err) { return { ok: false, errors: [`Existing ${contractRel} is invalid; refusing to overwrite: ${err.message}`] }; }
   }
 
-  const tomlPath = path.join(repoRoot, 'spina.toml');
+  const tomlPath = path.join(repoRoot, cfgRel);
   let prevToml;
   const created = [];
   const createdDirs = [];
@@ -645,7 +653,7 @@ export function initAdaptive(repoRoot, { compactHeightMax = null } = {}) {
       writeIfMissing(repoRoot, contractAbs, JSON.stringify(defaultAdaptiveDoc(updated.platforms, chm), null, 2) + '\n', created, createdDirs);
     }
     writeFileAtomicExcl(tomlPath, formatSpinaToml(updated));
-    const gen = runGen(repoRoot);
+    const gen = runGen(repoRoot, { configPath });
     if (!gen.ok) {
       writeFileAtomicExcl(tomlPath, prevToml);
       for (const f of created.reverse()) fs.rmSync(f, { force: true });

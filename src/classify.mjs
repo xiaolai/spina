@@ -15,6 +15,8 @@ import {
   ALL_PLATFORMS,
   DEFAULT_PATHS,
   TUI_EXEMPT_TOKEN_GROUPS,
+  contractsDirRel,
+  isUnderContractsDir,
   resolvePaths,
 } from './constants.mjs';
 import { gitCatFileBatch, resolveCommit } from './git.mjs';
@@ -855,10 +857,13 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
   if (!headRes.ok) return { ok: false, errors: [headRes.error], files: [], obligations: [], diff_facts: null };
 
   const graph = ownershipGraph ?? buildOwnershipGraph(repoRoot, config, { mode: 'dev', inventory });
+  const cDir = contractsDirRel(config);
+  const escapedCDir = cDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokensRelRe = new RegExp(`^${escapedCDir}/tokens`);
   const journalDir = normPosix(config?.journal?.dir ?? '.spina/journal');
   const journalCacheDir = normPosix(config?.journal?.cache_dir ?? '.spina/cache');
-  const routesRel = normPosix(config?.ownership?.routes_file ?? 'contracts/routes.json');
-  const capDirRel = normPosix(config?.ownership?.capabilities_dir ?? 'contracts/capabilities');
+  const routesRel = normPosix(config?.ownership?.routes_file ?? `${cDir}/routes.json`);
+  const capDirRel = normPosix(config?.ownership?.capabilities_dir ?? `${cDir}/capabilities`);
 
   let entries;
   try {
@@ -883,7 +888,7 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
     if (rawDisp?.disposition === 'explicit_infra') return false;
     const inSurface = graph.surface_roots.some((r) => rel === r || rel.startsWith(`${r}/`));
     if (status !== 'D' && inSurface && (!rawDisp || rawDisp.disposition === 'unmapped')) return false;
-    return inSurface || rel.startsWith('contracts/');
+    return inSurface || isUnderContractsDir(rel, config);
   };
   const stage3Entries = entries.filter((e) => isStage3Candidate(e.path, e.status));
   const baseBatchRes = batchReadGitBlobs(repoRoot, baseRes.sha, stage3Entries.filter((e) => e.status !== 'A').map((e) => e.path), env);
@@ -979,7 +984,7 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: disp.auto_reason ?? 'explicit_infra', classification: 'AUTO_EXEMPT', capabilities: [] });
       continue;
     }
-    if (!inSurface && !rel.startsWith('contracts/')) {
+    if (!inSurface && !isUnderContractsDir(rel, config)) {
       fileResults.push({ path: rel, status, stage: 'stage2_auto_exempt', reason: 'outside_surface_roots', classification: 'AUTO_EXEMPT', capabilities: [] });
       continue;
     }
@@ -1032,11 +1037,11 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
         for (const id of afterRoutes) if (!beforeRoutes.has(id)) diffFacts.added_routes++;
         for (const id of beforeRoutes) if (!afterRoutes.has(id)) diffFacts.deleted_routes++;
       }
-      if (rel.startsWith('contracts/i18n/')) {
+      if (rel.startsWith(`${cDir}/i18n/`)) {
         diffFacts.added_i18n_keys += jsonDiff.added.length;
         diffFacts.deleted_i18n_keys += jsonDiff.deleted.length;
       }
-      if (/^contracts\/tokens/.test(rel)) {
+      if (tokensRelRe.test(rel)) {
         for (const pth of [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed]) {
           const g = extractTokenGroupFromKey(pth);
           if (g && !g.startsWith('$')) {
@@ -1055,15 +1060,15 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
     let capIds = disp?.capabilities?.length ? disp.capabilities : [];
 
     // Shared contracts (tokens/i18n/routes) map to capabilities claiming them (or DESIGN_SYSTEM).
-    if (capIds.length === 0 && rel.startsWith('contracts/')) {
+    if (capIds.length === 0 && isUnderContractsDir(rel, config)) {
       if (rel === routesRel) {
         capIds = [...graph.capabilities.values()].filter((c) => c.routes.length > 0).map((c) => c.id);
-      } else if (rel.startsWith('contracts/i18n/')) {
+      } else if (rel.startsWith(`${cDir}/i18n/`)) {
         const changedKeys = jsonDiff ? [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed] : [];
         capIds = [...graph.capabilities.values()]
           .filter((c) => changedKeys.some((k) => c.i18n_prefixes.some((pf) => k === pf || k.startsWith(pf))))
           .map((c) => c.id);
-      } else if (/^contracts\/tokens/.test(rel)) {
+      } else if (tokensRelRe.test(rel)) {
         const changedKeys = jsonDiff ? [...jsonDiff.added, ...jsonDiff.deleted, ...jsonDiff.changed] : [];
         capIds = [...graph.capabilities.values()]
           .filter((c) => changedKeys.some((k) => c.token_groups.some((g) => tokenOwnedByGroup(k, g))))
@@ -1072,7 +1077,7 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       }
       if (capIds.length === 0 && graph.capabilities.size > 0) capIds = ['DESIGN_SYSTEM'];
     }
-    if (capIds.length === 0 && !rel.startsWith('contracts/')) capIds = ['DESIGN_SYSTEM'];
+    if (capIds.length === 0 && !isUnderContractsDir(rel, config)) capIds = ['DESIGN_SYSTEM'];
     capIds = [...new Set(capIds)].sort(cmpCodeUnit);
 
     for (const cid of capIds) {

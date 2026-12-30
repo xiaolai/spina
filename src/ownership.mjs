@@ -18,7 +18,9 @@ import path from 'node:path';
 import {
   ALL_PLATFORMS,
   DEFAULT_PLATFORM_MODALITY,
+  contractsDirRel,
   isManagedOutputPath,
+  isUnderContractsDir,
   resolvePaths,
 } from './constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo } from './hash.mjs';
@@ -218,7 +220,7 @@ export function validateCapabilityManifest(doc, rel, config, errors) {
 }
 
 function loadCapabilities(repoRoot, config, errors) {
-  const capDirRel = normPosix(config?.ownership?.capabilities_dir ?? 'contracts/capabilities');
+  const capDirRel = normPosix(config?.ownership?.capabilities_dir ?? `${contractsDirRel(config)}/capabilities`);
   const capDirAbs = path.join(repoRoot, capDirRel);
   const caps = new Map();
   if (!fs.existsSync(capDirAbs)) {
@@ -253,7 +255,7 @@ function loadCapabilities(repoRoot, config, errors) {
 }
 
 function loadInfraAllowlist(repoRoot, config, errors) {
-  const infraRel = normPosix(config?.ownership?.infra_file ?? 'contracts/ownership-infra.json');
+  const infraRel = normPosix(config?.ownership?.infra_file ?? `${contractsDirRel(config)}/ownership-infra.json`);
   const infraAbs = path.join(repoRoot, infraRel);
   const entries = new Map();
   if (!fs.existsSync(infraAbs)) return { infraRel, entries };
@@ -305,7 +307,7 @@ function loadInfraAllowlist(repoRoot, config, errors) {
 }
 
 function loadRouteIds(repoRoot, config, errors) {
-  const routesRel = normPosix(config?.ownership?.routes_file ?? 'contracts/routes.json');
+  const routesRel = normPosix(config?.ownership?.routes_file ?? `${contractsDirRel(config)}/routes.json`);
   const routesAbs = path.join(repoRoot, routesRel);
   const ids = [];
   if (!fs.existsSync(routesAbs)) return { routesRel, ids, exists: false };
@@ -337,11 +339,11 @@ function loadRouteIds(repoRoot, config, errors) {
   return { routesRel, ids: [...new Set(ids)].sort(cmpCodeUnit), exists: true };
 }
 
-function loadCanonicalTokenKeys(repoRoot, invFiles, errors = []) {
+function loadCanonicalTokenKeys(repoRoot, invFiles, errors = [], contractsDir = 'contracts') {
   const keys = new Set();
   for (const abs of invFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (rel === 'contracts/tokens.json' || (rel.startsWith('contracts/tokens/') && !rel.startsWith('contracts/tokens/themes/') && rel.endsWith('.json'))) {
+    if (rel === `${contractsDir}/tokens.json` || (rel.startsWith(`${contractsDir}/tokens/`) && !rel.startsWith(`${contractsDir}/tokens/themes/`) && rel.endsWith('.json'))) {
       const loaded = readJsonSafe(abs, rel);
       if (!loaded.ok) {
         errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`);
@@ -353,10 +355,10 @@ function loadCanonicalTokenKeys(repoRoot, invFiles, errors = []) {
   return [...keys].sort(cmpCodeUnit);
 }
 
-function loadCanonicalI18nKeys(repoRoot, invFiles, errors = []) {
+function loadCanonicalI18nKeys(repoRoot, invFiles, errors = [], contractsDir = 'contracts') {
   const i18nFiles = invFiles
     .map((abs) => ({ abs, rel: path.relative(repoRoot, abs).split(path.sep).join('/') }))
-    .filter(({ rel }) => rel.startsWith('contracts/i18n/') && rel.endsWith('.json'))
+    .filter(({ rel }) => rel.startsWith(`${contractsDir}/i18n/`) && rel.endsWith('.json'))
     .sort((a, b) => cmpCodeUnit(a.rel, b.rel));
   if (i18nFiles.length === 0) return [];
   const keys = new Set();
@@ -802,7 +804,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
 
   let scannedSurfaceFiles = 0;
   for (const rel of relFiles) {
-    if (rel === 'contracts' || rel.startsWith('contracts/')) {
+    if (isUnderContractsDir(rel, config)) {
       fileDisposition.set(rel, { disposition: 'contract_owned', capabilities: [], platforms: [] });
       counts.contract_owned++;
       continue;
@@ -889,8 +891,9 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
   }
 
   // Check token, i18n, and route ownership closure.
+  const cDir = contractsDirRel(config);
   const allCapsList = [...caps.values()];
-  const tokenKeys = loadCanonicalTokenKeys(repoRoot, inv.files, errors);
+  const tokenKeys = loadCanonicalTokenKeys(repoRoot, inv.files, errors, cDir);
   const unmappedTokens = [];
   if (allCapsList.length > 0 || ownCfg.enabled) {
     for (const tk of tokenKeys) {
@@ -904,7 +907,7 @@ export function buildOwnershipGraph(repoRoot, config, { mode = 'dev', inventory 
     }
   }
 
-  const i18nKeys = loadCanonicalI18nKeys(repoRoot, inv.files, errors);
+  const i18nKeys = loadCanonicalI18nKeys(repoRoot, inv.files, errors, cDir);
   const unmappedI18n = [];
   if (allCapsList.length > 0 || ownCfg.enabled) {
     for (const ik of i18nKeys) {

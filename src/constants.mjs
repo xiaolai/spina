@@ -224,9 +224,44 @@ export const DEFAULT_PATHS = Object.freeze({
   daemon: 'daemon',
 });
 export const PATH_KEYS = Object.freeze(Object.keys(DEFAULT_PATHS));
+export const EXTRA_PATH_KEYS = Object.freeze(['contracts', 'lock_file']);
+export const DEFAULT_CONFIG_REL = 'spina.toml';
+export const DOT_SPINA_CONFIG_REL = '.spina/spina.toml';
+export const DEFAULT_CONTRACTS_DIR = 'contracts';
+export const DEFAULT_LOCK_FILE = 'spina.lock';
+export const ROOT_ALLOWED_DOC_SYMLINKS = Object.freeze(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
 
 export function resolvePaths(config) {
-  return { ...DEFAULT_PATHS, ...(config?.paths ?? {}) };
+  const out = { ...DEFAULT_PATHS };
+  const raw = config?.paths;
+  if (raw && typeof raw === 'object') {
+    for (const k of PATH_KEYS) {
+      if (typeof raw[k] === 'string' && raw[k]) out[k] = raw[k];
+    }
+  }
+  return out;
+}
+
+export function configFileRel(config) {
+  return typeof config?._configPath === 'string' && config._configPath ? config._configPath : DEFAULT_CONFIG_REL;
+}
+
+export function contractsDirRel(config) {
+  const raw = (typeof config?._contractsDir === 'string' && config._contractsDir)
+    ? config._contractsDir
+    : (typeof config?.paths?.contracts === 'string' && config.paths.contracts ? config.paths.contracts : DEFAULT_CONTRACTS_DIR);
+  return raw.replace(/\/+$/, '');
+}
+
+export function lockFileRel(config) {
+  return (typeof config?._lockFile === 'string' && config._lockFile)
+    ? config._lockFile
+    : (typeof config?.paths?.lock_file === 'string' && config.paths.lock_file ? config.paths.lock_file : DEFAULT_LOCK_FILE);
+}
+
+export function isUnderContractsDir(normRel, config = null) {
+  const dir = contractsDirRel(config);
+  return normRel === dir || normRel.startsWith(`${dir}/`);
 }
 
 export function managedOutputDirs(config) {

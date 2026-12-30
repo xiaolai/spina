@@ -54,6 +54,7 @@ export function runCheck(repoRoot, {
   receiptsPath = null,
   faberEvidencePath = null,
   skipEvidence = false,
+  configPath = null,
   _ctx = null,
 } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
@@ -85,7 +86,7 @@ export function runCheck(repoRoot, {
     };
   }
 
-  const cfgResult = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot);
+  const cfgResult = _ctx?.config ? { ok: true, config: _ctx.config } : loadSpinaConfig(repoRoot, { configPath });
   if (!cfgResult.ok) {
     return {
       ok: false,
@@ -103,7 +104,7 @@ export function runCheck(repoRoot, {
   let impact = null;
   let requiredSet = null;
   if (changedOnly) {
-    impact = runImpact(repoRoot, { base, head, includeWorkingTree: head === 'HEAD' });
+    impact = runImpact(repoRoot, { base, head, includeWorkingTree: head === 'HEAD', configPath });
     if (!impact.ok) {
       return {
         ok: false,

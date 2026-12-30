@@ -116,8 +116,8 @@ function checkDestinationOwnership(plat, outRel, outAbs, prevManifest) {
   return { exists: true };
 }
 
-export function buildAbi(repoRoot, { platforms = null } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function buildAbi(repoRoot, { platforms = null, configPath = null } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
   if (config.archetype !== 'inproc' || config.core.bridge !== 'cabi-bytes') {
@@ -289,8 +289,8 @@ export function buildAbi(repoRoot, { platforms = null } = {}) {
 }
 
 /** Strictly read-only verification of `generated/abi-verified.json`. */
-export function verifyAbi(repoRoot, { requirePlatforms = null } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function verifyAbi(repoRoot, { requirePlatforms = null, configPath = null } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const config = cfgRes.config;
   if (config.archetype !== 'inproc' || config.core.bridge !== 'cabi-bytes') {

@@ -126,13 +126,13 @@ function writeSnapshotAtomic(outPath, content, { repoRoot = null, requireInsideR
  * Collect a strictly read-only, canonical-digest-signed `spina.review-snapshot.v1` envelope.
  * Does not mutate `repoRoot`.
  */
-export function buildReviewSnapshot(repoRoot, { mode = 'dev' } = {}) {
+export function buildReviewSnapshot(repoRoot, { mode = 'dev', configPath = null } = {}) {
   if (mode !== 'dev' && mode !== 'release') {
     return { ok: false, errors: [`Invalid --mode "${mode}" (expected "dev" or "release")`], snapshot: null };
   }
   let config, snapshot;
   try {
-    const cfgRes = loadSpinaConfig(repoRoot);
+    const cfgRes = loadSpinaConfig(repoRoot, { configPath });
     if (!cfgRes.ok) {
       return { ok: false, errors: cfgRes.errors, snapshot: null };
     }
@@ -150,7 +150,7 @@ export function buildReviewSnapshot(repoRoot, { mode = 'dev' } = {}) {
     ctx.diff = diff;
     const status = runStatus(repoRoot, { _ctx: ctx });
     const adaptive = runAdaptiveStatus(repoRoot, { _ctx: ctx });
-    const ratchet = ctx.ratchet ?? ratchetStatus(repoRoot);
+    const ratchet = ctx.ratchet ?? ratchetStatus(repoRoot, { configPath });
     ctx.ratchet = ratchet;
     const doctor = runDoctor(repoRoot, { _ctx: ctx });
     const variances = readVariancesReadOnly(repoRoot);
@@ -196,8 +196,8 @@ function computeSnapshotVerdict(snapshot) {
 /**
  * Build, optionally write atomically, and optionally open a snapshot via `faber review open`.
  */
-export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open = false } = {}) {
-  const built = buildReviewSnapshot(repoRoot, { mode });
+export function runReviewSnapshot(repoRoot, { mode = 'dev', outPath = null, open = false, configPath = null } = {}) {
+  const built = buildReviewSnapshot(repoRoot, { mode, configPath });
   if (!built.ok) {
     return {
       ok: false,

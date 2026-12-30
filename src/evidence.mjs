@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { ALL_PLATFORMS, SPINA_VERSION } from './constants.mjs';
+import { ALL_PLATFORMS, SPINA_VERSION, contractsDirRel, lockFileRel } from './constants.mjs';
 import { loadSpinaConfig } from './config.mjs';
 import { verifyAbi } from './abi.mjs';
 import { assertNoSymlinkEscape, hashContractsDir, sha256File, sha256String } from './hash.mjs';
@@ -63,7 +63,7 @@ const EVIDENCE_LEVEL_RANK = Object.freeze({
 });
 
 function hasEvidenceOptIn(repoRoot, config) {
-  const coverageAbs = path.join(repoRoot, COVERAGE_CONTRACT_REL);
+  const coverageAbs = path.join(repoRoot, `${contractsDirRel(config)}/coverage.json`);
   let hasCoverageFile = false;
   try { fs.lstatSync(coverageAbs); hasCoverageFile = true; } catch {}
   const explicitStrict = config?.evidence?.strict === true;
@@ -115,13 +115,13 @@ function normalizeIsoTimestamp(v) {
   return Number.isFinite(Date.parse(v));
 }
 
-function isInsideContracts(repoRoot, absPath) {
-  const contractsRoot = path.resolve(repoRoot, 'contracts');
+function isInsideContracts(repoRoot, absPath, config = null) {
+  const contractsRoot = path.resolve(repoRoot, contractsDirRel(config));
   const resolved = path.resolve(absPath);
   return resolved === contractsRoot || resolved.startsWith(contractsRoot + path.sep);
 }
 
-/** Validate `contracts/coverage.json` and cross-check every reference against `spina.toml`. */
+/** Validate `contracts/coverage.json` (or configured `[paths].contracts`) and cross-check every reference against config. */
 export function loadAndValidateCoverage(repoRoot, config) {
   const opt = hasEvidenceOptIn(repoRoot, config);
   if (!opt.optedIn) {
@@ -137,7 +137,7 @@ export function loadAndValidateCoverage(repoRoot, config) {
     };
   }
 
-  const coverageAbs = path.join(repoRoot, COVERAGE_CONTRACT_REL);
+  const coverageAbs = path.join(repoRoot, `${contractsDirRel(config)}/coverage.json`);
   if (!opt.hasCoverageFile) {
     const isStrict = opt.explicitStrict;
     if (isStrict) {
@@ -474,22 +474,23 @@ export function loadAndValidateCoverage(repoRoot, config) {
   };
 }
 
-function computeGeneratedSha(repoRoot) {
-  const lockAbs = path.join(repoRoot, 'spina.lock');
+function computeGeneratedSha(repoRoot, config = null) {
+  const lockRel = lockFileRel(config);
+  const lockAbs = path.join(repoRoot, lockRel);
   try { assertNoSymlinkEscape(repoRoot, lockAbs); } catch (err) {
-    return { ok: false, sha: null, error: `spina.lock: ${err.message}` };
+    return { ok: false, sha: null, error: `${lockRel}: ${err.message}` };
   }
-  const loaded = readJsonSafe(lockAbs, 'spina.lock', { requireObject: true, allowMissing: false });
+  const loaded = readJsonSafe(lockAbs, lockRel, { requireObject: true, allowMissing: false });
   if (!loaded.ok) return { ok: false, sha: null, error: loaded.error };
   if (!isPlainObject(loaded.value.generated)) {
-    return { ok: false, sha: null, error: 'spina.lock: generated must be a JSON object' };
+    return { ok: false, sha: null, error: `${lockRel}: generated must be a JSON object` };
   }
   const rows = Object.entries(loaded.value.generated).sort((a, b) => cmpCodeUnit(a[0], b[0]));
   const h = crypto.createHash('sha256');
   h.update('spina-generated-v1\0', 'utf8');
   for (const [rel, expectedSha] of rows) {
     if (typeof expectedSha !== 'string' || !HEX64_RE.test(expectedSha)) {
-      return { ok: false, sha: null, error: `spina.lock: invalid digest for generated file "${rel}"` };
+      return { ok: false, sha: null, error: `${lockRel}: invalid digest for generated file "${rel}"` };
     }
     const abs = path.join(repoRoot, rel);
     let safe;
@@ -503,7 +504,7 @@ function computeGeneratedSha(repoRoot) {
     if (!st.isFile()) return { ok: false, sha: null, error: `generated file "${rel}" is not a regular file` };
     const actualSha = sha256File(safe);
     if (actualSha !== expectedSha) {
-      return { ok: false, sha: null, error: `generated file drifted from spina.lock: "${rel}"` };
+      return { ok: false, sha: null, error: `generated file drifted from ${lockRel}: "${rel}"` };
     }
     h.update(`${rel}\0${expectedSha}\n`, 'utf8');
   }
@@ -597,13 +598,13 @@ export function inspectEvidenceAbi(repoRoot, config, platform, { required = fals
   return { ok: true, status: 'verified', digest, error: null };
 }
 
-function hashDeclaredArtifacts(repoRoot, artifacts, excludedPaths = []) {
+function hashDeclaredArtifacts(repoRoot, artifacts, excludedPaths = [], config = null) {
   const excludedSet = new Set(excludedPaths.filter(Boolean).map((p) => path.resolve(p)));
   const out = {};
   for (const rel of [...(artifacts ?? [])].sort(cmpCodeUnit)) {
     const abs = path.join(repoRoot, rel);
-    if (isInsideContracts(repoRoot, abs)) {
-      return { ok: false, status: 'fail', hashes: null, error: `artifact "${rel}" cannot reside inside contracts/ (circular binding)` };
+    if (isInsideContracts(repoRoot, abs, config)) {
+      return { ok: false, status: 'fail', hashes: null, error: `artifact "${rel}" cannot reside inside ${contractsDirRel(config)}/ (circular binding)` };
     }
     if (excludedSet.has(path.resolve(abs))) {
       return { ok: false, status: 'fail', hashes: null, error: `artifact "${rel}" cannot equal receipt file path (circular binding)` };
@@ -1048,7 +1049,7 @@ export function runEvidence(repoRoot, config, {
   try { contractSha = hashContractsDir(repoRoot, config).contractSha256; } catch (err) {
     errors.push(`INV_EVIDENCE_COVERAGE: failed hashing contracts/: ${err.message}`);
   }
-  const genRes = computeGeneratedSha(repoRoot);
+  const genRes = computeGeneratedSha(repoRoot, config);
   if (!genRes.ok) {
     errors.push(`INV_EVIDENCE_COVERAGE: ${genRes.error}`);
   }
@@ -1140,7 +1141,7 @@ export function runEvidence(repoRoot, config, {
         }
       : null;
 
-    const artRes = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths);
+    const artRes = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths, config);
     if (!artRes.ok) {
       if (hasImportedFile) {
         const badReasons = [];
@@ -1317,7 +1318,7 @@ export function runEvidence(repoRoot, config, {
     const moved = postSnap.inGit !== snap.inGit || postSnap.repoSha !== snap.repoSha || postSnap.treeSha !== snap.treeSha || postSnap.projectRoot !== snap.projectRoot;
     const becameDirty = !snap.dirty && postSnap.dirty;
     if (postSnap.dirty) anyPostDirty = true;
-    const postArt = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths);
+    const postArt = hashDeclaredArtifacts(repoRoot, tCfg.artifacts, excludedArtifactPaths, config);
     const artChanged = !postArt.ok || !mapsEqual(postArt.hashes, artRes.hashes);
 
     if (moved) {
@@ -1481,7 +1482,7 @@ export function revalidateEvidenceBindings(repoRoot, config, evidenceRes, {
     }
     const artKeys = Object.keys(entry.artifact_hashes ?? {});
     if (artKeys.length > 0) {
-      const postArt = hashDeclaredArtifacts(repoRoot, artKeys, excludedPaths);
+      const postArt = hashDeclaredArtifacts(repoRoot, artKeys, excludedPaths, config);
       if (!postArt.ok || !mapsEqual(postArt.hashes, entry.artifact_hashes)) {
         reasons.push(postArt.ok
           ? `declared artifact bytes mutated after target "${entry.target_id}" passed`
@@ -1537,8 +1538,8 @@ export function revalidateEvidenceBindings(repoRoot, config, evidenceRes, {
 }
 
 /** Read-only `spina evidence status` & `spina status` helper. */
-export function getEvidenceStatus(repoRoot, { receiptsPath = null } = {}) {
-  const cfgRes = loadSpinaConfig(repoRoot);
+export function getEvidenceStatus(repoRoot, { receiptsPath = null, configPath = null } = {}) {
+  const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
   const res = runEvidence(repoRoot, cfgRes.config, {
     mode: 'dev',

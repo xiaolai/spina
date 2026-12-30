@@ -28,6 +28,7 @@ import { buildOwnershipGraph, serializeOwnershipSummary } from '../src/ownership
 import { runClassify } from '../src/classify.mjs';
 import { projectJournal, recordJournalEvent, runDrift } from '../src/journal.mjs';
 import { runMigrate } from '../src/migrate.mjs';
+import { runLiteralPolicy } from '../src/literal-policy.mjs';
 
 const COMMANDS = {
   init: {
@@ -36,67 +37,74 @@ const COMMANDS = {
     positional: 'single',
   },
   adopt: { flags: { '--dry-run': 'dryRun', '--write': 'write', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
-  gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly', '--full': 'full' }, values: { '--dir': 'dir', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence', '--max-errors': 'maxErrors' }, positional: 'none' },
-  ownership: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode' }, positional: 'none' },
-  classify: { flags: { '--json': 'json', '--working-tree': 'workingTree' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head' }, positional: 'none' },
+  'add-platform': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'multi' },
+  gen: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+  check: { flags: { '--json': 'json', '--explain': 'explain', '--changed-only': 'changedOnly', '--full': 'full' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode', '--only': 'only', '--receipt': 'receipt', '--base': 'base', '--head': 'head', '--evidence-receipts': 'evidenceReceipts', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence', '--max-errors': 'maxErrors' }, positional: 'none' },
+  ownership: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode' }, positional: 'none' },
+  classify: { flags: { '--json': 'json', '--working-tree': 'workingTree' }, values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head' }, positional: 'none' },
   record: {
     flags: { '--json': 'json', '--dry-run': 'dryRun', '--permanent': 'permanent', '--no-working-tree': 'noWorkingTree' },
-    values: { '--dir': 'dir', '--base': 'base', '--head': 'head', '--kind': 'kind', '--summary': 'summary', '--caps': 'caps', '--platforms': 'platforms', '--closes': 'closes', '--os-boundary': 'osBoundary', '--review-by': 'reviewBy', '--approver': 'approver', '--tracking-ref': 'trackingRef', '--evidence-hash': 'evidenceHash' },
+    values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head', '--kind': 'kind', '--summary': 'summary', '--caps': 'caps', '--platforms': 'platforms', '--closes': 'closes', '--os-boundary': 'osBoundary', '--review-by': 'reviewBy', '--approver': 'approver', '--tracking-ref': 'trackingRef', '--evidence-hash': 'evidenceHash' },
     positional: 'none',
   },
-  project: { flags: { '--json': 'json', '--write-cache': 'writeCache' }, values: { '--dir': 'dir', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
-  drift: { flags: { '--json': 'json', '--emit-worklist': 'emitWorklist' }, values: { '--dir': 'dir', '--out': 'out', '--mode': 'mode', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  project: { flags: { '--json': 'json', '--write-cache': 'writeCache' }, values: { '--dir': 'dir', '--config': 'config', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  drift: { flags: { '--json': 'json', '--emit-worklist': 'emitWorklist' }, values: { '--dir': 'dir', '--config': 'config', '--out': 'out', '--mode': 'mode', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
   migrate: { flags: { '--json': 'json', '--dry-run': 'dryRun', '--write': 'write' }, values: { '--dir': 'dir', '--from-mochie-ledger': 'fromMochieLedger', '--from-capability-ledger': 'fromCapabilityLedger', '--out-dir': 'outDir' }, positional: 'none' },
-  impact: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head' }, positional: 'none' },
-  diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  upgrade: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--pin': 'pin', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  doctor: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  status: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-  ledger: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--limit': 'limit' }, positional: 'none' },
+  'literal-policy': {
+    sub: {
+      check: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--policy': 'policy' }, positional: 'none' },
+      prune: { flags: { '--write': 'write', '--dry-run': 'dryRun', '--keep-hashes': 'keepHashes', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--policy': 'policy', '--out': 'out' }, positional: 'none' },
+      compact: { flags: { '--write': 'write', '--dry-run': 'dryRun', '--keep-hashes': 'keepHashes', '--prune-reasons': 'pruneReasons', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--policy': 'policy', '--out': 'out' }, positional: 'none' },
+    },
+  },
+  impact: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head' }, positional: 'none' },
+  diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+  upgrade: { flags: { '--check': 'check', '--dry-run': 'dryRun', '--pin': 'pin', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+  doctor: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+  status: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+  ledger: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--limit': 'limit' }, positional: 'none' },
   platform: {
     sub: {
-      list: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-      add: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
-      remove: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'multi' },
+      list: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+      add: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'multi' },
+      remove: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'multi' },
     },
   },
   adaptive: {
     sub: {
-      init: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--compact-height-max': 'compactHeightMax' }, positional: 'none' },
-      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      init: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--compact-height-max': 'compactHeightMax' }, positional: 'none' },
+      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
     },
   },
   ratchet: {
     sub: {
-      init: { flags: { '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-      tighten: { flags: { '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
+      init: { flags: { '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+      tighten: { flags: { '--dry-run': 'dryRun', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
     },
   },
   gate: {
     sub: {
-      run: { flags: { '--run-renderers': 'runRenderers', '--run-evidence': 'runEvidence', '--json': 'json' }, values: { '--dir': 'dir', '--mode': 'mode', '--base': 'base', '--head': 'head', '--receipt': 'receipt', '--renderer-receipts': 'rendererReceipts', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
-      diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--base': 'base', '--head': 'head', '--mode': 'mode' }, positional: 'none' },
-      'install-hooks': { flags: { '--pre-commit': 'preCommit', '--pre-push': 'prePush', '--json': 'json' }, values: { '--dir': 'dir' }, positional: 'none' },
-      'init-ci': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--provider': 'provider' }, positional: 'none' },
+      run: { flags: { '--run-renderers': 'runRenderers', '--run-evidence': 'runEvidence', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode', '--base': 'base', '--head': 'head', '--receipt': 'receipt', '--renderer-receipts': 'rendererReceipts', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
+      diff: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head', '--mode': 'mode' }, positional: 'none' },
+      'install-hooks': { flags: { '--pre-commit': 'preCommit', '--pre-push': 'prePush', '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config' }, positional: 'none' },
+      'init-ci': { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--provider': 'provider' }, positional: 'none' },
     },
   },
   abi: {
     sub: {
-      build: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--platforms': 'platforms' }, positional: 'none' },
-      verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--require': 'require' }, positional: 'none' },
+      build: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--platforms': 'platforms' }, positional: 'none' },
+      verify: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--require': 'require' }, positional: 'none' },
     },
   },
   evidence: {
     sub: {
-      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
+      status: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--evidence-receipts': 'evidenceReceipts' }, positional: 'none' },
     },
   },
   'review-snapshot': {
     flags: { '--open': 'open', '--json': 'json' },
-    values: { '--dir': 'dir', '--mode': 'mode', '--out': 'out' },
+    values: { '--dir': 'dir', '--config': 'config', '--mode': 'mode', '--out': 'out' },
     positional: 'none',
   },
 };
@@ -111,15 +119,16 @@ Usage:
                     [--audio-rt] [--adaptive] [--all | --platforms <csv>] [--with-ci github|legion]
                     [--with-hooks] [--dry-run] [--json]
   spina adopt [--dir <p>] [--dry-run | --write] [--json]
-  spina gen [--check] [--dry-run] [--dir <p>] [--json]
-  spina check [--mode dev|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--json]
-  spina ownership [--mode dev|release] [--dir <p>] [--json]
-  spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--json]
-  spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--json]
-  spina project [--receipts <path>] [--faber-evidence <path>] [--write-cache] [--dir <p>] [--json]
-  spina drift [--emit-worklist] [--out <file>] [--mode dev|release] [--receipts <path>] [--faber-evidence <path>] [--dir <p>] [--json]
+  spina gen [--check] [--dry-run] [--dir <p>] [--config <p>] [--json]
+  spina check [--mode dev|release] [--changed-only] [--base <ref>] [--head <ref>] [--only <csv>] [--max-errors <N> | --full] [--explain] [--evidence-receipts <file>] [--receipts <path>] [--faber-evidence <path>] [--receipt <file>] [--dir <p>] [--config <p>] [--json]
+  spina ownership [--mode dev|release] [--dir <p>] [--config <p>] [--json]
+  spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--config <p>] [--json]
+  spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--config <p>] [--json]
+  spina project [--receipts <path>] [--faber-evidence <path>] [--write-cache] [--dir <p>] [--config <p>] [--json]
+  spina drift [--emit-worklist] [--out <file>] [--mode dev|release] [--receipts <path>] [--faber-evidence <path>] [--dir <p>] [--config <p>] [--json]
   spina migrate (--from-mochie-ledger <path> | --from-capability-ledger <path>) [--out-dir <dir>] [--dry-run | --write] [--dir <p>] [--json]
-  spina impact --base <ref> [--head <ref>] [--dir <p>] [--json]
+  spina literal-policy check|prune|compact [--policy <file>] [--out <file>] [--keep-hashes] [--prune-reasons] [--dry-run | --write] [--dir <p>] [--config <p>] [--json]
+  spina impact --base <ref> [--head <ref>] [--dir <p>] [--config <p>] [--json]
   spina platform list|add <p...>|remove <p...> [--dir <p>] [--json]   (alias: add-platform)
   spina adaptive init [--compact-height-max <240..720>] | status [--dir <p>] [--json]
   spina ratchet init|status|tighten [--dry-run] [--dir <p>] [--json]
@@ -190,6 +199,7 @@ function main() {
   if (!parsed.ok) { failUsage(parsed.error, wantJson); return; }
   const { opts, positionals } = parsed;
   const dir = opts.dir ? path.resolve(opts.dir) : process.cwd();
+  const configPath = opts.config ?? null;
 
   if (fullCmd === 'init') {
     const name = positionals[0];
@@ -243,7 +253,7 @@ function main() {
   }
   if (fullCmd === 'gen') {
     if (opts.dryRun) {
-      const d = runDiff(dir);
+      const d = runDiff(dir, { configPath });
       const res = d.ok ? {
         ok: true,
         dry_run: true,
@@ -259,7 +269,7 @@ function main() {
       emit(fullCmd, opts, res, () => console.log(`DRY-RUN gen create=${res.create.length} update=${res.update.length} remove=${res.remove.length} unchanged=${res.unchanged.length} conflicts=${res.conflicts.length} lock=${res.lock_status}`));
       return;
     }
-    const res = runGen(dir, { check: Boolean(opts.check) });
+    const res = runGen(dir, { check: Boolean(opts.check), configPath });
     emit(fullCmd, opts, res, () => console.log(opts.check
       ? `OK gen --check clean (contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`
       : `OK gen (${res.written.length} updated, contract_sha256:${res.lock.contract_sha256.slice(0, 12)})`));
@@ -297,6 +307,7 @@ function main() {
       evidenceReceiptsPath: opts.evidenceReceipts ?? null,
       receiptsPath: opts.receipts ?? null,
       faberEvidencePath: opts.faberEvidence ?? null,
+      configPath,
     });
     if (onlySet) {
       for (const [k, v] of Object.entries(res.invariants)) {
@@ -342,9 +353,11 @@ function main() {
           res.errors.push(headMismatch);
         } else {
           let cSha = null;
+          let cfgObj = null;
           try {
-            const cfgR = loadSpinaConfig(dir);
-            cSha = hashContractsDir(dir, cfgR.ok ? cfgR.config : null).contractSha256;
+            const cfgR = loadSpinaConfig(dir, { configPath });
+            cfgObj = cfgR.ok ? cfgR.config : null;
+            cSha = hashContractsDir(dir, cfgObj).contractSha256;
           } catch {}
           let rec = buildGateReceipt({ repoSha: gs.repoSha, dirty: gs.dirty, contractSha256: cSha, mode, checkResult: res });
           if (res.coverage && res.coverage.mode !== 'legacy') {
@@ -357,7 +370,7 @@ function main() {
             rec = { ...nextBody, digest_sha256: canonicalJsonDigest(nextBody) };
           }
           try {
-            res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir });
+            res.receipt_path = writeReceiptSafe(opts.receipt, rec, { repoRoot: dir, config: cfgObj });
           } catch (err) {
             res.ok = false;
             res.errors.push(`Failed writing receipt: ${err.message}`);
@@ -412,23 +425,23 @@ function main() {
     process.exitCode = res.ok ? 0 : 1;
     return;
   }
-  if (fullCmd === 'platform list') { const res = runPlatformList(dir); emit(fullCmd, opts, res, () => console.log(`OK platforms [${res.platforms.join(', ')}] touch_floor=${res.min_touch_target_floor} adaptive=${res.adaptive_enabled}`)); return; }
-  if (fullCmd === 'platform add' || fullCmd === 'add-platform') { const res = addPlatforms(dir, positionals); emit('platform add', opts, res, () => console.log(`OK platforms -> [${res.platforms.join(', ')}] (${res.generated_count} generated)`)); return; }
-  if (fullCmd === 'platform remove') { const res = removePlatforms(dir, positionals); emit(fullCmd, opts, res, () => console.log(`OK removed [${res.removed.join(', ')}] -> [${res.platforms.join(', ')}]`)); return; }
+  if (fullCmd === 'platform list') { const res = runPlatformList(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK platforms [${res.platforms.join(', ')}] touch_floor=${res.min_touch_target_floor} adaptive=${res.adaptive_enabled}`)); return; }
+  if (fullCmd === 'platform add' || fullCmd === 'add-platform') { const res = addPlatforms(dir, positionals, { configPath }); emit('platform add', opts, res, () => console.log(`OK platforms -> [${res.platforms.join(', ')}] (${res.generated_count} generated)`)); return; }
+  if (fullCmd === 'platform remove') { const res = removePlatforms(dir, positionals, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK removed [${res.removed.join(', ')}] -> [${res.platforms.join(', ')}]`)); return; }
   if (fullCmd === 'adaptive init') {
     const chm = opts.compactHeightMax !== undefined ? Number(opts.compactHeightMax) : null;
     if (chm !== null && !Number.isInteger(chm)) { failUsage('--compact-height-max must be an integer', opts.json); return; }
-    const res = initAdaptive(dir, { compactHeightMax: chm });
+    const res = initAdaptive(dir, { compactHeightMax: chm, configPath });
     emit(fullCmd, opts, res, () => console.log(`OK adaptive init (${res.contract}, compact_height_max=${res.compact_height_max}, ${res.generated_count} generated)`));
     return;
   }
-  if (fullCmd === 'adaptive status') { const res = runAdaptiveStatus(dir); emit(fullCmd, opts, res, () => console.log(res.enabled ? `OK adaptive enabled (${res.contract}) breakpoints=[${res.breakpoints.join(', ')}] findings=${res.hardcode_findings}` : 'NOT_APPLICABLE adaptive contract not enabled')); return; }
-  if (fullCmd === 'ratchet init') { const res = ratchetInit(dir, { dryRun: Boolean(opts.dryRun) }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet init ${res.ratchet_file} (${res.entry_count} entries)\n  NEXT ${res.next_step}`)); return; }
-  if (fullCmd === 'ratchet status') { const res = ratchetStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK ratchet ${res.ratchet_file ?? '(none)'} ok=${res.summary.ok} tightenable=${res.summary.tightenable} over=${res.summary.over_cap} gone=${res.summary.gone} reclaimable=${res.summary.reclaimable_loc}`)); return; }
-  if (fullCmd === 'ratchet tighten') { const res = ratchetTighten(dir, { dryRun: Boolean(opts.dryRun) }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet tighten lowered=${res.lowered.length} removed=${res.removed.length} unchanged=${res.unchanged_count}`)); return; }
-  if (fullCmd === 'diff') { const res = runDiff(dir); emit(fullCmd, opts, res, () => console.log(`OK diff (${res.app_name}) lock=${res.lock_spina_version ?? 'none'} ` + Object.entries(res.summary).map(([k, v]) => `${k}=${v}`).join(' '))); return; }
+  if (fullCmd === 'adaptive status') { const res = runAdaptiveStatus(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(res.enabled ? `OK adaptive enabled (${res.contract}) breakpoints=[${res.breakpoints.join(', ')}] findings=${res.hardcode_findings}` : 'NOT_APPLICABLE adaptive contract not enabled')); return; }
+  if (fullCmd === 'ratchet init') { const res = ratchetInit(dir, { dryRun: Boolean(opts.dryRun), configPath }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet init ${res.ratchet_file} (${res.entry_count} entries)\n  NEXT ${res.next_step}`)); return; }
+  if (fullCmd === 'ratchet status') { const res = ratchetStatus(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK ratchet ${res.ratchet_file ?? '(none)'} ok=${res.summary.ok} tightenable=${res.summary.tightenable} over=${res.summary.over_cap} gone=${res.summary.gone} reclaimable=${res.summary.reclaimable_loc}`)); return; }
+  if (fullCmd === 'ratchet tighten') { const res = ratchetTighten(dir, { dryRun: Boolean(opts.dryRun), configPath }); emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} ratchet tighten lowered=${res.lowered.length} removed=${res.removed.length} unchanged=${res.unchanged_count}`)); return; }
+  if (fullCmd === 'diff') { const res = runDiff(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK diff (${res.app_name}) lock=${res.lock_spina_version ?? 'none'} ` + Object.entries(res.summary).map(([k, v]) => `${k}=${v}`).join(' '))); return; }
   if (fullCmd === 'ownership') {
-    const cfgR = loadSpinaConfig(dir);
+    const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
     const res = serializeOwnershipSummary(buildOwnershipGraph(dir, cfgR.config, { mode: opts.mode ?? 'dev' }));
     emit(fullCmd, opts, res, () => console.log(`OK ownership caps=${res.counts.capabilities} mapped=${res.counts.capability_mapped} shared=${res.counts.shared_primitive} unmapped=${res.counts.unmapped} orphans=${res.counts.orphan_ui_file}`));
@@ -436,7 +449,7 @@ function main() {
   }
   if (fullCmd === 'classify') {
     if (!opts.base) { failUsage('spina classify requires --base <ref>', opts.json); return; }
-    const cfgR = loadSpinaConfig(dir);
+    const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
     const res = runClassify(dir, cfgR.config, { base: opts.base, head: opts.head ?? 'HEAD', includeWorkingTree: Boolean(opts.workingTree) });
     emit(fullCmd, opts, res, () => console.log(`OK classify files=${res.files.length} ui_change=${res.has_ui_change} obligations=${res.obligations.length}`));
@@ -444,7 +457,7 @@ function main() {
   }
   if (fullCmd === 'record') {
     if (!opts.base || !opts.summary) { failUsage('spina record requires --base <ref> and --summary "..."', opts.json); return; }
-    const cfgR = loadSpinaConfig(dir);
+    const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
     const csv = (v) => v ? v.split(',').map((s) => s.trim()).filter(Boolean) : [];
     const evidenceRefs = {};
@@ -475,14 +488,14 @@ function main() {
     return;
   }
   if (fullCmd === 'project') {
-    const cfgR = loadSpinaConfig(dir);
+    const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
     const res = projectJournal(dir, cfgR.config, { receiptsPath: opts.receipts ?? null, faberEvidencePath: opts.faberEvidence ?? null, writeCache: Boolean(opts.writeCache) });
     emit(fullCmd, opts, res, () => console.log(`OK project events=${res.event_count} open=${res.counts.open_obligations} closed=${res.counts.closed_obligations} overdue=${res.counts.overdue_obligations}`));
     return;
   }
   if (fullCmd === 'drift') {
-    const cfgR = loadSpinaConfig(dir);
+    const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
     const res = runDrift(dir, cfgR.config, {
       emitWorklist: Boolean(opts.emitWorklist),
@@ -505,21 +518,41 @@ function main() {
     emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} migrate ${res.source} caps=${res.emitted_caps}/${res.source_caps} cells=${res.emitted_cells}/${res.source_cells} open_drifts=${res.open_drifts_count}`));
     return;
   }
+  if (fullCmd === 'literal-policy check' || fullCmd === 'literal-policy prune' || fullCmd === 'literal-policy compact') {
+    if (opts.dryRun && opts.write) { failUsage('--dry-run and --write are mutually exclusive', opts.json); return; }
+    const cfgR = loadSpinaConfig(dir, { configPath });
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const action = fullCmd.split(' ')[1];
+    const res = runLiteralPolicy(dir, cfgR.config, {
+      action,
+      policyPath: opts.policy ?? null,
+      outPath: opts.out ?? null,
+      write: Boolean(opts.write),
+      dryRun: Boolean(opts.dryRun),
+      keepHashes: Boolean(opts.keepHashes),
+      pruneUnusedReasons: Boolean(opts.pruneReasons),
+    });
+    emit(fullCmd, opts, res, () => {
+      if (action === 'check') console.log(`OK literal-policy check ${res.path} (v${res.schema_version}, ${res.lines} lines, ${res.files} files, ${res.rules} rules, ${res.reasons} reasons)`);
+      else console.log(`${res.written ? 'OK' : 'DRY-RUN'} literal-policy ${action} ${res.path} -> ${res.out_path} (${res.lines_before}->${res.lines_after} lines, ${res.bytes_before}->${res.bytes_after} bytes)`);
+    });
+    return;
+  }
   if (fullCmd === 'impact') {
     if (!opts.base) { failUsage('spina impact requires --base <ref>', opts.json); return; }
-    const res = runImpact(dir, { base: opts.base, head: opts.head ?? 'HEAD' });
+    const res = runImpact(dir, { base: opts.base, head: opts.head ?? 'HEAD', configPath });
     emit(fullCmd, opts, res, () => {
       console.log(`OK impact base=${res.base.slice(0, 12)} head=${res.head.slice(0, 12)} abi=${res.abi_classification} domains=[${res.changed_domains.join(', ')}] platforms=[${res.affected_platforms.join(', ')}] invariants=[${res.required_invariants.join(', ')}]`);
     });
     return;
   }
-  if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin) }); emit(fullCmd, opts, res, () => console.log(`OK upgrade (${res.mode})`)); return; }
-  if (fullCmd === 'doctor') { const res = runDoctor(dir); emit(fullCmd, opts, res, () => console.log(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
-  if (fullCmd === 'status') { const res = runStatus(dir); emit(fullCmd, opts, res, () => console.log(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status} coverage=${res.coverage.mode}(strict=${res.coverage.strict_coverage})`)); return; }
-  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', base: opts.base ?? null, head: opts.head ?? 'HEAD', receiptPath: opts.receipt ?? null, runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: opts.rendererReceipts ?? null, runEvidence: Boolean(opts.runEvidence), evidenceReceiptsPath: opts.evidenceReceipts ?? null }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
+  if (fullCmd === 'upgrade') { const res = runUpgrade(dir, { check: Boolean(opts.check), dryRun: Boolean(opts.dryRun), pin: Boolean(opts.pin), configPath }); emit(fullCmd, opts, res, () => console.log(`OK upgrade (${res.mode})`)); return; }
+  if (fullCmd === 'doctor') { const res = runDoctor(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK doctor cli=${res.versions.cli} pin=${res.versions.spina_toml_pin ?? 'none'} lock=${res.versions.spina_lock ?? 'none'} abi=${res.abi.status}`)); return; }
+  if (fullCmd === 'status') { const res = runStatus(dir, { configPath }); emit(fullCmd, opts, res, () => console.log(`OK status ${res.app_name} (${res.archetype}) [${res.platforms.join(', ')}] contract=${res.contract_sha256_short ?? 'none'} abi=${res.abi.status} coverage=${res.coverage.mode}(strict=${res.coverage.strict_coverage})`)); return; }
+  if (fullCmd === 'gate run') { const res = runGate(dir, { mode: opts.mode ?? 'dev', base: opts.base ?? null, head: opts.head ?? 'HEAD', receiptPath: opts.receipt ?? null, runRenderers: Boolean(opts.runRenderers), rendererReceiptsPath: opts.rendererReceipts ?? null, runEvidence: Boolean(opts.runEvidence), evidenceReceiptsPath: opts.evidenceReceipts ?? null, configPath }); emit(fullCmd, opts, res, () => console.log(`${res.verdict} gate run --mode ${res.mode} sha=${res.receipt.repo_sha?.slice(0, 12) ?? 'none'} digest=${res.receipt.digest_sha256.slice(0, 12)}`)); return; }
   if (fullCmd === 'gate diff') {
     if (!opts.base) { failUsage('spina gate diff requires --base <ref>', opts.json); return; }
-    const res = runGateDiff(dir, { base: opts.base, head: opts.head ?? 'HEAD', mode: opts.mode ?? 'dev' });
+    const res = runGateDiff(dir, { base: opts.base, head: opts.head ?? 'HEAD', mode: opts.mode ?? 'dev', configPath });
     emit(fullCmd, opts, res, () => {
       console.log(`${res.verdict} gate diff --base ${res.base.slice(0, 12)} --head ${res.head.slice(0, 12)} --mode ${res.mode} ui=${res.touched_ui_files.length}`);
       for (const w of res.warnings ?? []) console.log(`  WARN ${w}`);
@@ -536,7 +569,7 @@ function main() {
     return;
   }
   if (fullCmd === 'evidence status') {
-    const res = getEvidenceStatus(dir, { receiptsPath: opts.evidenceReceipts ?? null });
+    const res = getEvidenceStatus(dir, { receiptsPath: opts.evidenceReceipts ?? null, configPath });
     emit(fullCmd, opts, res, () => {
       console.log(`${res.verdict} evidence mode=${res.mode} strict_coverage=${res.strict_coverage} declared=${res.counts.declared} implemented=${res.counts.implemented} fixture=${res.counts.fixture_verified} native=${res.counts.native_verified} unsupported=${res.counts.unsupported} gaps=${res.counts.gaps}`);
       for (const cap of res.capabilities) {
@@ -550,13 +583,13 @@ function main() {
   }
   if (fullCmd === 'abi build') {
     const platforms = opts.platforms ? opts.platforms.split(',').map((s) => s.trim()).filter(Boolean) : null;
-    const res = buildAbi(dir, { platforms });
+    const res = buildAbi(dir, { platforms, configPath });
     emit(fullCmd, opts, res, () => console.log(`OK abi build [${res.built.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}] -> ${res.manifest_path}`));
     return;
   }
   if (fullCmd === 'abi verify') {
     const requirePlatforms = opts.require ? opts.require.split(',').map((s) => s.trim()).filter(Boolean) : null;
-    const res = verifyAbi(dir, { requirePlatforms });
+    const res = verifyAbi(dir, { requirePlatforms, configPath });
     emit(fullCmd, opts, res, () => console.log(`OK abi verify [${res.verified.join(', ')}] unprovisioned=[${res.unprovisioned.map((u) => u.platform).join(', ')}]`));
     return;
   }
@@ -566,7 +599,7 @@ function main() {
       failUsage(`Invalid --mode "${mode}" (expected "dev" or "release")`, opts.json);
       return;
     }
-    const res = runReviewSnapshot(dir, { mode, outPath: opts.out ?? null, open: Boolean(opts.open) });
+    const res = runReviewSnapshot(dir, { mode, outPath: opts.out ?? null, open: Boolean(opts.open), configPath });
     if (opts.json) {
       if (!res.snapshot) {
         console.log(JSON.stringify(jsonEnvelope(fullCmd, false, { errors: res.errors }), null, 2));
