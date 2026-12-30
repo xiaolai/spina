@@ -954,6 +954,35 @@ function extractGoImportEntries(stripped) {
   return entries;
 }
 
+function filterOwnGoGeneratedImports(goImports, config, ownKey) {
+  const dirs = Object.entries(resolvePaths(config)).map(([key, val]) => {
+    const clean = String(val).replace(/\/+$/, '');
+    return { key, dir: `${clean}/generated`, base: path.posix.basename(clean) };
+  });
+  const otherBases = new Set(dirs.filter((d) => d.key !== ownKey).map((d) => d.base));
+  return goImports.filter(({ path: impPath }) => {
+    let bestKey = null;
+    let bestLen = -1;
+    let tied = false;
+    for (const d of dirs) {
+      if (impPath === d.dir || impPath.endsWith(`/${d.dir}`)) {
+        if (d.dir.length > bestLen) {
+          bestKey = d.key;
+          bestLen = d.dir.length;
+          tied = false;
+        } else if (d.dir.length === bestLen && d.key !== bestKey) {
+          tied = true;
+        }
+      }
+    }
+    if (bestKey !== null) return !tied && bestKey === ownKey;
+    if (!/(?:^|\/)generated$/.test(impPath)) return false;
+    const parts = impPath.split('/');
+    const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
+    return !otherBases.has(parent);
+  });
+}
+
 function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe) {
   if (!codeOnly || !goImports?.length) return 0;
   let total = 0;
@@ -1257,20 +1286,8 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   if (base === 'spina_tokens.go') {
     if (!rel.endsWith('.go')) return 0;
     const p = resolvePaths(config);
-    const artDir = path.posix.dirname(relArtifact);
     const isTui = platform === 'tui' || relArtifact.startsWith(`${p.tui}/`);
-    const otherRoots = new Set(
-      Object.entries(p)
-        .filter(([k]) => k !== (isTui ? 'tui' : 'linux'))
-        .map(([, v]) => path.posix.basename(v)),
-    );
-    const ownImports = goImports.filter(({ path: impPath }) => {
-      if (impPath === artDir || impPath.endsWith(`/${artDir}`)) return true;
-      if (!/(?:^|\/)generated$/.test(impPath)) return false;
-      const parts = impPath.split('/');
-      const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
-      return !otherRoots.has(parent);
-    });
+    const ownImports = filterOwnGoGeneratedImports(goImports, config, isTui ? 'tui' : 'linux');
     const memberRe = isTui
       ? /^(?:LightColors|DarkColors|HighContrastColors|Theme[A-Z][A-Za-z0-9_]*Colors|SpacePx|FontWeight|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|ZIndex|BreakpointsPx)$/
       : /^(?:SpacePx|RadiusPx|FontSizePx|MotionMs|ZIndex|BreakpointsPx|BorderPx|ShadowPx|TypographyFontSizePx|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|DensityRadiusPx|DensityFontSizePx)$/;
@@ -1279,20 +1296,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
   if (base === 'spina_adaptive.go') {
     if (!rel.endsWith('.go')) return 0;
-    const p = resolvePaths(config);
-    const artDir = path.posix.dirname(relArtifact);
-    const otherRoots = new Set(
-      Object.entries(p)
-        .filter(([k]) => k !== 'linux')
-        .map(([, v]) => path.posix.basename(v)),
-    );
-    const ownImports = goImports.filter(({ path: impPath }) => {
-      if (impPath === artDir || impPath.endsWith(`/${artDir}`)) return true;
-      if (!/(?:^|\/)generated$/.test(impPath)) return false;
-      const parts = impPath.split('/');
-      const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
-      return !otherRoots.has(parent);
-    });
+    const ownImports = filterOwnGoGeneratedImports(goImports, config, 'linux');
     return countGoPkgRefs(
       ownImports,
       codeOnly,

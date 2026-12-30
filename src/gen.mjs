@@ -74,7 +74,6 @@ export function buildAllArtifacts(repoRoot, config) {
     let variancesErrors = [];
     if (config.contracts.tokens === 'dtcg-extended') {
       const seenThemeNorms = new Map();
-      const reservedScopes = new Set(['light', 'dark', 'highcontrast']);
       for (const subDir of ['themes', 'palettes']) {
         const dirRel = `contracts/tokens/${subDir}`;
         const dirAbs = path.join(repoRoot, 'contracts', 'tokens', subDir);
@@ -91,9 +90,6 @@ export function buildAllArtifacts(repoRoot, config) {
           const themeRel = `${dirRel}/${file}`;
           const stem = file.slice(0, -5);
           const normStem = stem.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-          if (reservedScopes.has(normStem)) {
-            throw new Error(`Reserved theme/palette name "${themeRel}" cannot shadow built-in color scope "${stem}"`);
-          }
           if (seenThemeNorms.has(normStem)) {
             throw new Error(`Duplicate theme/palette name "${themeRel}" collides with "${seenThemeNorms.get(normStem)}"`);
           }

@@ -532,8 +532,20 @@ test('W1B (4): WCAG 2.x luminance/contrast math, variance waivers, palette colli
     }, null, 2) + '\n');
     assert.match(runGen(root).errors.join('\n'), /WCAG contrast failure "strict-ui" \[light\].*< 8\.00:1/);
 
-    // Round 1 P0 #2: named palette/theme cannot shadow built-in light/dark/highContrast scopes.
+    // Decision #587 (P1 #2): themes/high-contrast.json without color.highContrast passes when no contrast-pairs.json exists
+    // (preserving back-compat); with contrast-pairs.json, built-in light/dark and (when present) highContrast reject shadowing.
     fs.rmSync(path.join(root, 'contracts/tokens/contrast-pairs.json'));
+    const noHcDoc = extendedDocV2();
+    delete noHcDoc.color.highContrast;
+    wf(root, 'contracts/tokens.json', JSON.stringify(noHcDoc, null, 2) + '\n');
+    wf(root, 'contracts/tokens/themes/high-contrast.json', JSON.stringify(pColor));
+    const compatHc = runGen(root);
+    assert.equal(compatHc.ok, true, compatHc.errors.join('\n'));
+    assert.match(fs.readFileSync(path.join(root, 'web/generated/spina-tokens.generated.css'), 'utf8'), /:root\[data-theme="high-contrast"\]/);
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({ schema_version: 1, pairs: [] }, null, 2) + '\n');
+    assert.equal(runGen(root).ok, true, 'high-contrast theme without color.highContrast should not collide');
+    fs.rmSync(path.join(root, 'contracts/tokens/themes/high-contrast.json'));
+    wf(root, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
     for (const reservedName of ['light', 'dark', 'high-contrast']) {
       wf(root, `contracts/tokens/palettes/${reservedName}.json`, JSON.stringify(pColor));
       assert.match(runGen(root).errors.join('\n'), /Reserved theme\/palette name/);
@@ -640,6 +652,52 @@ test('W1B (5): INV_CONTRACT_CONSUMPTION recognizes Go/Rust spina_tokens & spina_
       assert.deepEqual(crossFail.checks.filter((c) => c.verdict === 'FAIL').map((c) => path.posix.basename(c.artifact)), ['spina_tokens.go']);
     } finally {
       fs.rmSync(crossRoot, { recursive: true, force: true });
+    }
+
+    // Decision #587 (P1 #1): longest-suffix matching for nested custom roots in BOTH directions.
+    for (const { linuxPath, tuiPath, wrongImp, rightImp } of [
+      { linuxPath: 'ui', tuiPath: 'terminal/ui', wrongImp: 'example.com/n/terminal/ui/generated', rightImp: 'example.com/n/ui/generated' },
+      { linuxPath: 'desktop/ui', tuiPath: 'ui', wrongImp: 'example.com/n/ui/generated', rightImp: 'example.com/n/desktop/ui/generated' },
+    ]) {
+      const nRoot = mkTmp();
+      try {
+        writeMinimalProject(nRoot, { appName: 'nestapp', platforms: ['linux', 'tui'], tokensMode: 'dtcg-extended', linuxTarget: 'go', adaptive: true });
+        fs.appendFileSync(path.join(nRoot, 'spina.toml'), `\n[paths]\nlinux = "${linuxPath}"\ntui = "${tuiPath}"\n\n[renderers.linux]\nconsumption_check = "enforce"\n`);
+        wf(nRoot, 'contracts/tokens.json', JSON.stringify(extendedDocV2(), null, 2) + '\n');
+        assert.equal(runGen(nRoot).ok, true);
+        wf(nRoot, `${linuxPath}/main.go`, [
+          'package main',
+          'import (',
+          '\t_ "embed"',
+          `\tbad ${JSON.stringify(wrongImp)}`,
+          ')',
+          '//go:embed generated/spina-tokens.generated.css generated/spina-adaptive.generated.css',
+          'var _ string',
+          'func main() { _ = bad.SpacePx; _ = bad.ClassifyAdaptive }',
+          '',
+        ].join('\n'));
+        const badRes = checkConsumption(nRoot, loadSpinaConfig(nRoot).config, { mode: 'dev' });
+        assert.equal(badRes.ok, false);
+        const badBases = badRes.checks.filter((c) => c.verdict === 'FAIL').map((c) => path.posix.basename(c.artifact)).sort();
+        assert.ok(badBases.includes('spina_tokens.go'), `${linuxPath}/${tuiPath}: wrongImp should fail spina_tokens.go`);
+        assert.ok(badBases.includes('spina_adaptive.go'), `${linuxPath}/${tuiPath}: wrongImp should fail spina_adaptive.go`);
+
+        wf(nRoot, `${linuxPath}/main.go`, [
+          'package main',
+          'import (',
+          '\t_ "embed"',
+          `\tok ${JSON.stringify(rightImp)}`,
+          ')',
+          '//go:embed generated/spina-tokens.generated.css generated/spina-adaptive.generated.css',
+          'var _ string',
+          'func main() { _ = ok.DefaultVolume; _ = ok.SpinaKernelABIVersion; _ = ok.SpacePx["md"]; _ = ok.ClassifyAdaptive(840, 900, ok.SpinaPostureFlat) }',
+          '',
+        ].join('\n'));
+        const okRes = checkConsumption(nRoot, loadSpinaConfig(nRoot).config, { mode: 'dev' });
+        assert.equal(okRes.ok, true, `${linuxPath}/${tuiPath}: ${okRes.errors.join('; ')}`);
+      } finally {
+        fs.rmSync(nRoot, { recursive: true, force: true });
+      }
     }
 
     // Rust spina_tokens.rs consumption check.
