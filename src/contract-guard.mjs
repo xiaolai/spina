@@ -1008,7 +1008,44 @@ function buildI18nHelperRegex(helpers) {
   return new RegExp(`(?:^|[^A-Za-z0-9_$])(?:${alts.join('|')})\\s*\\(\\s*$`);
 }
 
-function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform = null, { hasRepoOwnLocalizedStrings = false } = {}) {
+function extractCsharpNamespaces(codeOnly) {
+  const ns = [];
+  for (const m of codeOnly.matchAll(/(?:^|[\s;{}])namespace\s+([A-Za-z_][A-Za-z0-9_.]*)\s*[;{]/g)) {
+    ns.push(m[1]);
+  }
+  return ns;
+}
+
+function collectOwnLocalizedNamespaces(records) {
+  const own = new Set();
+  for (const rec of records) {
+    if (!rec.rel.endsWith('.cs')) continue;
+    const typeRe = /\b(?:class|struct|interface|record)\s+LocalizedStrings\b/g;
+    for (const tm of rec.codeOnly.matchAll(typeRe)) {
+      const before = rec.codeOnly.slice(0, tm.index);
+      const nsMatches = [...before.matchAll(/(?:^|[\s;{}])namespace\s+([A-Za-z_][A-Za-z0-9_.]*)\s*[;{]/g)];
+      const declaredNs = nsMatches.length > 0 ? nsMatches[nsMatches.length - 1][1] : '';
+      if (declaredNs !== 'Spina.Generated') own.add(declaredNs);
+    }
+  }
+  return own;
+}
+
+function isLocalizedStringsShadowed(codeOnly, ownLocalizedNamespaces, hasUsingSpinaGen) {
+  if (/\b(?:class|struct|interface|record)\s+LocalizedStrings\b/.test(codeOnly)) return true;
+  if (!ownLocalizedNamespaces || ownLocalizedNamespaces.size === 0) return false;
+  if (ownLocalizedNamespaces.has('') && !hasUsingSpinaGen) return true;
+  const fileNsList = extractCsharpNamespaces(codeOnly);
+  const fileUsings = new Set([...codeOnly.matchAll(/\b(?:global\s+)?using\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/g)].map((m) => m[1]));
+  for (const ns of ownLocalizedNamespaces) {
+    if (!ns) continue;
+    if (fileUsings.has(ns)) return true;
+    if (fileNsList.some((fn) => fn === ns || fn.startsWith(`${ns}.`))) return true;
+  }
+  return false;
+}
+
+function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform = null, { ownLocalizedNamespaces = null } = {}) {
   const { rel, stripped, codeOnly, lang, lits, ast = null, goEmbeds = [], goImports = [] } = fileRec;
   const base = path.posix.basename(relArtifact);
   const typeName = escapeRe(safeTypeName(config.app_name));
@@ -1115,7 +1152,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
     if (rel.endsWith('.cs')) {
       const configuredHelpers = config?.renderers?.[platform ?? 'windows']?.i18n_helpers ?? [];
       const hasUsingSpinaGen = /\b(?:using\s+Spina\.Generated\s*;|namespace\s+Spina\.Generated\b)/.test(codeOnly);
-      const declaresOwn = hasRepoOwnLocalizedStrings || /\b(?:class|struct|interface|record)\s+LocalizedStrings\b/.test(codeOnly);
+      const declaresOwn = isLocalizedStringsShadowed(codeOnly, ownLocalizedNamespaces, hasUsingSpinaGen);
       const winHelpers = config?.i18n?.win_helper === true
         ? (hasUsingSpinaGen && !declaresOwn
             ? [...configuredHelpers, 'Spina.Generated.LocalizedStrings.Get', 'Spina.Generated.LocalizedStrings.Format', 'LocalizedStrings.Get', 'LocalizedStrings.Format']
@@ -1154,7 +1191,7 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   if (base === 'LocalizedStrings.g.cs') {
     if (!codeOnly || !rel.endsWith('.cs')) return 0;
     const hasUsingSpinaGen = /\b(?:using\s+Spina\.Generated\s*;|namespace\s+Spina\.Generated\b)/.test(codeOnly);
-    const declaresOwn = hasRepoOwnLocalizedStrings || /\b(?:class|struct|interface|record)\s+LocalizedStrings\b/.test(codeOnly);
+    const declaresOwn = isLocalizedStringsShadowed(codeOnly, ownLocalizedNamespaces, hasUsingSpinaGen);
     const qualHits = countRegex(codeOnly, /\bSpina\.Generated\.LocalizedStrings\s*\.\s*(?:Get|Format|SetResolver)\b/);
     const unqualHits = (hasUsingSpinaGen && !declaresOwn)
       ? countRegex(codeOnly, /(?<!\.)\bLocalizedStrings\s*\.\s*(?:Get|Format|SetResolver)\b/)
@@ -1357,14 +1394,10 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
     for (const pl of active) {
       coveredPlatforms.add(pl);
       const records = getPlatformFiles(target.rootKey, pl);
-      const hasRepoOwnLocalizedStrings = pl === 'windows' && records.some((rec) => (
-        rec.rel.endsWith('.cs')
-        && /\b(?:class|struct|interface|record)\s+LocalizedStrings\b/.test(rec.codeOnly)
-        && !/\bnamespace\s+Spina\.Generated\b/.test(rec.codeOnly)
-      ));
+      const ownLocalizedNamespaces = pl === 'windows' ? collectOwnLocalizedNamespaces(records) : null;
       let refCount = 0;
       for (const rec of records) {
-        refCount += countArtifactRefsInFile(rec, rel, artKeys, config, pl, { hasRepoOwnLocalizedStrings });
+        refCount += countArtifactRefsInFile(rec, rel, artKeys, config, pl, { ownLocalizedNamespaces });
       }
       const policyName = config.renderers[pl].consumption_check;
       const policyNum = POLICY_MAP[policyName];

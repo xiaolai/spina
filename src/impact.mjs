@@ -34,7 +34,7 @@ import { isPlainObject, readJsonSafe } from './utils.mjs';
 const STORE_OR_GO_FILE_RE = /(?:(?:Store|_store)(?:Helper|Manager|Ext|Impl|Service|Actions|Logic|ViewModel|[+._-][^/\\]*)?\.(?:swift|kt|ets|cs|ts|tsx|js|java|go|rs)|\.go)$/;
 const CODE_EXT_RE = /\.(?:swift|kt|ets|cs|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm)$/;
 const UI_EXT_RE = /\.(?:swift|kt|ets|cs|xaml|xml|ts|tsx|mts|cts|js|jsx|mjs|cjs|java|c|cpp|cc|h|hpp|m|mm|css|html|rs)$/;
-const I18N_BUNDLE_FILE_RE = /(?:Package\.swift|\.pbxproj|project\.yml|\.xcconfig|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|AndroidManifest\.xml|\.(?:csproj|wapproj|props|targets)|go\.mod|embed\.go|CMakeLists\.txt|Makefile|meson\.build|\.sh|build-profile\.json5|hvigorfile\.ts|module\.json5|package\.json|vite\.config\.|tsconfig|index\.html)$/;
+const I18N_BUNDLE_FILE_RE = /(?:Package\.swift|\.pbxproj|project\.yml|\.xcconfig|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|AndroidManifest\.xml|\.(?:csproj|wapproj|props|targets)|go\.mod|embed\.go|CMakeLists\.txt|Makefile|meson\.build|\.sh|build-profile\.json5|hvigorfile\.ts|module\.json5|package\.json|vite\.config\.[^/]+|tsconfig[^/]*\.json|index\.html)$/;
 
 function stripGitPrefix(repoRel, gitPrefix) {
   if (!gitPrefix) return repoRel;

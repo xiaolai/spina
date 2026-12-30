@@ -332,10 +332,18 @@ test('W1A (3): opt-in win_helper=true emits LocalizedStrings.g.cs (default false
     assert.equal(consCross.checks.find((c) => c.artifact === 'windows/Generated/Strings/en-US/Resources.resw')?.ref_count, 0);
     fs.rmSync(path.join(root, 'windows/Services/OtherConsumer.cs'), { force: true });
 
-    // Real Spina.Generated.LocalizedStrings consumer passes cleanly.
-    fs.rmSync(path.join(root, 'windows/Services/LocalizedStrings.cs'), { force: true });
+    // Decision #583: unrelated handwritten Scena.Windows.Services.LocalizedStrings must NOT suppress
+    // MainPage importing only Spina.Generated (different namespace).
+    wf(root, 'windows/Services/LocalizedStrings.cs', [
+      'namespace Scena.Windows.Services;',
+      'public static class LocalizedStrings {',
+      '  public static string Get(string k) => k;',
+      '  public static string Format(string k, params object[] a) => k;',
+      '}',
+    ].join('\n'));
     wf(root, 'windows/MainPage.cs', [
       'using Spina.Generated;',
+      'namespace Scena.Windows.Views;',
       'public class MainPage {',
       '  public string A => LocalizedStrings.Get("app_title");',
       '  public string B => LocalizedStrings.Format("app_greeting", "Caesar");',
@@ -348,6 +356,7 @@ test('W1A (3): opt-in win_helper=true emits LocalizedStrings.g.cs (default false
     const rCheck = cons.checks.find((c) => c.artifact === 'windows/Generated/Strings/en-US/Resources.resw');
     assert.ok(hCheck && hCheck.ref_count >= 3, `expected LocalizedStrings.g.cs refs, got ${JSON.stringify(hCheck)}`);
     assert.ok(rCheck && rCheck.ref_count >= 2, `expected Resources.resw refs via LocalizedStrings, got ${JSON.stringify(rCheck)}`);
+    fs.rmSync(path.join(root, 'windows/Services/LocalizedStrings.cs'), { force: true });
 
     // Execute generated LocalizedStrings.g.cs via dotnet when available to prove runtime fallback & FormatException safety.
     let netTfm = null;
@@ -666,6 +675,29 @@ test('W1A (4): INV_I18N_PARITY covers CLDR plurals, RTL bidi, untranslated-EN al
     const c3 = execFileSync('git', ['-C', app, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     const impBundle = runImpact(app, { base: c2, head: c3 });
     assert.ok(impBundle.required_invariants.includes('INV_I18N_PARITY'));
+
+    // Decision #583: web/vite.config.ts and web/tsconfig.json trigger INV_I18N_PARITY when bundle_check=true.
+    const webApp = path.join(root, 'web-bundle-impact');
+    assert.equal(initProject(webApp, { name: 'wbi', platforms: ['web'] }).ok, true);
+    fs.appendFileSync(path.join(webApp, 'spina.toml'), '\n[i18n]\nbundle_check = true\n');
+    wf(webApp, 'web/vite.config.ts', '// initial\n');
+    wf(webApp, 'web/tsconfig.json', '{}\n');
+    execFileSync('git', ['-C', webApp, 'init', '-b', 'main'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webApp, 'config', 'user.email', 'test@spina.local'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webApp, 'config', 'user.name', 'Spina Test'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webApp, 'add', '.'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webApp, 'commit', '-m', 'init'], { stdio: 'ignore' });
+    const w1 = execFileSync('git', ['-C', webApp, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    wf(webApp, 'web/vite.config.ts', 'export default {};\n');
+    execFileSync('git', ['-C', webApp, 'add', '.'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webApp, 'commit', '-m', 'edit vite'], { stdio: 'ignore' });
+    const w2 = execFileSync('git', ['-C', webApp, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    assert.ok(runImpact(webApp, { base: w1, head: w2 }).required_invariants.includes('INV_I18N_PARITY'));
+    wf(webApp, 'web/tsconfig.json', '{"compilerOptions":{}}\n');
+    execFileSync('git', ['-C', webApp, 'add', '.'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webApp, 'commit', '-m', 'edit tsconfig'], { stdio: 'ignore' });
+    const w3 = execFileSync('git', ['-C', webApp, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    assert.ok(runImpact(webApp, { base: w2, head: w3 }).required_invariants.includes('INV_I18N_PARITY'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
