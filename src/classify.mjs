@@ -857,40 +857,53 @@ function loadBaseDirectFileCaps(repoRoot, baseSha, capDirRel, env) {
 function resolveSymbolAttribution(rel, status, disp, beforeText, afterText, graph) {
   const fileCapIds = disp?.capabilities?.length ? disp.capabilities : [];
   if (!symbolLangForPath(rel)) {
-    return { capIds: fileCapIds, changedSymbols: [], symbolAnchors: [], mode: null };
+    return { capIds: fileCapIds, changedSymbols: [], symbolAnchors: [], anchorsByCap: null, mode: null };
   }
   const symDiff = diffLangSymbols(rel, beforeText, afterText);
   const touched = symDiff.touched ?? [];
   const anchors = symDiff.anchors ?? [];
   const symMap = graph.direct_file_symbol_caps?.get(rel);
   if (!symMap || symMap.size === 0 || fileCapIds.length === 0) {
-    return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, mode: null };
+    return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, anchorsByCap: null, mode: null };
   }
   if (status === 'A' || status === 'D' || !symDiff.supported || symDiff.fallback || symDiff.topLevelChanged || touched.length === 0) {
-    return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, mode: 'fallback_file_level' };
+    return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, anchorsByCap: null, mode: 'fallback_file_level' };
   }
   const wholeCaps = graph.direct_file_whole_caps?.get(rel) ?? new Set();
   const matchedCaps = new Set(wholeCaps);
+  const anchorsByCap = new Map();
+  const addCapAnchor = (cid, sym) => {
+    let set = anchorsByCap.get(cid);
+    if (!set) { set = new Set(); anchorsByCap.set(cid, set); }
+    set.add(`${rel}#${sym}`);
+  };
+  for (const cid of wholeCaps) {
+    for (const sym of touched) addCapAnchor(cid, sym);
+  }
   for (const sym of touched) {
     let matchedThis = wholeCaps.size > 0;
     for (const [anchor, ownerSet] of symMap.entries()) {
       // Exact match, child of anchored container, or parent container state change affecting anchored child.
       if (sym === anchor || sym.startsWith(`${anchor}.`) || anchor.startsWith(`${sym}.`)) {
-        for (const cid of ownerSet) matchedCaps.add(cid);
+        for (const cid of ownerSet) {
+          matchedCaps.add(cid);
+          addCapAnchor(cid, sym);
+        }
         matchedThis = true;
       }
     }
     if (!matchedThis) {
-      return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, mode: 'fallback_unmatched_symbol' };
+      return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, anchorsByCap: null, mode: 'fallback_unmatched_symbol' };
     }
   }
   if (matchedCaps.size === 0) {
-    return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, mode: 'fallback_file_level' };
+    return { capIds: fileCapIds, changedSymbols: touched, symbolAnchors: anchors, anchorsByCap: null, mode: 'fallback_file_level' };
   }
   return {
     capIds: [...matchedCaps].sort(cmpCodeUnit),
     changedSymbols: touched,
     symbolAnchors: anchors,
+    anchorsByCap,
     mode: 'exact_symbol',
   };
 }
@@ -1105,7 +1118,6 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
 
     // Stage 4: Taxonomy, `file#Symbol` causal diff attribution & fail-closed obligation emission.
     const plats = disp?.platforms?.length ? disp.platforms : platformForPath(rel, config);
-    for (const pl of plats) changedPlatforms.add(pl);
     const taxonomy = inferTaxonomyForFile(rel, jsonDiff);
     const behaviorUnproven = !JSON_EXT_RE.test(rel) && !CSS_EXT_RE.test(rel) && !PO_EXT_RE.test(rel);
     const symAttr = resolveSymbolAttribution(rel, status, disp, beforeBlob.text, afterBlob.text, graph);
@@ -1132,9 +1144,28 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
     if (capIds.length === 0 && !isUnderContractsDir(rel, config)) capIds = ['DESIGN_SYSTEM'];
     capIds = [...new Set(capIds)].sort(cmpCodeUnit);
 
+    const emittedPlats = new Set();
     for (const cid of capIds) {
-      recordCapTouch(cid, taxonomy, plats, rel, behaviorUnproven, tokenGroups, symAttr.symbolAnchors);
+      let capPlats = plats;
+      if (symAttr.mode === 'exact_symbol') {
+        const cap = graph.capabilities.get(cid);
+        if (cap && isPlainObject(cap.files)) {
+          const ownPlats = Object.entries(cap.files)
+            .filter(([, flist]) => Array.isArray(flist) && flist.includes(rel))
+            .map(([pl]) => pl);
+          if (ownPlats.length > 0) capPlats = ownPlats;
+        }
+      }
+      for (const pl of capPlats) emittedPlats.add(pl);
+      const capAnchors = symAttr.anchorsByCap?.get(cid)
+        ? [...symAttr.anchorsByCap.get(cid)].sort(cmpCodeUnit)
+        : symAttr.symbolAnchors;
+      recordCapTouch(cid, taxonomy, capPlats, rel, behaviorUnproven, tokenGroups, capAnchors);
     }
+    const effectiveFilePlats = symAttr.mode === 'exact_symbol' && emittedPlats.size > 0
+      ? [...emittedPlats].sort(cmpCodeUnit)
+      : plats;
+    for (const pl of effectiveFilePlats) changedPlatforms.add(pl);
 
     fileResults.push({
       path: rel,
@@ -1144,7 +1175,7 @@ export function runClassify(repoRoot, config, { base, head = 'HEAD', includeWork
       classification: 'UI_CHANGE',
       behavior_unproven: behaviorUnproven,
       taxonomy,
-      platforms: plats,
+      platforms: effectiveFilePlats,
       capabilities: capIds,
       ...(symAttr.changedSymbols.length ? { changed_symbols: symAttr.changedSymbols, symbol_anchors: symAttr.symbolAnchors } : {}),
       ...(symAttr.mode ? { symbol_attribution: symAttr.mode } : {}),

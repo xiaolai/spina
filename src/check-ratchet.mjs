@@ -607,6 +607,7 @@ function isTrivialStdlibImport(imp, lang) {
 export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {}) {
   const inv = inventory ?? inventoryRepo(repoRoot);
   const p = resolvePaths(config);
+  const readErrors = [...inv.readErrors];
   const fileFacts = [];
   const knownStores = new Set(); // `${bucket}:${StoreName}`
 
@@ -617,7 +618,12 @@ export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {})
     const lang = symbolLangForPath(rel);
     if (!lang) continue;
     let raw;
-    try { raw = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    try {
+      raw = fs.readFileSync(abs, 'utf8');
+    } catch (err) {
+      readErrors.push(`INV_ONE_OWNER_RATCHET (v2): failed to read ${rel}: ${err.message}`);
+      continue;
+    }
     const facts = extractLangSymbols(rel, raw);
     const bucket = storePlatformBucket(rel, p);
     const baseStore = storeBaseName(rel);
@@ -707,14 +713,14 @@ export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {})
       let mutFields = 0;
       for (const sym of facts.symbols) {
         if (sym.kind !== 'method' && sym.kind !== 'function') continue;
-        if (!belongsToStore(sym.receiver) && !(role === 'base' && targetClusters.size === 1)) continue;
+        if (!belongsToStore(sym.receiver)) continue;
         if (sym.exported) pubMethods++;
         if (sym.statementCount > c.metrics.max_func_statements) c.metrics.max_func_statements = sym.statementCount;
         if (sym.cyclomatic > c.metrics.max_cyclomatic) c.metrics.max_cyclomatic = sym.cyclomatic;
       }
       for (const fld of facts.fields) {
         if (!fld.mutable) continue;
-        if (!belongsToStore(fld.owner) && !(role === 'base' && targetClusters.size === 1)) continue;
+        if (!belongsToStore(fld.owner)) continue;
         mutFields++;
       }
 
@@ -737,7 +743,7 @@ export function scanStoreClustersV2(repoRoot, config, { inventory = null } = {})
     c.extension_files = [...c.extension_files].sort();
     delete c.imports;
   }
-  return { clusters, filesScanned: fileFacts.length, readErrors: inv.readErrors };
+  return { clusters, filesScanned: fileFacts.length, readErrors };
 }
 
 export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory = null } = {}) {
@@ -781,9 +787,14 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
 
   if (ratchetMode === 'v2') {
     const v2 = scanStoreClustersV2(repoRoot, config, { inventory: inv });
+    for (const re of v2.readErrors) {
+      if (!errors.includes(re)) errors.push(re);
+    }
     const clusterCaps = ratchet.data?.store_clusters ?? {};
     const goScan = scanStoreAndGoLocs(repoRoot, config, { inventory: inv });
-    if (ratchet.data && ratchet.onboarding) {
+    const prevSv = ratchet.prev ? (ratchet.prev.schema_version ?? 1) : null;
+    const isV1ToV2Migration = ratchet.data && prevSv === 1;
+    if (ratchet.data && (ratchet.onboarding || isV1ToV2Migration)) {
       verifyOnboardingCapsV2(ratchet.data, v2.clusters, goScan.goFileLocs, errors);
     }
     for (const [ck, grp] of [...v2.clusters.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -805,10 +816,9 @@ export function checkOneOwnerRatchet(repoRoot, config, { mode = 'dev', inventory
     }
     for (const [rel, loc] of goScan.goFileLocs.entries()) {
       const hasGoCap = Object.hasOwn(goCaps, rel) ? 1 : 0;
-      if (hasGoCap === 0) continue;
-      if (checkGoDaemonFile(loc, 1, goCaps[rel]) === BUDGET_CODES.FAIL_RATCHET_REGRESSION) {
-        errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (exceeds ratchet cap ${goCaps[rel]})`);
-      }
+      const code = checkGoDaemonFile(loc, hasGoCap, goCaps[rel] ?? 0);
+      if (code === BUDGET_CODES.FAIL_FILE_CEILING) errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (max ${LIMITS.GO_DAEMON_FILE_LOC})`);
+      else if (code === BUDGET_CODES.FAIL_RATCHET_REGRESSION) errors.push(`INV_ONE_OWNER_RATCHET: Go daemon file ${rel} is ${loc} LOC (exceeds ratchet cap ${goCaps[rel]})`);
     }
     const goChecked = checkGoArchDag(repoRoot, inv, errors, p.daemon);
     return {

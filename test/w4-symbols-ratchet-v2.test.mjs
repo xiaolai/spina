@@ -730,3 +730,188 @@ test('W4 ratchet v2: lifecycle (init/status/tighten), shell_owned_in_core, monot
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// 6. Round 1 Sharded Cross-Family Audit Regression Tests (all P0/P1 fixes)
+// ---------------------------------------------------------------------------
+
+test('W4 audit R1 regressions: v1->v2 migration inflation, unrelated types, unreadable files, Go LOC ceiling, per-cap platforms/anchors', () => {
+  const dir = mkTemp('spina-w4-r1-ratchet-');
+  try {
+    initGit(dir);
+    wf(dir, 'spina.toml', baseToml({ ratchetMode: 'v1', ratchetFile: 'spina.ratchet.json', platforms: ['macos', 'linux'] }));
+    writeMinimalSchema(dir);
+    wf(dir, 'spina.ratchet.json', JSON.stringify({ schema_version: 1, store_files: {}, store_aggregates: {}, go_files: {} }, null, 2));
+    wf(dir, 'apple/Sources/SmallStore.swift', [
+      'class SmallStore {',
+      '  var mine: Int = 0',
+      '  func ok() {}',
+      '}',
+      'struct HelperItem {',
+      '  var other1: Int = 0',
+      '  var other2: Int = 0',
+      '  func extra() {}',
+      '}',
+      '',
+    ].join('\n'));
+    wf(dir, 'linux/huge.go', `package main\n${Array.from({ length: 1005 }, (_, i) => `var x${i} = ${i}`).join('\n')}\n`);
+    commitAll(dir, 'v1 baseline');
+
+    // (a) Unrelated HelperItem must NOT inflate SmallStore metrics
+    wf(dir, 'spina.toml', baseToml({ ratchetMode: 'v2', ratchetFile: 'spina.ratchet.json', platforms: ['macos', 'linux'] }));
+    const cfgV2 = loadSpinaConfig(dir).config;
+    const grp = scanStoreClustersV2(dir, cfgV2).clusters.get('apple:SmallStore');
+    assert.equal(grp.metrics.mutated_state_fields, 1);
+    assert.equal(grp.metrics.public_methods, 1);
+
+    // (b) v1 -> v2 migration must reject inflated caps & nonexistent FutureStore
+    wf(dir, 'spina.ratchet.json', JSON.stringify({
+      schema_version: 2,
+      store_clusters: {
+        'apple:SmallStore': { public_methods: 9999 },
+        'apple:FutureStore': { public_methods: 50 },
+      },
+      go_files: {},
+    }, null, 2));
+    const migRes = checkOneOwnerRatchet(dir, cfgV2, { mode: 'release' });
+    assert.equal(migRes.ok, false);
+    assert.ok(migRes.errors.some((e) => e.includes('exceeds current measured value')));
+    assert.ok(migRes.errors.some((e) => e.includes('FutureStore')));
+
+    // (c) v2 mode must STILL enforce Go daemon 1000-LOC ceiling on uncapped files
+    wf(dir, 'spina.ratchet.json', JSON.stringify({ schema_version: 2, store_clusters: {}, go_files: {} }, null, 2));
+    const goRes = checkOneOwnerRatchet(dir, cfgV2, { mode: 'dev' });
+    assert.equal(goRes.ok, false);
+    assert.ok(goRes.errors.some((e) => e.includes('linux/huge.go') && e.includes('1000')));
+
+    // (d) Unreadable file in inventory fails closed in scanStoreClustersV2
+    const badPath = path.join(dir, 'apple/Sources/MissingProbe.swift');
+    const badRes = scanStoreClustersV2(dir, cfgV2, { inventory: { files: [badPath], readErrors: [] } });
+    assert.equal(badRes.readErrors.length, 1);
+    assert.ok(badRes.readErrors[0].includes('MissingProbe.swift'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // (e) Per-capability origin_platforms & symbol_anchors on shared Swift file
+  const dir2 = mkTemp('spina-w4-r1-classify-');
+  try {
+    initGit(dir2);
+    wf(dir2, 'spina.toml', baseToml({ ownership: true, platforms: ['macos', 'ios'] }));
+    writeMinimalSchema(dir2);
+    wf(dir2, 'apple/Views/Shared.swift', [
+      'struct AuthSection {',
+      '  func render() -> String { return "a" }',
+      '}',
+      'struct ThemeSection {',
+      '  func render() -> String { return "light" }',
+      '}',
+      '',
+    ].join('\n'));
+    wf(dir2, 'contracts/capabilities/CAP_AUTH.json', JSON.stringify({
+      schema_version: 1,
+      id: 'CAP_AUTH',
+      title: 'Auth section owner',
+      applicable_platforms: ['ios', 'macos'],
+      files: { ios: ['apple/Views/Shared.swift#AuthSection'] },
+    }, null, 2));
+    wf(dir2, 'contracts/capabilities/CAP_THEME.json', JSON.stringify({
+      schema_version: 1,
+      id: 'CAP_THEME',
+      title: 'Theme section owner',
+      applicable_platforms: ['ios', 'macos'],
+      files: { macos: ['apple/Views/Shared.swift#ThemeSection'] },
+    }, null, 2));
+    const base = commitAll(dir2, 'base');
+
+    // Edit only ThemeSection (owned by macos) -> ios must stay required!
+    wf(dir2, 'apple/Views/Shared.swift', fs.readFileSync(path.join(dir2, 'apple/Views/Shared.swift'), 'utf8').replace('"light"', '"dark"'));
+    const h1 = commitAll(dir2, 'theme');
+    const cfg2 = loadSpinaConfig(dir2).config;
+    const c1 = runClassify(dir2, cfg2, { base, head: h1 });
+    assert.deepEqual(c1.obligations.map((o) => o.capability_id), ['CAP_THEME']);
+    assert.deepEqual(c1.obligations[0].origin_platforms, ['macos']);
+    assert.deepEqual(c1.obligations[0].required_platforms, ['ios']);
+
+    // Edit both AuthSection and ThemeSection -> disjoint per-capability anchors!
+    wf(dir2, 'apple/Views/Shared.swift', fs.readFileSync(path.join(dir2, 'apple/Views/Shared.swift'), 'utf8').replace('"a"', '"b"').replace('"dark"', '"dim"'));
+    const h2 = commitAll(dir2, 'both');
+    const c2 = runClassify(dir2, cfg2, { base: h1, head: h2 });
+    const authObl = c2.obligations.find((o) => o.capability_id === 'CAP_AUTH');
+    const themeObl = c2.obligations.find((o) => o.capability_id === 'CAP_THEME');
+    assert.deepEqual(authObl.symbol_anchors, ['apple/Views/Shared.swift#AuthSection.render']);
+    assert.deepEqual(themeObl.symbol_anchors, ['apple/Views/Shared.swift#ThemeSection.render']);
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('W4 audit R1 regressions: Swift/Kotlin/TS parser edge cases (extension remainder, class func, wrapped ->/:, ctor, mod leak, ns extends, JSX space, require/import, init order)', () => {
+  // Swift: extension computed var change sets topLevelChanged=true; `class func` is method; wrapped `->` stays parsed; prev `private var` does not leak
+  const extDiff = diffLangSymbols(
+    'a.swift',
+    'struct Auth { func r() {} }\nextension Auth { var x: Int { 1 }\nfunc g() {} }\n',
+    'struct Auth { func r() {} }\nextension Auth { var x: Int { 2 }\nfunc g() {} }\n',
+  );
+  assert.equal(extDiff.topLevelChanged, true);
+
+  const sw = extractLangSymbols('a.swift', [
+    'class AlphaStore {',
+    '  private var count: Int = 0',
+    '  func render()',
+    '    -> Int { return count }',
+    '  class func reset() { }',
+    '}',
+    '',
+  ].join('\n'));
+  assert.ok(sw.symbols.some((s) => s.qualifiedName === 'AlphaStore.render' && s.exported));
+  assert.ok(sw.symbols.some((s) => s.qualifiedName === 'AlphaStore.reset' && s.kind === 'method' && s.exported));
+
+  // Kotlin: wrapped `:` superclass, `@Inject constructor`, no modifier leak from `private var`
+  const kt = extractLangSymbols('a.kt', [
+    'class DroidStore @Inject constructor(private val repo: Repo) :',
+    '  ViewModel() {',
+    '  private var count = 0',
+    '  fun render() { count++ }',
+    '}',
+    '',
+  ].join('\n'));
+  assert.ok(kt.types.some((t) => t.name === 'DroidStore' && t.extendsOrImplements.includes('ViewModel')));
+  assert.ok(kt.symbols.some((s) => s.qualifiedName === 'DroidStore.render' && s.exported));
+
+  // TS: namespace-qualified extends, constructor param property, dynamic import/require, superclass change, JSX space, init order
+  const ts = extractLangSymbols('a.ts', [
+    "import * as stores from './WebStore';",
+    'export class Sub extends stores.WebStore {',
+    '  constructor(public count = 0, readonly id = "1") { super(); }',
+    '  load() { return require("react").createElement("div") || import("vue"); }',
+    '}',
+    '',
+  ].join('\n'));
+  assert.ok(ts.types[0].extendsOrImplements.includes('WebStore'));
+  assert.deepEqual(ts.fields.map((f) => f.name), ['count']);
+  assert.ok(ts.imports.includes('react'));
+  assert.ok(ts.imports.includes('vue'));
+
+  const supDiff = diffLangSymbols(
+    'a.tsx',
+    'export class ErrorBoundary extends React.Component<{}, {}> { render() { return null; } }\nexport function renderTheme() { return 1; }\n',
+    'export class ErrorBoundary extends React.PureComponent<{}, {}> { render() { return null; } }\nexport function renderTheme() { return 2; }\n',
+  );
+  assert.ok(supDiff.touched.includes('ErrorBoundary'));
+  assert.ok(supDiff.touched.includes('renderTheme'));
+
+  const jsxDiff = diffLangSymbols(
+    'a.tsx',
+    'export function Auth({ name }) { return <Card>{name} signed in</Card>; }\n',
+    'export function Auth({ name }) { return <Card>{name}signed in</Card>; }\n',
+  );
+  assert.deepEqual(jsxDiff.touched, ['Auth']);
+
+  const orderDiff = diffLangSymbols(
+    'a.ts',
+    'export const auth = registerAuth();\ninstallRoutes();\nexport function renderTheme() { return 1; }\n',
+    'installRoutes();\nexport const auth = registerAuth();\nexport function renderTheme() { return 2; }\n',
+  );
+  assert.equal(orderDiff.topLevelChanged, true);
+});

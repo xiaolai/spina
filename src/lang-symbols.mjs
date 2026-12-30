@@ -440,17 +440,31 @@ function skipAttributes(tokens, idx, lang) {
   return j;
 }
 
+const MODIFIER_WORDS = new Set([
+  'public', 'private', 'fileprivate', 'internal', 'protected', 'open', 'static', 'final', 'abstract',
+  'override', 'virtual', 'sealed', 'partial', 'async', 'unsafe', 'const', 'extern', 'pub', 'mutating',
+  'nonmutating', 'inline', 'suspend', 'operator', 'infix', 'tailrec', 'reified', 'data', 'enum', 'annotation',
+  'convenience', 'required', 'dynamic', 'lazy', 'weak', 'unowned', 'mut', 'class', 'new', 'readonly', 'volatile',
+]);
+
 function findPrevLineModifiers(tokens, declIdx, lookback = 10) {
   const mods = new Set();
   const minI = Math.max(0, declIdx - lookback);
   for (let j = declIdx - 1; j >= minI; j--) {
-    const v = tokens[j].normVal;
-    if (v === ';' || v === '{' || v === '}' || (tokens[j].newlineBefore && j < declIdx - 1)) {
-      if (tokens[j].type === 'ident') mods.add(v);
+    const tok = tokens[j];
+    const v = tok.normVal;
+    if (v === ';' || v === '{' || v === '}') break;
+    // Never cross a line boundary unless the previous token is itself a modifier or attribute end.
+    if (tokens[j + 1]?.newlineBefore && !(tok.type === 'ident' && MODIFIER_WORDS.has(v)) && v !== ')' && v !== ']' && v !== '@') {
       break;
     }
-    if (tokens[j].type === 'ident') mods.add(v);
-    else if (v === ')') {
+    if (tok.type === 'ident') {
+      if (!MODIFIER_WORDS.has(v)) {
+        // Stop at non-modifier identifier (e.g., field name, expression value, or `pub(crate)` handled below).
+        break;
+      }
+      mods.add(v);
+    } else if (v === ')') {
       let d = 1;
       j--;
       while (j >= minI && d > 0) {
@@ -516,15 +530,24 @@ function scanSwift(tokens, imports, symbols, types, fields, coveredSpans, topCon
           if (close === -1) { topContainerInfo.fallback = true; return; }
           const targetName = lastTypeSegment(tId.value);
           types.push({ name: targetName, isExtension: true, extendsOrImplements: [] });
-          const childSpans = [];
-          parseScope(j + 1, close, targetName, depth + 1, childSpans);
-          const span = { start: i, end: close + 1, name: `extension:${targetName}` };
-          coveredSpans.push(span);
+          const beforeCount = symbols.length;
+          parseScope(j + 1, close, targetName, depth + 1);
+          // Cover only child method/type spans so non-method changes (e.g. computed vars) stay in topLevelRemainderHash.
+          for (let k = beforeCount; k < symbols.length; k++) {
+            if (symbols[k]._parent === targetName && depth === 0) {
+              coveredSpans.push({ start: symbols[k]._startTok, end: symbols[k]._endTok, name: symbols[k].qualifiedName });
+            }
+          }
           i = close + 1;
           continue;
         }
       }
-      if (['class', 'struct', 'enum', 'actor', 'protocol'].includes(tok.normVal) && tokens[i - 1]?.normVal !== 'import' && tokens[i - 1]?.normVal !== '.') {
+      if (
+        ['class', 'struct', 'enum', 'actor', 'protocol'].includes(tok.normVal)
+        && tokens[i - 1]?.normVal !== 'import'
+        && tokens[i - 1]?.normVal !== '.'
+        && !(tok.normVal === 'class' && ['func', 'var', 'let', 'subscript', 'init'].includes(tokens[i + 1]?.normVal))
+      ) {
         const mods = findPrevLineModifiers(tokens, i);
         const declStart = i;
         let j = i + 1;
@@ -598,7 +621,7 @@ function scanSwift(tokens, imports, symbols, types, fields, coveredSpans, topCon
         while (j < end) {
           const v = tokens[j].normVal;
           if (v === '{') { bodyOpen = j; break; }
-          if (v === ';' || (tokens[j].newlineBefore && !CONTINUATION_PREV.has(tokens[j - 1]?.normVal) && v !== 'where' && v !== 'throws' && v !== 'rethrows' && v !== 'async')) break;
+          if (v === ';' || (tokens[j].newlineBefore && !CONTINUATION_PREV.has(tokens[j - 1]?.normVal) && !CONTINUATION_NEXT.has(v) && v !== 'where' && v !== 'throws' && v !== 'rethrows' && v !== 'async')) break;
           j++;
         }
         if (bodyOpen !== -1) {
@@ -684,6 +707,10 @@ function scanKotlin(tokens, imports, symbols, types, fields, coveredSpans, topCo
           const typeName = tokens[i + 1].val;
           const qualified = ownerType ? `${ownerType}.${typeName}` : typeName;
           let j = skipGenericArgs(tokens, i + 2);
+          // Skip optional annotations, visibility modifiers, and explicit `constructor` keyword.
+          j = skipAttributes(tokens, j, 'kotlin');
+          while (j < end && ['public', 'internal', 'protected', 'private'].includes(tokens[j]?.normVal)) j++;
+          if (tokens[j]?.normVal === 'constructor') j++;
           // Primary constructor params can declare `var` mutable fields!
           if (tokens[j]?.normVal === '(') {
             const pClose = findMatchingDelim(tokens, j, '(', ')');
@@ -704,11 +731,11 @@ function scanKotlin(tokens, imports, symbols, types, fields, coveredSpans, topCo
                 const pClose = findMatchingDelim(tokens, j, '(', ')');
                 if (pClose !== -1) { j = pClose + 1; continue; }
               }
-              if (tokens[j].type === 'ident' && !tokens[j].newlineBefore) {
+              if (tokens[j].type === 'ident' && (!tokens[j].newlineBefore || tokens[j - 1]?.normVal === ':' || tokens[j - 1]?.normVal === ',')) {
                 const sId = readDottedIdent(tokens, j);
                 supers.push(lastTypeSegment(sId.value));
                 j = skipGenericArgs(tokens, sId.next);
-              } else if (tokens[j].newlineBefore && tokens[j - 1]?.normVal !== ',') {
+              } else if (tokens[j].newlineBefore && tokens[j - 1]?.normVal !== ',' && tokens[j - 1]?.normVal !== ':') {
                 break;
               } else {
                 j++;
@@ -1043,7 +1070,13 @@ function scanCSharp(tokens, imports, symbols, types, fields, coveredSpans, topCo
             continue;
           }
         } else if (tokens[i + 1]?.normVal === ';' || tokens[i + 1]?.normVal === '=') {
-          const mods = findPrevLineModifiers(tokens, i);
+          const mods = new Set();
+          for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
+            const tv = tokens[j].normVal;
+            if (tv === ';' || tv === '{' || tv === '}') break;
+            if (tokens[j].type === 'ident') mods.add(tv);
+            if (tokens[j].newlineBefore) break;
+          }
           if (!mods.has('readonly') && !mods.has('const') && !mods.has('static') && !mods.has('return') && (tokens[i - 1]?.type === 'ident' || tokens[i - 1]?.normVal === '>' || tokens[i - 1]?.normVal === ']' || tokens[i - 1]?.normVal === '?')) {
             fields.push({ name: tok.val, owner: ownerType, mutable: true, line: tok.line });
           }
@@ -1414,7 +1447,19 @@ function extractTsSymbols(rel, rawSrc, lang) {
         parts.push(`<SYM:${mName}>`);
         return;
       }
-      if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isTypeParameterDeclaration(n) || ts.isTypeNode(n)) return;
+      if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isTypeParameterDeclaration(n) || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n))) return;
+      if (ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ImplementsKeyword) return;
+      if (ts.isExpressionWithTypeArguments(n)) {
+        parts.push('EXT(');
+        emit(n.expression);
+        parts.push(')');
+        return;
+      }
+      if (ts.isJsxText(n)) {
+        if (n.containsOnlyTriviaWhiteSpaces) return;
+        parts.push(`JT(${JSON.stringify(n.text)})`);
+        return;
+      }
       if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n)) {
         emit(n.expression);
         return;
@@ -1441,6 +1486,22 @@ function extractTsSymbols(rel, rawSrc, lang) {
     emit(node);
     return sha256String(parts.join('\x1f'));
   };
+
+  const collectRuntimeCalls = (rootNode) => {
+    const walk = (n) => {
+      if (!n) return;
+      if (ts.isCallExpression(n) && n.arguments.length >= 1 && ts.isStringLiteralLike(n.arguments[0])) {
+        if (n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          imports.push(n.arguments[0].text);
+        } else if (ts.isIdentifier(n.expression) && n.expression.text === 'require') {
+          imports.push(n.arguments[0].text);
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(rootNode);
+  };
+  collectRuntimeCalls(sf);
 
   for (const st of sf.statements) {
     if (ts.isImportDeclaration(st)) {
@@ -1477,6 +1538,7 @@ function extractTsSymbols(rel, rawSrc, lang) {
         if (hc.token === ts.SyntaxKind.ExtendsKeyword) {
           for (const t of hc.types) {
             if (ts.isIdentifier(t.expression)) supers.push(t.expression.text);
+            else if (ts.isPropertyAccessExpression(t.expression)) supers.push(t.expression.name.text);
           }
         }
       }
@@ -1485,6 +1547,16 @@ function extractTsSymbols(rel, rawSrc, lang) {
       for (const mem of st.members) {
         if (ts.isMethodDeclaration(mem) || ts.isGetAccessorDeclaration(mem) || ts.isSetAccessorDeclaration(mem) || ts.isConstructorDeclaration(mem)) {
           excludedMembers.add(mem);
+          if (ts.isConstructorDeclaration(mem)) {
+            for (const param of mem.parameters) {
+              const isParamProp = hasMod(param, ts.SyntaxKind.PublicKeyword)
+                || hasMod(param, ts.SyntaxKind.PrivateKeyword)
+                || hasMod(param, ts.SyntaxKind.ProtectedKeyword);
+              if (isParamProp && !hasMod(param, ts.SyntaxKind.ReadonlyKeyword) && ts.isIdentifier(param.name)) {
+                fields.push({ name: param.name.text, owner: clsName, mutable: true, line: lineOf(param.getStart(sf)) });
+              }
+            }
+          }
           const mName = ts.isConstructorDeclaration(mem) ? 'constructor' : (mem.name?.getText?.(sf) ?? 'anonymous');
           const qualified = `${clsName}.${mName}`;
           const m = measureAstMetrics(mem);
@@ -1576,6 +1648,8 @@ function extractTsSymbols(rel, rawSrc, lang) {
           statementCount: m.statementCount,
           cyclomatic: m.cyclomatic,
         });
+        // Preserve top-level initialization order of non-function statements in remainder hash.
+        if (!isFn) remainderParts.push(`<VAR:${vName}>`);
         continue;
       }
     }
