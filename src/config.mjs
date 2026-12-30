@@ -32,6 +32,8 @@ import {
   ERROR_CODES,
   EXTRA_PATH_KEYS,
   PATH_KEYS,
+  PROOF_FILE_MAX_BYTES,
+  PROOF_SHARD_MAX_BYTES,
   SLA_TIER_DEFAULTS,
   SPINA_SCHEMA_VERSION,
   managedOutputDirs,
@@ -58,6 +60,7 @@ const TOP_LEVEL_KEYS = new Set([
   'evidence_targets',
   'ownership',
   'journal',
+  'proofs',
   'ui_spec',
   'sla',
   'governance',
@@ -108,6 +111,13 @@ const JOURNAL_KEYS = new Set([
   'dir',
   'cache_dir',
   'strict',
+]);
+const PROOFS_KEYS = new Set([
+  'enabled',
+  'dir',
+  'max_shard_bytes',
+  'max_file_bytes',
+  'receipts_file',
 ]);
 const UI_SPEC_KEYS = new Set([
   'dir',
@@ -219,6 +229,7 @@ function collectUnknownKeys(raw) {
     ['evidence', EVIDENCE_KEYS],
     ['ownership', OWNERSHIP_KEYS],
     ['journal', JOURNAL_KEYS],
+    ['proofs', PROOFS_KEYS],
     ['ui_spec', UI_SPEC_KEYS],
     ['sla', SLA_KEYS],
     ['governance', GOVERNANCE_KEYS],
@@ -400,6 +411,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const ownershipRaw = hasOwnershipSec ? raw.ownership : {};
   const hasJournalSec = Object.hasOwn(raw, 'journal') && raw.journal && typeof raw.journal === 'object' && !Array.isArray(raw.journal);
   const journalRaw = hasJournalSec ? raw.journal : {};
+  const hasProofsSec = Object.hasOwn(raw, 'proofs') && raw.proofs && typeof raw.proofs === 'object' && !Array.isArray(raw.proofs);
+  const proofsRaw = hasProofsSec ? raw.proofs : {};
   const hasUiSpecSec = Object.hasOwn(raw, 'ui_spec') && raw.ui_spec && typeof raw.ui_spec === 'object' && !Array.isArray(raw.ui_spec);
   const uiSpecRaw = hasUiSpecSec ? raw.ui_spec : {};
   const hasSlaSec = Object.hasOwn(raw, 'sla') && raw.sla && typeof raw.sla === 'object' && !Array.isArray(raw.sla);
@@ -1007,6 +1020,70 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     }
   }
 
+  // [proofs] — opt-in content-addressed per-capability proof shards & receipts (W3 / Pillar 1).
+  const resolvedProofs = {
+    enabled: false,
+    dir: `${contractsDir}/proofs`,
+    max_shard_bytes: PROOF_SHARD_MAX_BYTES,
+    max_file_bytes: PROOF_FILE_MAX_BYTES,
+    receipts_file: `${resolvedJournal.cache_dir}/receipts.jsonl`,
+  };
+  if (hasProofsSec) {
+    resolvedProofs.enabled = Object.hasOwn(proofsRaw, 'enabled')
+      ? (typeof proofsRaw.enabled === 'boolean' ? proofsRaw.enabled : (errors.push('proofs.enabled must be a boolean'), false))
+      : true;
+    if (Object.hasOwn(proofsRaw, 'dir')) {
+      const v = proofsRaw.dir;
+      const vLow = typeof v === 'string' ? v.toLowerCase() : '';
+      const jLow = resolvedJournal.dir.toLowerCase();
+      const jcLow = resolvedJournal.cache_dir.toLowerCase();
+      if (!isSafeRepoRelPath(v)) {
+        errors.push(`proofs.dir must be a safe repo-relative directory path: ${JSON.stringify(v)}`);
+      } else if (vLow === 'generated' || vLow.startsWith('generated/')
+        || vLow === jLow || vLow.startsWith(`${jLow}/`)
+        || vLow === jcLow || vLow.startsWith(`${jcLow}/`)) {
+        errors.push(`proofs.dir (${JSON.stringify(v)}) cannot overlap generated/, journal.dir, or journal.cache_dir`);
+      } else {
+        resolvedProofs.dir = v;
+      }
+    }
+    if (Object.hasOwn(proofsRaw, 'max_shard_bytes')) {
+      const v = proofsRaw.max_shard_bytes;
+      if (!Number.isInteger(v) || v < 256 || v > 32768) {
+        errors.push(`proofs.max_shard_bytes must be an integer in [256, 32768] (got ${JSON.stringify(v)})`);
+      } else {
+        resolvedProofs.max_shard_bytes = v;
+      }
+    }
+    if (Object.hasOwn(proofsRaw, 'max_file_bytes')) {
+      const v = proofsRaw.max_file_bytes;
+      if (!Number.isInteger(v) || v < 256 || v > 65536) {
+        errors.push(`proofs.max_file_bytes must be an integer in [256, 65536] (got ${JSON.stringify(v)})`);
+      } else {
+        resolvedProofs.max_file_bytes = v;
+      }
+    }
+    if (resolvedProofs.max_shard_bytes > resolvedProofs.max_file_bytes) {
+      errors.push(`proofs.max_shard_bytes (${resolvedProofs.max_shard_bytes}) cannot exceed proofs.max_file_bytes (${resolvedProofs.max_file_bytes})`);
+    }
+    if (Object.hasOwn(proofsRaw, 'receipts_file')) {
+      const v = proofsRaw.receipts_file;
+      const vLow = typeof v === 'string' ? v.toLowerCase() : '';
+      const pLow = resolvedProofs.dir.toLowerCase();
+      const jLow = resolvedJournal.dir.toLowerCase();
+      if (!isSafeRepoRelPath(v) || !v.endsWith('.jsonl')) {
+        errors.push(`proofs.receipts_file must be a safe repo-relative .jsonl path: ${JSON.stringify(v)}`);
+      } else if (vLow === cLow || vLow.startsWith(`${cLow}/`)
+        || vLow === pLow || vLow.startsWith(`${pLow}/`)
+        || vLow === 'generated' || vLow.startsWith('generated/')
+        || vLow === jLow || vLow.startsWith(`${jLow}/`)) {
+        errors.push(`proofs.receipts_file (${JSON.stringify(v)}) must reside outside ${contractsDir}/, proofs.dir, generated/, and journal.dir`);
+      } else {
+        resolvedProofs.receipts_file = v;
+      }
+    }
+  }
+
   // [ui_spec] & [ui_spec.compilers.<id>] — app-specific spec plugins (RFC §4.3).
   const resolvedUiSpec = {
     dir: `${contractsDir}/ui-spec`,
@@ -1237,6 +1314,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     modality: resolvedModality,
     ownership: resolvedOwnership,
     journal: resolvedJournal,
+    proofs: resolvedProofs,
     ui_spec: resolvedUiSpec,
     sla: resolvedSla,
     governance: resolvedGovernance,
@@ -1253,6 +1331,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_hasModalitySec', { value: hasModalitySec });
   Object.defineProperty(expanded, '_hasOwnershipSec', { value: hasOwnershipSec });
   Object.defineProperty(expanded, '_hasJournalSec', { value: hasJournalSec });
+  Object.defineProperty(expanded, '_hasProofsSec', { value: hasProofsSec });
   Object.defineProperty(expanded, '_hasUiSpecSec', { value: hasUiSpecSec });
   Object.defineProperty(expanded, '_hasSlaSec', { value: hasSlaSec });
   Object.defineProperty(expanded, '_hasGovernanceSec', { value: hasGovernanceSec });
@@ -1277,6 +1356,7 @@ const CONFIG_FLAG_KEYS = Object.freeze([
   '_hasModalitySec',
   '_hasOwnershipSec',
   '_hasJournalSec',
+  '_hasProofsSec',
   '_hasUiSpecSec',
   '_hasSlaSec',
   '_hasGovernanceSec',
@@ -1311,6 +1391,7 @@ export function hasPhase0OptIn(config) {
     || Boolean(config._hasModalitySec)
     || Boolean(config._hasOwnershipSec)
     || Boolean(config._hasJournalSec)
+    || Boolean(config._hasProofsSec)
     || Boolean(config._hasUiSpecSec)
     || Boolean(config._hasSlaSec)
     || Boolean(config._hasGovernanceSec);

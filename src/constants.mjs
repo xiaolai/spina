@@ -75,6 +75,51 @@ export const SLA_TIER_DEFAULTS = Object.freeze({
 export const DEFAULT_MAX_PERMANENT_VARIANCES = 20;
 export const MAX_TEMP_VARIANCE_REVIEW_DAYS = 90;
 
+/** Content-addressed per-capability proof shard limits & banned ephemeral keys (W3 / Pillar 1). */
+export const PROOF_SHARD_MAX_BYTES = 4096;
+export const PROOF_FILE_MAX_BYTES = 32768;
+export const BANNED_PROOF_KEYS = Object.freeze([
+  'timestamp',
+  'generated_at',
+  'updated_at',
+  'created_at',
+  'recorded_at',
+  'mtime',
+  'ran_at',
+  'runner_head_sha',
+  'runner_stdout_sha256',
+  'stdout_sha256',
+  'wall_time_ms',
+  'duration_ms',
+]);
+export const PROOF_SHARD_STATUSES = Object.freeze([
+  'verified',
+  'untested',
+  'pending',
+  'unsupported',
+  'inapplicable',
+]);
+export const PROOF_SHARD_RESULTS = Object.freeze([
+  'pass',
+  'fail',
+  'untested',
+  'pending',
+  'not_applicable',
+]);
+export const PROOF_SHARD_OBLIGATIONS = Object.freeze([
+  'required',
+  'optional',
+  'inapplicable',
+]);
+export const RECEIPT_STATUSES = Object.freeze([
+  'pass',
+  'fail',
+  'untested',
+  'pending',
+  'inconclusive',
+  'unavailable',
+]);
+
 export const ALLOWED_ARCHETYPES = Object.freeze(['inproc', 'daemon']);
 export const ALLOWED_BRIDGES = Object.freeze(['cabi-bytes', 'uniffi']);
 export const ALLOWED_TRANSPORTS = Object.freeze(['loopback-http', 'uds']);

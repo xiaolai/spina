@@ -27,6 +27,10 @@ import {
   changeAccountedVerdict,
   projectJournal,
 } from './src/journal.mjs';
+import {
+  proofShardVerdict,
+  hermeticGateVerdict,
+} from './src/proof-shards.mjs';
 
 const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
 const divergences = [];
@@ -38,6 +42,8 @@ for (const v of doc.vectors) {
     case 2: got = obligationClosedByClosure(a[0], a[1], a[2], a[3], a[4]); break;
     case 3: got = fakeWaiverVerdict(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
     case 4: got = changeAccountedVerdict(a[0], a[1], a[2], a[3], a[4]); break;
+    case 5: got = proofShardVerdict(a[0], a[1], a[2], a[3], a[4]); break;
+    case 6: got = hermeticGateVerdict(a[0], a[1], a[2], a[3], a[4]); break;
     default: throw new Error(`Unknown tag ${v.tag}`);
   }
   if (typeof got !== 'number' || !Number.isInteger(got) || got !== v.expected) {

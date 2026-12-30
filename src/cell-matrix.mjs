@@ -413,6 +413,8 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_JOURNAL_APPEND_ONLY',
     'INV_UI_CHANGE_ACCOUNTED',
     'INV_NO_FAKE_WAIVER',
+    'INV_PROOF_DIFF_BOUNDED',
+    'INV_HERMETIC_GATE',
   ];
   const verifierSet = new Set(baseVerifierNames);
   if (Object.hasOwn(invariantResults, 'INV_EVIDENCE_COVERAGE')) verifierSet.add('INV_EVIDENCE_COVERAGE');

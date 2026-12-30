@@ -249,12 +249,57 @@ export function loadExternalEvidenceDigests({ receiptsPath = null, faberEvidence
       return;
     }
     if (st.isFile()) {
-      const loaded = readJsonSafe(abs, p, { requireObject: false });
-      if (!loaded.ok) errors.push(loaded.error);
-      else scanJsonObj(loaded.value, kind);
+      if (abs.endsWith('.jsonl')) {
+        let raw;
+        try {
+          raw = fs.readFileSync(abs, 'utf8');
+        } catch (err) {
+          errors.push(`Evidence source "${p}" unreadable (${err.message})`);
+          return;
+        }
+        const lines = raw.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line) continue;
+          try {
+            const entry = JSON.parse(line);
+            if (!isPlainObject(entry)) {
+              errors.push(`${p}:${i + 1}: JSONL receipt line must be an object`);
+              continue;
+            }
+            if (entry.status === undefined || entry.status === 'pass') {
+              scanJsonObj(entry, kind);
+            }
+          } catch (err) {
+            errors.push(`${p}:${i + 1}: invalid JSONL (${err.message})`);
+          }
+        }
+      } else {
+        const loaded = readJsonSafe(abs, p, { requireObject: false });
+        if (!loaded.ok) errors.push(loaded.error);
+        else scanJsonObj(loaded.value, kind);
+      }
     } else if (st.isDirectory()) {
       const inv = inventoryRepo(abs, { topLevelIgnore: new Set(), alwaysIgnore: new Set() });
       for (const f of inv.files) {
+        if (f.endsWith('.jsonl')) {
+          try {
+            const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i].trim();
+              if (!line) continue;
+              try {
+                const entry = JSON.parse(line);
+                if (isPlainObject(entry) && (entry.status === undefined || entry.status === 'pass')) scanJsonObj(entry, kind);
+              } catch (err) {
+                errors.push(`${f}:${i + 1}: invalid JSONL (${err.message})`);
+              }
+            }
+          } catch (err) {
+            errors.push(`${f}: unreadable (${err.message})`);
+          }
+          continue;
+        }
         if (!f.endsWith('.json')) continue;
         const loaded = readJsonSafe(f, f, { requireObject: false });
         if (!loaded.ok) errors.push(loaded.error);
@@ -744,6 +789,7 @@ export function projectJournal(repoRoot, config, {
   faberEvidencePath = null,
   strict = null,
   now = new Date(),
+  deterministic = false,
   writeCache = false,
 } = {}) {
   const nowDate = now instanceof Date ? now : new Date(now);
@@ -877,7 +923,7 @@ export function projectJournal(repoRoot, config, {
 
   const projection = {
     ok: errors.length === 0,
-    generated_at: nowDate.toISOString(),
+    ...(deterministic ? {} : { generated_at: nowDate.toISOString() }),
     event_count: sorted.length,
     counts: {
       ui_changes: uiChanges.length,

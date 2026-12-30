@@ -88,9 +88,41 @@ NEGATIVE_CONTROLS = [
         "id": "nc08_accounted_silent_pass",
         "invariant": "INV_UI_CHANGE_ACCOUNTED",
         "fn": "change_accounted_verdict",
-        "old": "    } else {\n        1\n    }\n}\n\n#[unconfined]",
-        "new": "    } else {\n        0\n    }\n}\n\n#[unconfined]",
+        "old": "    } else {\n        1\n    }\n}\n\n// 5. Proof Shard Validator",
+        "new": "    } else {\n        0\n    }\n}\n\n// 5. Proof Shard Validator",
         "title": "Accounting gate silently passes unaccounted UI change",
+    },
+    {
+        "id": "nc09_shard_allows_oversize",
+        "invariant": "INV_PROOF_DIFF_BOUNDED",
+        "fn": "proof_shard_verdict",
+        "old": "    } else if max_bytes < byte_size {\n        1",
+        "new": "    } else if max_bytes < byte_size {\n        0",
+        "title": "Proof shard validator allows oversized shard past max_bytes",
+    },
+    {
+        "id": "nc10_shard_allows_banned_key",
+        "invariant": "INV_PROOF_DIFF_BOUNDED",
+        "fn": "proof_shard_verdict",
+        "old": "    } else if 0 < has_banned_key {\n        2",
+        "new": "    } else if 1 < has_banned_key {\n        2",
+        "title": "Proof shard validator allows 1 banned timestamp/runner key",
+    },
+    {
+        "id": "nc11_hermetic_allows_gitignored",
+        "invariant": "INV_HERMETIC_GATE",
+        "fn": "hermetic_gate_verdict",
+        "old": "    } else if 0 < is_gitignored {\n        2",
+        "new": "    } else if 1 < is_gitignored {\n        2",
+        "title": "Hermetic gate allows a gitignored baseline reference",
+    },
+    {
+        "id": "nc12_hermetic_allows_symlink_escape",
+        "invariant": "INV_HERMETIC_GATE",
+        "fn": "hermetic_gate_verdict",
+        "old": "    if 0 < is_symlink_escape {\n        1",
+        "new": "    if 1 < is_symlink_escape {\n        1",
+        "title": "Hermetic gate allows a symlink escape baseline reference",
     },
 ]
 
@@ -179,6 +211,8 @@ def verify_per_function_contracts(main_rt: Path) -> tuple[int, int]:
         "obligation_closed_by_closure": 7,
         "fake_waiver_verdict": 10,
         "change_accounted_verdict": 7,
+        "proof_shard_verdict": 8,
+        "hermetic_gate_verdict": 9,
     }
     seen_funcs = 0
     seen_clauses = 0

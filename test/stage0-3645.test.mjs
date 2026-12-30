@@ -92,6 +92,8 @@ test('Stage 0 (2): dynamic cell_matrix covers all invariants including INV_SINGL
       'INV_JOURNAL_APPEND_ONLY',
       'INV_UI_CHANGE_ACCOUNTED',
       'INV_NO_FAKE_WAIVER',
+      'INV_PROOF_DIFF_BOUNDED',
+      'INV_HERMETIC_GATE',
     ]) {
       assert.ok(cols.has(inv), `missing invariant column ${inv} in cell_matrix`);
     }
@@ -113,7 +115,7 @@ test('Stage 0 (2): dynamic cell_matrix covers all invariants including INV_SINGL
     assert.ok(evCell, 'INV_EVIDENCE_COVERAGE column missing from dynamic cell_matrix');
     assert.equal(evCell.status, 'UNPROVISIONED');
     const evCols = new Set(cmEv.cells.filter((c) => c.axis === 'platform_x_verifier').map((c) => c.col));
-    assert.equal(evCols.size, 14);
+    assert.equal(evCols.size, 16);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

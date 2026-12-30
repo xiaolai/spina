@@ -11,11 +11,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { ALL_PLATFORMS } from './constants.mjs';
-import { assertNoSymlinkEscape, cmpCodeUnit } from './hash.mjs';
+import { ALL_PLATFORMS, MAX_TEMP_VARIANCE_REVIEW_DAYS } from './constants.mjs';
+import { assertNoSymlinkEscape, cmpCodeUnit, sha256String } from './hash.mjs';
 import { computeIdempotencyKey, generateEventId, loadJournalEvents, projectJournal } from './journal.mjs';
 import { validateCapabilityManifest } from './ownership.mjs';
-import { isPlainObject, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
+import { validateJournalEventSchema } from './ui-bookkeeping.mjs';
+import { isPlainObject, isStrictIsoDate, readJsonSafe, writeFileAtomicExcl } from './utils.mjs';
 
 const INAPPLICABLE_STATUSES = new Set(['na', 'not_applicable', 'n/a', 'unsupported', 'inapplicable', 'excluded', 'none']);
 
@@ -170,23 +171,462 @@ function extractClavigerCapabilities(doc) {
   return extractMochieCapabilities({ capabilities: rawCaps });
 }
 
-/** Migrate a monolithic ledger to sharded `contracts/capabilities/<ID>.json` + baseline journal open-drift events. */
+function uniqueEventId(dateObj, usedIds) {
+  let evId = generateEventId(dateObj);
+  while (usedIds.has(evId)) evId = generateEventId(dateObj);
+  usedIds.add(evId);
+  return evId;
+}
+
+function addDaysIso(isoDate, days) {
+  const [y, m, d] = isoDate.split('-').map((n) => Number.parseInt(n, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function daysBetweenIso(fromIso, toIso) {
+  const toUtc = (s) => {
+    const [y, m, d] = s.split('-').map((n) => Number.parseInt(n, 10));
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((toUtc(toIso) - toUtc(fromIso)) / 86400000);
+}
+
+function writeJournalEventsPartitioned(repoRoot, journalDir, events) {
+  const written = [];
+  const rootResolved = path.resolve(repoRoot);
+  for (const ev of events) {
+    const ym = `${ev.event_id.slice(0, 4)}-${ev.event_id.slice(4, 6)}`;
+    const jAbs = path.isAbsolute(journalDir)
+      ? path.join(journalDir, ym)
+      : path.join(repoRoot, journalDir, ym);
+    if (jAbs.startsWith(rootResolved + path.sep)) {
+      assertNoSymlinkEscape(repoRoot, jAbs);
+    }
+    fs.mkdirSync(jAbs, { recursive: true });
+    const target = path.join(jAbs, `${ev.event_id}.json`);
+    writeFileAtomicExcl(target, JSON.stringify(ev, null, 2) + '\n');
+    written.push(path.relative(repoRoot, target).split(path.sep).join('/'));
+  }
+  return written;
+}
+
+function inferPlatformsFromText(text, fallbackPlatforms = ['macos']) {
+  const low = String(text ?? '').toLowerCase();
+  const found = [];
+  const checks = [
+    ['macos', /\b(?:macos|mac os|appkit|nswindow|nsfont|dock|finder|command-comma|darwin)\b/],
+    ['ios', /\b(?:ios|uikit|uifont|ipad|iphone)\b/],
+    ['android', /\b(?:android|kotlin|compose|gradle|aapt2)\b/],
+    ['harmony', /\b(?:harmony(?:os)?|arkts|ohos)\b/],
+    ['windows', /\b(?:windows|winui|win32|xaml|fluent)\b/],
+    ['linux', /\b(?:linux|gtk4?|adwaita|wayland)\b/],
+    ['web', /\b(?:web|browser|dom|css|mv3|firefox|chromium)\b/],
+    ['tui', /\b(?:tui|terminal|pty)\b/],
+  ];
+  for (const [plat, re] of checks) {
+    if (re.test(low)) found.push(plat);
+  }
+  if (found.length > 0) return found;
+  const validFallback = fallbackPlatforms.filter((p) => ALL_PLATFORMS.includes(p));
+  return validFallback.length > 0 ? [validFallback[0]] : ['macos'];
+}
+
+function inferOsBoundaryFromText(text, platforms) {
+  const low = String(text ?? '').toLowerCase();
+  if (platforms.length === 1 && platforms[0] === 'tui' && /\b(?:tui|blur|shadow|radius|elevation|raster)\b/.test(low)) {
+    return 'modality_tui_no_pixel';
+  }
+  if (/\b(?:tcc|permission|microphone|camera|screen recording|accessibility permission|entitlement)\b/.test(low)) {
+    return 'os_permission_tcc';
+  }
+  if (/\b(?:safe area|gesture|swipe|back gesture|notch|dynamic island)\b/.test(low)) {
+    return 'os_safe_area_gesture';
+  }
+  if (/\b(?:ipc|transport|loopback|uds|socket|daemon wire)\b/.test(low)) {
+    return 'os_ipc_transport';
+  }
+  if (/\b(?:window(?:ing)?|tray|toolbar|titlebar|header|sidepane|split view|menu bar|dock)\b/.test(low)) {
+    return 'os_windowing_tray';
+  }
+  return 'os_chrome_material';
+}
+
+function parseVariancesMarkdownSections(mdText) {
+  const lines = String(mdText ?? '').split(/\r?\n/);
+  const sections = [];
+  let inFence = false;
+  let fenceChar = null;
+  let fenceLen = 0;
+  let curHeading = null;
+  let curBody = [];
+
+  const flush = () => {
+    if (curHeading !== null) {
+      sections.push({ heading: curHeading.trim(), body: curBody.join('\n').trim() });
+    }
+    curHeading = null;
+    curBody = [];
+  };
+
+  for (const line of lines) {
+    const fm = line.match(/^(`{3,}|~{3,})/);
+    if (fm) {
+      const marker = fm[1];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim() === marker[0].repeat(line.trim().length)) {
+        inFence = false;
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      if (curHeading !== null) curBody.push(line);
+      continue;
+    }
+    if (!inFence && /^##\s+/.test(line)) {
+      flush();
+      curHeading = line.replace(/^##\s+/, '');
+      continue;
+    }
+    if (curHeading !== null) curBody.push(line);
+  }
+  flush();
+  return sections;
+}
+
+function migrateDriftQueue(repoRoot, {
+  fromDriftQueue,
+  journalDir = '.spina/journal',
+  write = false,
+  now = new Date(),
+} = {}) {
+  const absSrc = path.isAbsolute(fromDriftQueue) ? fromDriftQueue : path.resolve(repoRoot, fromDriftQueue);
+  const loaded = readJsonSafe(absSrc, fromDriftQueue, { requireObject: true, rejectDuplicateKeys: true });
+  if (!loaded.ok) return { ok: false, errors: [loaded.error] };
+  const doc = loaded.value;
+  if (!Array.isArray(doc.drifts)) {
+    return { ok: false, errors: ['Unrecognized drift queue format (expected object with drifts array)'] };
+  }
+
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const todayIso = nowDate.toISOString().slice(0, 10);
+  const maxOpenDrifts = Number.isInteger(doc.max_open_drifts) ? doc.max_open_drifts : null;
+  const maxOpenPerSurface = Number.isInteger(doc.max_open_per_surface) ? doc.max_open_per_surface : null;
+  const defaultMaxAgeDays = Number.isInteger(doc.max_age_days) && doc.max_age_days > 0 ? doc.max_age_days : 14;
+
+  const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } }, { today: todayIso });
+  const existingKeys = new Set(existing.events.map((ev) => ev.idempotency_key).filter((k) => typeof k === 'string'));
+  const usedIds = new Set(existing.events.map((ev) => ev.event_id).filter((k) => typeof k === 'string'));
+
+  const events = [];
+  const skippedExisting = [];
+  const skippedAuxiliary = [];
+  const errors = [];
+  const bySurface = {};
+  const tierForKind = (k) => (k === 'bug_fix' || k === 'security_fix' ? 'P0-MVP' : k === 'feature_change' ? 'P1-Consumer' : 'P2-Polish');
+
+  for (let i = 0; i < doc.drifts.length; i++) {
+    const d = doc.drifts[i];
+    if (!isPlainObject(d)) {
+      errors.push(`drifts[${i}] must be a JSON object`);
+      continue;
+    }
+    const driftId = typeof d.id === 'string' && d.id.trim() ? d.id.trim() : `DRIFT-${i + 1}`;
+    const capId = normalizeCapId(d.capability_id ?? driftId);
+    const kind = typeof d.kind === 'string' && d.kind.trim() ? d.kind.trim() : 'drift';
+    const rawMissing = Array.isArray(d.missing_surfaces) ? d.missing_surfaces : [];
+    const mappedMissing = [...new Set(rawMissing.map((s) => mapPlatformKey(s)).filter(Boolean))].sort(cmpCodeUnit);
+    const auxMissing = rawMissing.filter((s) => !mapPlatformKey(s));
+    const originPlat = mapPlatformKey(d.origin_surface) ?? mappedMissing[0] ?? null;
+
+    if (!originPlat || mappedMissing.length === 0) {
+      skippedAuxiliary.push({ id: driftId, capability_id: capId, reason: 'no recognized spina platforms in missing_surfaces/origin_surface', auxiliary_surfaces: auxMissing });
+      continue;
+    }
+    for (const pl of mappedMissing) bySurface[pl] = (bySurface[pl] ?? 0) + 1;
+
+    const maxAgeDays = Number.isInteger(d.max_age_days) && d.max_age_days > 0 ? d.max_age_days : defaultMaxAgeDays;
+    const rawCreated = typeof d.created_at === 'string' && Number.isFinite(Date.parse(d.created_at)) ? new Date(d.created_at) : nowDate;
+    const createdIso = rawCreated.toISOString();
+    const dueIso = new Date(rawCreated.getTime() + maxAgeDays * 86400000).toISOString();
+    const tier = tierForKind(kind);
+    const reasonText = typeof d.reason === 'string' && d.reason.trim() ? d.reason.trim() : `${kind} drift migrated from queue`;
+    const summaryRaw = `[${driftId}] ${kind}: ${reasonText}`;
+    const summary = summaryRaw.length >= 8 ? summaryRaw.slice(0, 500) : `${summaryRaw} (migrated)`;
+    const inputBlobs = {
+      'migration:source': 'drift-queue',
+      'migration:drift_id': driftId,
+      'migration:required_platforms': mappedMissing.join(','),
+      ...(auxMissing.length > 0 ? { 'migration:auxiliary_surfaces': auxMissing.sort(cmpCodeUnit).join(',') } : {}),
+    };
+    const idempKey = computeIdempotencyKey({
+      kind: 'ui_change',
+      capability_ids: [capId],
+      origin_platforms: [originPlat],
+      taxonomy: ['structure_layout'],
+      input_blobs: inputBlobs,
+    });
+    if (existingKeys.has(idempKey)) {
+      skippedExisting.push(driftId);
+      continue;
+    }
+    const ev = {
+      schema_version: 1,
+      event_id: uniqueEventId(rawCreated, usedIds),
+      idempotency_key: idempKey,
+      kind: 'ui_change',
+      created_at: createdIso,
+      origin_tree_sha: '0'.repeat(40),
+      origin_platforms: [originPlat],
+      capability_ids: [capId],
+      taxonomy: ['structure_layout'],
+      spec_refs: [],
+      required_platforms: mappedMissing,
+      required_by_capability: { [capId]: mappedMissing },
+      auto_exempt_platforms: {},
+      input_blobs: inputBlobs,
+      summary,
+      sla_tier: tier,
+      due_at: dueIso,
+      ...(d.tracking_task_id ? { tracking_ref: `#${String(d.tracking_task_id).replace(/^#/, '')}` } : { tracking_ref: driftId }),
+    };
+    const vr = validateJournalEventSchema(ev, null, { today: todayIso });
+    if (!vr.ok) {
+      errors.push(...vr.errors.map((e) => `${driftId}: ${e.code}: ${e.message}`));
+      continue;
+    }
+    existingKeys.add(idempKey);
+    events.push(ev);
+  }
+
+  const capBreaches = [];
+  if (maxOpenDrifts !== null && doc.drifts.length > maxOpenDrifts) {
+    capBreaches.push({ kind: 'max_open_drifts', actual: doc.drifts.length, cap: maxOpenDrifts });
+  }
+  if (maxOpenPerSurface !== null) {
+    for (const [pl, count] of Object.entries(bySurface).sort((a, b) => cmpCodeUnit(a[0], b[0]))) {
+      if (count > maxOpenPerSurface) {
+        capBreaches.push({ kind: 'max_open_per_surface', platform: pl, actual: count, cap: maxOpenPerSurface });
+      }
+    }
+  }
+
+  const reconciled = errors.length === 0 && doc.drifts.length === (events.length + skippedExisting.length + skippedAuxiliary.length);
+  if (!reconciled) {
+    return {
+      ok: false,
+      reconciled: false,
+      source: 'drift-queue',
+      source_drifts: doc.drifts.length,
+      baseline_events_count: events.length,
+      skipped_existing_events: skippedExisting.length,
+      skipped_auxiliary: skippedAuxiliary,
+      errors: errors.length > 0 ? errors : [`Reconciliation mismatch: ${events.length}+${skippedExisting.length}+${skippedAuxiliary.length} !== ${doc.drifts.length}`],
+    };
+  }
+
+  const written = write ? writeJournalEventsPartitioned(repoRoot, journalDir, events) : [];
+  return {
+    ok: true,
+    dry_run: !write,
+    source: 'drift-queue',
+    reconciled: true,
+    source_drifts: doc.drifts.length,
+    baseline_events_count: events.length,
+    skipped_existing_events: skippedExisting.length,
+    skipped_auxiliary: skippedAuxiliary,
+    sla_summary: {
+      max_open_drifts: maxOpenDrifts,
+      max_open_per_surface: maxOpenPerSurface,
+      max_age_days: defaultMaxAgeDays,
+      by_surface: bySurface,
+      cap_breaches: capBreaches,
+    },
+    written_count: written.length,
+    written,
+    events_preview: write ? undefined : events.slice(0, 5),
+    errors: [],
+  };
+}
+
+function migrateVariancesMd(repoRoot, {
+  fromVariancesMd,
+  journalDir = '.spina/journal',
+  reviewBy = null,
+  write = false,
+  now = new Date(),
+  platforms = null,
+} = {}) {
+  const absSrc = path.isAbsolute(fromVariancesMd) ? fromVariancesMd : path.resolve(repoRoot, fromVariancesMd);
+  const rootResolved = path.resolve(repoRoot);
+  if (absSrc === rootResolved || absSrc.startsWith(rootResolved + path.sep)) {
+    try {
+      assertNoSymlinkEscape(repoRoot, absSrc);
+    } catch (err) {
+      return { ok: false, errors: [`${fromVariancesMd}: ${err.message}`] };
+    }
+  }
+  let st;
+  try {
+    st = fs.lstatSync(absSrc);
+  } catch (err) {
+    return { ok: false, errors: [`${fromVariancesMd}: cannot stat (${err.message})`] };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { ok: false, errors: [`${fromVariancesMd}: must be a regular non-symlink file`] };
+  }
+  const mdText = fs.readFileSync(absSrc, 'utf8');
+  const sections = parseVariancesMarkdownSections(mdText);
+
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const todayIso = nowDate.toISOString().slice(0, 10);
+  const resolvedReviewBy = reviewBy ?? addDaysIso(todayIso, 30);
+  if (!isStrictIsoDate(resolvedReviewBy)) {
+    return { ok: false, errors: [`Invalid --review-by date (expected YYYY-MM-DD): ${JSON.stringify(resolvedReviewBy)}`] };
+  }
+  const reviewDelta = daysBetweenIso(todayIso, resolvedReviewBy);
+  if (reviewDelta < 0 || reviewDelta > MAX_TEMP_VARIANCE_REVIEW_DAYS) {
+    return { ok: false, errors: [`--review-by (${resolvedReviewBy}) must be within 0..${MAX_TEMP_VARIANCE_REVIEW_DAYS} days of ${todayIso} (got ${reviewDelta}d)`] };
+  }
+
+  const existing = loadJournalEvents(repoRoot, { journal: { dir: journalDir } }, { today: todayIso });
+  const existingKeys = new Set(existing.events.map((ev) => ev.idempotency_key).filter((k) => typeof k === 'string'));
+  const usedIds = new Set(existing.events.map((ev) => ev.event_id).filter((k) => typeof k === 'string'));
+  const seenCapIds = new Set();
+  const events = [];
+  const skippedExisting = [];
+  const errors = [];
+  const fallbackPlatforms = Array.isArray(platforms) && platforms.length > 0 ? platforms : ['macos'];
+
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i];
+    const tagMatch = sec.heading.match(/\(([A-Z][A-Z0-9_-]{1,24})\)\s*$/);
+    const dateMatch = sec.heading.match(/^(\d{4}-\d{2}-\d{2})\b/);
+    let baseCap = tagMatch ? normalizeCapId(tagMatch[1]) : normalizeCapId(`VAR-${sec.heading.slice(0, 48)}`);
+    let capId = baseCap;
+    let suffix = 2;
+    while (seenCapIds.has(capId)) {
+      capId = `${baseCap.slice(0, 58)}-${suffix++}`;
+    }
+    seenCapIds.add(capId);
+
+    const combinedText = `${sec.heading}\n${sec.body}`;
+    const originPlats = inferPlatformsFromText(combinedText, fallbackPlatforms);
+    const osBoundary = inferOsBoundaryFromText(combinedText, originPlats);
+    const sectionSha = sha256String(`${sec.heading}\n---\n${sec.body.replace(/\r\n/g, '\n')}`);
+    const eventDate = (dateMatch && isStrictIsoDate(dateMatch[1]))
+      ? new Date(`${dateMatch[1]}T00:00:00.000Z`)
+      : nowDate;
+    const createdIso = eventDate.toISOString();
+    const inputBlobs = {
+      'migration:source': 'variances-md',
+      'migration:section_sha256': sectionSha,
+    };
+    const taxonomy = ['platform_variance', 'visual_tokens'];
+    const idempKey = computeIdempotencyKey({
+      kind: 'platform_variance',
+      capability_ids: [capId],
+      origin_platforms: originPlats,
+      taxonomy,
+      input_blobs: inputBlobs,
+    });
+    if (existingKeys.has(idempKey)) {
+      skippedExisting.push(capId);
+      continue;
+    }
+    const summaryRaw = `Variance: ${sec.heading}`;
+    const summary = summaryRaw.length >= 8 ? summaryRaw.slice(0, 500) : `${summaryRaw} (migrated)`;
+    const ev = {
+      schema_version: 1,
+      event_id: uniqueEventId(eventDate, usedIds),
+      idempotency_key: idempKey,
+      kind: 'platform_variance',
+      created_at: createdIso,
+      origin_tree_sha: '0'.repeat(40),
+      origin_platforms: originPlats,
+      capability_ids: [capId],
+      taxonomy,
+      os_boundary: osBoundary,
+      capability_scope: 'platform_only',
+      permanent: false,
+      review_by: resolvedReviewBy,
+      input_blobs: inputBlobs,
+      summary,
+    };
+    const vr = validateJournalEventSchema(ev, null, { today: todayIso, capabilityScope: 'platform_only' });
+    if (!vr.ok) {
+      errors.push(...vr.errors.map((e) => `section[${i}] "${sec.heading}": ${e.code}: ${e.message}`));
+      continue;
+    }
+    existingKeys.add(idempKey);
+    events.push(ev);
+  }
+
+  const reconciled = errors.length === 0 && sections.length === (events.length + skippedExisting.length);
+  if (!reconciled) {
+    return {
+      ok: false,
+      reconciled: false,
+      source: 'variances-md',
+      source_sections: sections.length,
+      baseline_events_count: events.length,
+      skipped_existing_events: skippedExisting.length,
+      errors: errors.length > 0 ? errors : [`Reconciliation mismatch: ${events.length}+${skippedExisting.length} !== ${sections.length}`],
+    };
+  }
+
+  const written = write ? writeJournalEventsPartitioned(repoRoot, journalDir, events) : [];
+  return {
+    ok: true,
+    dry_run: !write,
+    source: 'variances-md',
+    reconciled: true,
+    source_sections: sections.length,
+    baseline_events_count: events.length,
+    skipped_existing_events: skippedExisting.length,
+    review_by: resolvedReviewBy,
+    written_count: written.length,
+    written,
+    events_preview: write ? undefined : events.slice(0, 5),
+    errors: [],
+  };
+}
+
+/** Migrate a monolithic ledger, drift queue, or variances Markdown doc into sharded manifests / append-only journal events. */
 export function runMigrate(repoRoot, {
   fromMochieLedger = null,
   fromCapabilityLedger = null,
+  fromDriftQueue = null,
+  fromVariancesMd = null,
   outDir = 'contracts/capabilities',
   journalDir = '.spina/journal',
+  reviewBy = null,
+  platforms = null,
   emitBaselineJournal = true,
   write = false,
   now = new Date(),
 } = {}) {
+  const chosen = [
+    fromMochieLedger ? 'mochie' : null,
+    fromCapabilityLedger ? 'capability' : null,
+    fromDriftQueue ? 'drift-queue' : null,
+    fromVariancesMd ? 'variances-md' : null,
+  ].filter(Boolean);
+  if (chosen.length === 0) {
+    return { ok: false, errors: ['spina migrate requires one of --from-mochie-ledger, --from-capability-ledger, --from-drift-queue, or --from-variances-md'] };
+  }
+  if (chosen.length > 1) {
+    return { ok: false, errors: ['Specify only one migration source flag (--from-mochie-ledger, --from-capability-ledger, --from-drift-queue, or --from-variances-md)'] };
+  }
+  if (fromDriftQueue) {
+    return migrateDriftQueue(repoRoot, { fromDriftQueue, journalDir, write, now });
+  }
+  if (fromVariancesMd) {
+    return migrateVariancesMd(repoRoot, { fromVariancesMd, journalDir, reviewBy, write, now, platforms });
+  }
   const srcPath = fromMochieLedger ?? fromCapabilityLedger;
-  if (!srcPath) {
-    return { ok: false, errors: ['spina migrate requires --from-mochie-ledger <path> or --from-capability-ledger <path>'] };
-  }
-  if (fromMochieLedger && fromCapabilityLedger) {
-    return { ok: false, errors: ['Specify only one of --from-mochie-ledger or --from-capability-ledger'] };
-  }
   const absSrc = path.isAbsolute(srcPath) ? srcPath : path.resolve(repoRoot, srcPath);
   const loaded = readJsonSafe(absSrc, srcPath, { requireObject: false });
   if (!loaded.ok) return { ok: false, errors: [loaded.error] };

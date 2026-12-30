@@ -61,6 +61,30 @@
       "file": "src/journal.mjs",
       "old": "  return 1;\n}\n\n// ---------------------------------------------------------------------------\n// Helpers",
       "new": "  return 0;\n}\n\n// ---------------------------------------------------------------------------\n// Helpers"
+    },
+    {
+      "id": "m11_shard_allow_oversize",
+      "file": "src/proof-shards.mjs",
+      "old": "  if (maxBytes === 0 || byteSize > maxBytes) return 1;",
+      "new": "  if (maxBytes === 0) return 1;"
+    },
+    {
+      "id": "m12_shard_allow_banned_key",
+      "file": "src/proof-shards.mjs",
+      "old": "  if (hasBannedKey > 0) return 2;",
+      "new": "  if (hasBannedKey > 1) return 2;"
+    },
+    {
+      "id": "m13_hermetic_allow_gitignored",
+      "file": "src/proof-shards.mjs",
+      "old": "  if (isGitignored > 0) return 2;",
+      "new": "  if (isGitignored > 1) return 2;"
+    },
+    {
+      "id": "m14_hermetic_allow_symlink_escape",
+      "file": "src/proof-shards.mjs",
+      "old": "  if (isSymlinkEscape > 0) return 1;",
+      "new": "  if (isSymlinkEscape > 1) return 1;"
     }
   ]
 }

@@ -3,10 +3,10 @@
   "tier": "T2_FORMAL",
   "crate": "spina_journal",
   "proof_escapes": 0,
-  "total_functions": 4,
-  "ensures_clauses": 44,
-  "vector_count": 376,
-  "vectors_sha256": "e6487a99d985c095b49bceead214a3acd96adf7949b423589339c68c95b7dc21",
+  "total_functions": 6,
+  "ensures_clauses": 65,
+  "vector_count": 460,
+  "vectors_sha256": "c93ef6549ffeeb93518634491f4e1201b7c6edf3757783e65436cca2c0107b6c",
   "negative_controls": [
     {
       "id": "nc01_journal_allows_modified",
@@ -82,11 +82,51 @@
       "id": "nc08_accounted_silent_pass",
       "invariant": "INV_UI_CHANGE_ACCOUNTED",
       "fn": "change_accounted_verdict",
-      "old": "    } else {\n        1\n    }\n}\n\n#[unconfined]",
-      "new": "    } else {\n        0\n    }\n}\n\n#[unconfined]",
+      "old": "    } else {\n        1\n    }\n}\n\n// 5. Proof Shard Validator",
+      "new": "    } else {\n        0\n    }\n}\n\n// 5. Proof Shard Validator",
       "title": "Accounting gate silently passes unaccounted UI change",
       "caught_by_antt": true,
       "diagnostic": "error: `change_accounted_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc09_shard_allows_oversize",
+      "invariant": "INV_PROOF_DIFF_BOUNDED",
+      "fn": "proof_shard_verdict",
+      "old": "    } else if max_bytes < byte_size {\n        1",
+      "new": "    } else if max_bytes < byte_size {\n        0",
+      "title": "Proof shard validator allows oversized shard past max_bytes",
+      "caught_by_antt": true,
+      "diagnostic": "error: `proof_shard_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc10_shard_allows_banned_key",
+      "invariant": "INV_PROOF_DIFF_BOUNDED",
+      "fn": "proof_shard_verdict",
+      "old": "    } else if 0 < has_banned_key {\n        2",
+      "new": "    } else if 1 < has_banned_key {\n        2",
+      "title": "Proof shard validator allows 1 banned timestamp/runner key",
+      "caught_by_antt": true,
+      "diagnostic": "error: `proof_shard_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc11_hermetic_allows_gitignored",
+      "invariant": "INV_HERMETIC_GATE",
+      "fn": "hermetic_gate_verdict",
+      "old": "    } else if 0 < is_gitignored {\n        2",
+      "new": "    } else if 1 < is_gitignored {\n        2",
+      "title": "Hermetic gate allows a gitignored baseline reference",
+      "caught_by_antt": true,
+      "diagnostic": "error: `hermetic_gate_verdict` has goals that its tactic doesn't prove"
+    },
+    {
+      "id": "nc12_hermetic_allows_symlink_escape",
+      "invariant": "INV_HERMETIC_GATE",
+      "fn": "hermetic_gate_verdict",
+      "old": "    if 0 < is_symlink_escape {\n        1",
+      "new": "    if 1 < is_symlink_escape {\n        1",
+      "title": "Hermetic gate allows a symlink escape baseline reference",
+      "caught_by_antt": true,
+      "diagnostic": "error: `hermetic_gate_verdict` has goals that its tactic doesn't prove"
     }
   ]
 }

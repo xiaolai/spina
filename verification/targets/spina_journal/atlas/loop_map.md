@@ -1,5 +1,5 @@
 # spina_journal Formal Proof Atlas
 
-- Functions proved: `4` (`44` ensures clauses, `0` escapes)
-- Frozen vectors: `376` (`e6487a99d985c095b49bceead214a3acd96adf7949b423589339c68c95b7dc21`)
-- Negative controls caught by AnTT: `8/8`
+- Functions proved: `6` (`65` ensures clauses, `0` escapes)
+- Frozen vectors: `460` (`c93ef6549ffeeb93518634491f4e1201b7c6edf3757783e65436cca2c0107b6c`)
+- Negative controls caught by AnTT: `12/12`

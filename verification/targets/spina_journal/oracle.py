@@ -99,6 +99,44 @@ def expected_change_accounted_verdict(
     return 1
 
 
+def expected_proof_shard_verdict(
+    byte_size: int,
+    max_bytes: int,
+    has_banned_key: int,
+    schema_valid: int,
+    status_valid: int,
+) -> int:
+    if max_bytes == 0 or byte_size > max_bytes:
+        return 1
+    if has_banned_key > 0:
+        return 2
+    if schema_valid != 1:
+        return 3
+    if status_valid != 1:
+        return 4
+    return 0
+
+
+def expected_hermetic_gate_verdict(
+    is_tracked: int,
+    is_gitignored: int,
+    exists_on_disk: int,
+    is_ephemeral_cache_exempt: int,
+    is_symlink_escape: int,
+) -> int:
+    if is_symlink_escape > 0:
+        return 1
+    if is_ephemeral_cache_exempt == 1:
+        return 0
+    if is_gitignored > 0:
+        return 2
+    if is_tracked != 1:
+        return 3
+    if exists_on_disk != 1:
+        return 4
+    return 0
+
+
 def build_scenarios() -> list[tuple[str, int, list[int], int]]:
     out: list[tuple[str, int, list[int], int]] = []
     # Tag 1: exhaustive binary + non-binary counts
@@ -150,6 +188,38 @@ def build_scenarios() -> list[tuple[str, int, list[int], int]]:
                         out.append((f"acc_{n}{ap}{uc}{vv}{vr}", 4, [n, ap, uc, vv, vr], expected_change_accounted_verdict(n, ap, uc, vv, vr)))
     for extra in ([2, 0, 0, 0, 0], [0, 2, 0, 0, 0], [0, 0, 2, 0, 0], [0, 0, 0, 2, 0], [0, 0, 0, 0, 2]):
         out.append((f"acc_nb_{''.join(map(str, extra))}", 4, extra, expected_change_accounted_verdict(*extra)))
+    # Tag 5: proof shard boundary + non-binary matrix (4096 / 4097 / 0 ceiling)
+    for bs in (0, 512, 4096, 4097):
+        for mb in (0, 4096):
+            for bk in (0, 1):
+                for sv in (0, 1, 2):
+                    for st in (0, 1, 2):
+                        if mb == 0 and (bk or sv != 1 or st != 1):
+                            continue
+                        if bs == 4097 and mb == 4096 and (bk or sv != 1 or st != 1):
+                            continue
+                        if bs in (0, 512) and mb == 4096 and bk == 1 and (sv != 1 or st != 1):
+                            continue
+                        out.append((f"ps_{bs}_{mb}_{bk}_{sv}_{st}", 5, [bs, mb, bk, sv, st], expected_proof_shard_verdict(bs, mb, bk, sv, st)))
+    out.append(("ps_bk2", 5, [100, 4096, 2, 1, 1], expected_proof_shard_verdict(100, 4096, 2, 1, 1)))
+    out.append(("ps_32k_ok", 5, [32768, 32768, 0, 1, 1], expected_proof_shard_verdict(32768, 32768, 0, 1, 1)))
+    out.append(("ps_32k_over", 5, [32769, 32768, 0, 1, 1], expected_proof_shard_verdict(32769, 32768, 0, 1, 1)))
+    # Tag 6: exhaustive 32-row binary matrix + non-binary guards for INV_HERMETIC_GATE
+    for tr in (0, 1):
+        for ig in (0, 1):
+            for ex in (0, 1):
+                for ec in (0, 1):
+                    for se in (0, 1):
+                        out.append((f"hg_{tr}{ig}{ex}{ec}{se}", 6, [tr, ig, ex, ec, se], expected_hermetic_gate_verdict(tr, ig, ex, ec, se)))
+    for extra in (
+        [2, 0, 1, 0, 0],
+        [1, 2, 1, 0, 0],
+        [1, 0, 2, 0, 0],
+        [0, 1, 0, 2, 0],
+        [1, 0, 1, 0, 2],
+        [0, 0, 0, 2, 0],
+    ):
+        out.append((f"hg_nb_{''.join(map(str, extra))}", 6, extra, expected_hermetic_gate_verdict(*extra)))
     return out
 
 
@@ -162,6 +232,10 @@ import {
   fakeWaiverVerdict,
   changeAccountedVerdict,
 } from './src/journal.mjs';
+import {
+  proofShardVerdict,
+  hermeticGateVerdict,
+} from './src/proof-shards.mjs';
 
 const cases = JSON.parse(process.argv[1]);
 const out = cases.map(([tag, a]) => {
@@ -170,6 +244,8 @@ const out = cases.map(([tag, a]) => {
     case 2: return obligationClosedByClosure(a[0], a[1], a[2], a[3], a[4]);
     case 3: return fakeWaiverVerdict(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
     case 4: return changeAccountedVerdict(a[0], a[1], a[2], a[3], a[4]);
+    case 5: return proofShardVerdict(a[0], a[1], a[2], a[3], a[4]);
+    case 6: return hermeticGateVerdict(a[0], a[1], a[2], a[3], a[4]);
     default: throw new Error(`Unknown tag ${tag}`);
   }
 });

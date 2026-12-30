@@ -18,6 +18,7 @@ import { runImpact } from './impact.mjs';
 import { runEvidence } from './evidence.mjs';
 import { buildOwnershipGraph, checkOwnership } from './ownership.mjs';
 import { checkJournalAppendOnly, checkNoFakeWaiver, checkUiChangeAccounted } from './journal.mjs';
+import { checkHermeticGate, checkProofDiffBounded } from './proof-shards.mjs';
 import { runClassify } from './classify.mjs';
 
 export const ALL_INVARIANT_IDS = Object.freeze([
@@ -34,6 +35,8 @@ export const ALL_INVARIANT_IDS = Object.freeze([
   'INV_JOURNAL_APPEND_ONLY',
   'INV_UI_CHANGE_ACCOUNTED',
   'INV_NO_FAKE_WAIVER',
+  'INV_PROOF_DIFF_BOUNDED',
+  'INV_HERMETIC_GATE',
 ]);
 
 export const VALID_ONLY_INVARIANT_IDS = Object.freeze([
@@ -230,6 +233,12 @@ export function runCheck(repoRoot, {
         mode,
       })
     : skipResult('INV_NO_FAKE_WAIVER');
+  const proofDiffBoundedRes = need('INV_PROOF_DIFF_BOUNDED')
+    ? checkProofDiffBounded(repoRoot, config, { base, head, includeWorkingTree: includeWT })
+    : skipResult('INV_PROOF_DIFF_BOUNDED');
+  const hermeticGateRes = need('INV_HERMETIC_GATE')
+    ? checkHermeticGate(repoRoot, config)
+    : skipResult('INV_HERMETIC_GATE');
 
   const invariantResults = {
     INV_SPINA_CLEAN_GEN: cleanGen
@@ -240,6 +249,8 @@ export function runCheck(repoRoot, {
     INV_JOURNAL_APPEND_ONLY: journalAppendRes,
     INV_UI_CHANGE_ACCOUNTED: uiAccountedRes,
     INV_NO_FAKE_WAIVER: noFakeWaiverRes,
+    INV_PROOF_DIFF_BOUNDED: proofDiffBoundedRes,
+    INV_HERMETIC_GATE: hermeticGateRes,
     INV_ONE_OWNER_RATCHET: oneOwner,
     INV_RT_AND_WIRING_ISOLATION: rtWiring,
     INV_PLATFORM_BOUNDARY_AND_FAST_LOOP: boundary,

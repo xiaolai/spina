@@ -29,6 +29,7 @@ import { runClassify } from '../src/classify.mjs';
 import { projectJournal, recordJournalEvent, runDrift } from '../src/journal.mjs';
 import { runMigrate } from '../src/migrate.mjs';
 import { runLiteralPolicy } from '../src/literal-policy.mjs';
+import { checkProofDiffBounded } from '../src/proof-shards.mjs';
 
 const COMMANDS = {
   init: {
@@ -47,9 +48,14 @@ const COMMANDS = {
     values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head', '--kind': 'kind', '--summary': 'summary', '--caps': 'caps', '--platforms': 'platforms', '--closes': 'closes', '--os-boundary': 'osBoundary', '--review-by': 'reviewBy', '--approver': 'approver', '--tracking-ref': 'trackingRef', '--evidence-hash': 'evidenceHash' },
     positional: 'none',
   },
-  project: { flags: { '--json': 'json', '--write-cache': 'writeCache' }, values: { '--dir': 'dir', '--config': 'config', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
+  project: { flags: { '--json': 'json', '--write-cache': 'writeCache', '--deterministic': 'deterministic' }, values: { '--dir': 'dir', '--config': 'config', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
   drift: { flags: { '--json': 'json', '--emit-worklist': 'emitWorklist' }, values: { '--dir': 'dir', '--config': 'config', '--out': 'out', '--mode': 'mode', '--receipts': 'receipts', '--faber-evidence': 'faberEvidence' }, positional: 'none' },
-  migrate: { flags: { '--json': 'json', '--dry-run': 'dryRun', '--write': 'write' }, values: { '--dir': 'dir', '--from-mochie-ledger': 'fromMochieLedger', '--from-capability-ledger': 'fromCapabilityLedger', '--out-dir': 'outDir' }, positional: 'none' },
+  migrate: { flags: { '--json': 'json', '--dry-run': 'dryRun', '--write': 'write' }, values: { '--dir': 'dir', '--config': 'config', '--from-mochie-ledger': 'fromMochieLedger', '--from-capability-ledger': 'fromCapabilityLedger', '--from-drift-queue': 'fromDriftQueue', '--from-variances-md': 'fromVariancesMd', '--out-dir': 'outDir', '--journal-dir': 'journalDir', '--review-by': 'reviewBy' }, positional: 'none' },
+  proofs: {
+    sub: {
+      check: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--base': 'base', '--head': 'head' }, positional: 'none' },
+    },
+  },
   'literal-policy': {
     sub: {
       check: { flags: { '--json': 'json' }, values: { '--dir': 'dir', '--config': 'config', '--policy': 'policy' }, positional: 'none' },
@@ -124,9 +130,10 @@ Usage:
   spina ownership [--mode dev|release] [--dir <p>] [--config <p>] [--json]
   spina classify --base <ref> [--head <ref>] [--working-tree] [--dir <p>] [--config <p>] [--json]
   spina record --base <ref> --summary "..." [--kind ui_change|platform_closure|platform_variance|refactor_verified] [--closes <csv>] [--os-boundary <val>] [--permanent | --review-by <YYYY-MM-DD>] [--approver <name>] [--evidence-hash <k=sha256>] [--dry-run] [--dir <p>] [--config <p>] [--json]
-  spina project [--receipts <path>] [--faber-evidence <path>] [--write-cache] [--dir <p>] [--config <p>] [--json]
+  spina project [--receipts <path>] [--faber-evidence <path>] [--deterministic] [--write-cache] [--dir <p>] [--config <p>] [--json]
   spina drift [--emit-worklist] [--out <file>] [--mode dev|release] [--receipts <path>] [--faber-evidence <path>] [--dir <p>] [--config <p>] [--json]
-  spina migrate (--from-mochie-ledger <path> | --from-capability-ledger <path>) [--out-dir <dir>] [--dry-run | --write] [--dir <p>] [--json]
+  spina migrate (--from-mochie-ledger <path> | --from-capability-ledger <path> | --from-drift-queue <path> | --from-variances-md <path>) [--out-dir <dir>] [--journal-dir <dir>] [--review-by <YYYY-MM-DD>] [--dry-run | --write] [--dir <p>] [--config <p>] [--json]
+  spina proofs check [--base <ref>] [--head <ref>] [--dir <p>] [--config <p>] [--json]
   spina literal-policy check|prune|compact [--policy <file>] [--out <file>] [--keep-hashes] [--prune-reasons] [--dry-run | --write] [--dir <p>] [--config <p>] [--json]
   spina impact --base <ref> [--head <ref>] [--dir <p>] [--config <p>] [--json]
   spina platform list|add <p...>|remove <p...> [--dir <p>] [--json]   (alias: add-platform)
@@ -490,7 +497,7 @@ function main() {
   if (fullCmd === 'project') {
     const cfgR = loadSpinaConfig(dir, { configPath });
     if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
-    const res = projectJournal(dir, cfgR.config, { receiptsPath: opts.receipts ?? null, faberEvidencePath: opts.faberEvidence ?? null, writeCache: Boolean(opts.writeCache) });
+    const res = projectJournal(dir, cfgR.config, { receiptsPath: opts.receipts ?? null, faberEvidencePath: opts.faberEvidence ?? null, deterministic: Boolean(opts.deterministic), writeCache: Boolean(opts.writeCache) });
     emit(fullCmd, opts, res, () => console.log(`OK project events=${res.event_count} open=${res.counts.open_obligations} closed=${res.counts.closed_obligations} overdue=${res.counts.overdue_obligations}`));
     return;
   }
@@ -509,13 +516,49 @@ function main() {
   }
   if (fullCmd === 'migrate') {
     if (opts.dryRun && opts.write) { failUsage('--dry-run and --write are mutually exclusive', opts.json); return; }
+    let cfgPlatforms = null;
+    let cfgJournalDir = opts.journalDir ?? '.spina/journal';
+    if (configPath || opts.fromVariancesMd || opts.fromDriftQueue) {
+      const cfgR = loadSpinaConfig(dir, { configPath });
+      if (cfgR.ok) {
+        cfgPlatforms = cfgR.config.platforms;
+        if (!opts.journalDir && cfgR.config.journal?.dir) cfgJournalDir = cfgR.config.journal.dir;
+      } else if (configPath) {
+        emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {});
+        return;
+      }
+    }
     const res = runMigrate(dir, {
       fromMochieLedger: opts.fromMochieLedger ?? null,
       fromCapabilityLedger: opts.fromCapabilityLedger ?? null,
+      fromDriftQueue: opts.fromDriftQueue ?? null,
+      fromVariancesMd: opts.fromVariancesMd ?? null,
       outDir: opts.outDir ?? 'contracts/capabilities',
+      journalDir: cfgJournalDir,
+      reviewBy: opts.reviewBy ?? null,
+      platforms: cfgPlatforms,
       write: Boolean(opts.write),
     });
-    emit(fullCmd, opts, res, () => console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} migrate ${res.source} caps=${res.emitted_caps}/${res.source_caps} cells=${res.emitted_cells}/${res.source_cells} open_drifts=${res.open_drifts_count}`));
+    emit(fullCmd, opts, res, () => {
+      if (res.source === 'drift-queue') {
+        console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} migrate drift-queue drifts=${res.source_drifts} events=${res.baseline_events_count} skipped=${res.skipped_existing_events} breaches=${res.sla_summary.cap_breaches.length}`);
+      } else if (res.source === 'variances-md') {
+        console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} migrate variances-md sections=${res.source_sections} events=${res.baseline_events_count} skipped=${res.skipped_existing_events} review_by=${res.review_by}`);
+      } else {
+        console.log(`${res.dry_run ? 'DRY-RUN' : 'OK'} migrate ${res.source} caps=${res.emitted_caps}/${res.source_caps} cells=${res.emitted_cells}/${res.source_cells} open_drifts=${res.open_drifts_count}`);
+      }
+    });
+    return;
+  }
+  if (fullCmd === 'proofs check') {
+    const cfgR = loadSpinaConfig(dir, { configPath });
+    if (!cfgR.ok) { emit(fullCmd, opts, { ok: false, errors: cfgR.errors }, () => {}); return; }
+    const res = checkProofDiffBounded(dir, cfgR.config, {
+      base: opts.base ?? null,
+      head: opts.head ?? 'HEAD',
+      includeWorkingTree: (opts.head ?? 'HEAD') === 'HEAD',
+    });
+    emit(fullCmd, opts, res, () => console.log(`${res.verdict} proofs check dir=${res.proofs_dir} shards=${res.shard_count} files=${res.file_count}`));
     return;
   }
   if (fullCmd === 'literal-policy check' || fullCmd === 'literal-policy prune' || fullCmd === 'literal-policy compact') {
