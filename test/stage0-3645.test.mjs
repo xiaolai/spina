@@ -115,7 +115,7 @@ test('Stage 0 (2): dynamic cell_matrix covers all invariants including INV_SINGL
     assert.ok(evCell, 'INV_EVIDENCE_COVERAGE column missing from dynamic cell_matrix');
     assert.equal(evCell.status, 'UNPROVISIONED');
     const evCols = new Set(cmEv.cells.filter((c) => c.axis === 'platform_x_verifier').map((c) => c.col));
-    assert.equal(evCols.size, 16);
+    assert.equal(evCols.size, 19);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

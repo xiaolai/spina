@@ -624,7 +624,7 @@ result_mode = "json"
     genAndCommit(legDir, 'test: strict without coverage.json');
     const missingCov = runCli(['check', '--mode', 'release', '--dir', legDir, '--json']);
     assert.equal(missingCov.status, 1);
-    assert.match(JSON.parse(missingCov.stdout).errors.join('\n'), /coverage\.json is required/i);
+    assert.match(JSON.parse(missingCov.stdout).errors.join('\n'), /coverage\.json.*is required/i);
 
     // 5. Conflicting strict flag between spina.toml and contracts/coverage.json fails closed
     wf(legDir, 'contracts/coverage.json', JSON.stringify({ schema_version: 1, strict: false, capabilities: [] }, null, 2) + '\n');

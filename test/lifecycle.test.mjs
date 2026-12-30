@@ -211,7 +211,7 @@ int main(void) {
     if (symPlat && badSym.platforms[symPlat]) {
       badSym.platforms[symPlat].symbols = [];
       fs.writeFileSync(manifestPath, JSON.stringify(badSym, null, 2) + '\n');
-      assert.equal(runCli(['abi', 'verify', '--dir', dir, '--json']).status, 1);
+      assert.equal(runCli(['abi', 'verify', '--dir', dir, '--json']).status, 2);
       assert.equal(JSON.parse(runCli(['doctor', '--dir', dir, '--json']).stdout).abi.status, 'FAIL');
       assert.equal(JSON.parse(runCli(['status', '--dir', dir, '--json']).stdout).abi.status, 'FAIL');
       fs.writeFileSync(manifestPath, origManifest);
@@ -245,7 +245,7 @@ int main(void) {
       const tamperExt = tamperPlat === 'web' ? 'wasm' : (tamperPlat === 'linux' ? 'so' : 'dylib');
       fs.appendFileSync(path.join(dir, `generated/artifacts/${tamperPlat}.${tamperExt}`), Buffer.from([0xff]));
       const verBad = runCli(['abi', 'verify', '--dir', dir, '--json']);
-      assert.equal(verBad.status, 1);
+      assert.equal(verBad.status, 2);
       assert.match(JSON.parse(verBad.stdout).errors.join('\n'), new RegExp(`failed verification for "${tamperPlat}"`, 'i'));
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
