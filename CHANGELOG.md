@@ -2,6 +2,25 @@
 
 All notable changes to Spina are documented in this file.
 
+## [0.8.0] - 2026-12-31
+
+Release `v0.8.0` (`#4077`) shipping 10 commits since `v0.7.0` covering Faber Book 3 HIG/UX invariants, per-platform ABI Cargo feature routing, extended DTCG token governance, ownership metadata exclusions, and cross-platform `dispatch-ops` / Windows ABI fixes. Generated code banners remain on `SPINA_GENERATOR_ABI_REV = '1'` (`spina-gen/1`).
+
+### Book 3 Faber & UX Contract Invariants (`#4056`)
+- Added optional `[faber]` `INV_HIG_CONFORMANCE` invariant (`src/invariants/faber-hig.mjs`) and UX contract `INV_UX_PARITY` invariant (`src/invariants/ux-parity.mjs`), wired into `spina check`, cell matrix, impact planning, and `review-snapshot`.
+
+### Token Governance & Ownership Exclusions (`#3999`, `#4021`)
+- Extended `dtcg-extended` token emitters with `opacity`, `thickness`, and `cornerRadius` groups (`src/emitters/gen-tokens-extended.mjs`, `gen-tokens-render.mjs`).
+- Added `[guards] min_token_keys` ratchet (ratcheted on per-platform union) and `forbid_parallel_token_files` enforcement (`src/invariants/consumption.mjs`, `src/invariants/token-sot.mjs`).
+- Excluded `contrast-pairs.json`, `palettes/`, schemas, and non-token contrast metadata from `counts.tokens` in `src/invariants/ownership.mjs`.
+
+### ABI & Platform Feature Routing (`#4005`, `#3967`, `a45241c`)
+- Added `[abi.platform_features]` configuration (`src/invariants/abi.mjs`, `src/kernel/config-sections.mjs`) with Cargo `--features` forwarding and hard rejection when `wasm32` and host features collide.
+- Added PE32+ DLL ABI export inspection, target-scoped Windows MSVC `+crt-static` cdylib linking, and foreign-OS tool probe skipping.
+
+### `dispatch-ops` Matching Fixes (`#3966`, `#3967`, `3e00cd4`, `c96406d`)
+- Matched C# generic `Dispatch<T>(` and `DispatchData(`, treated lexer lang `'c'` alongside `'csharp'` for expression-body methods, and classified unqualified `dispatch(...)` calls as bridge adapters while keeping `receiver.dispatch()` as callers.
+
 ## [0.7.0] - 2026-12-30
 
 Release `v0.7.0` (`#3851`, following `#3850` / `#3787`) completing Stages 0A, 1, Tier 2, and 2 across Waves `W1A`–`W6B`. Generated code banners stay on `SPINA_GENERATOR_ABI_REV = '1'` (`spina-gen/1`), while `v0.7.0` introduces intentional codegen upgrades (`.resw` `{0}`, pure GTK 4 `@define-color`, compact `xcstrings`, Go GTK 4 scalars). Existing `0.5.x`/`0.6.x` consumer repos fail closed on `upgrade --check` and `INV_SPINA_CLEAN_GEN` until migrated via `spina upgrade` (and `spina upgrade --pin` when `spina.toml` pins `spina_version`).
