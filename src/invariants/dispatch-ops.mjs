@@ -41,7 +41,7 @@ const FALLBACK_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_
 const DECL_PREV_KW_RE = /\b(?:func|fun|class|struct|interface|enum|protocol|type|new|override|virtual|static|public|private|internal|protected|async|extern|export|function)\s*$/;
 
 function findExpressionBodyMethod(src, offset, lang) {
-  if (lang !== 'csharp' && lang !== 'kotlin' && lang !== 'ts' && lang !== 'js') return null;
+  if (lang !== 'csharp' && lang !== 'c' && lang !== 'kotlin' && lang !== 'ts' && lang !== 'js') return null;
   const stmtStart = Math.max(0, src.lastIndexOf(';', offset - 1) + 1, src.lastIndexOf('}', offset - 1) + 1, src.lastIndexOf('{', offset - 1) + 1);
   const before = src.slice(stmtStart, offset);
   const arrowIdx = before.lastIndexOf('=>');
@@ -134,7 +134,7 @@ function hasExternalCallToMethod(methodName, defFile, defOffset, parsedFiles) {
       if (pf.rel === defFile && Math.abs(m.index - defOffset) <= 2) continue;
       const prefix = pf.codeOnly.slice(Math.max(0, m.index - 40), m.index);
       if (DECL_PREV_KW_RE.test(prefix)) continue;
-      if (pf.lang === 'csharp' && /\b(?:override|virtual|static|public|private|internal|protected|async|extern)\s+[A-Za-z0-9_<>,.?\[\]]+\s+$/.test(prefix)) continue;
+      if ((pf.lang === 'csharp' || pf.lang === 'c') && /\b(?:override|virtual|static|public|private|internal|protected|async|extern)\s+[A-Za-z0-9_<>,.?\[\]]+\s+$/.test(prefix)) continue;
       return true;
     }
   }

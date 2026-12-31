@@ -994,6 +994,7 @@ test('W5 (10): P00 regressions (C# Dispatch<T>/DispatchData, Swift do-block & do
       strict: true,
       ops: [
         { op: 'catalog.fetch', namespace: 'catalog', owner: 'core', required_platforms: ['windows'] },
+        { op: 'expr.fetch', namespace: 'expr', owner: 'core', required_platforms: ['windows'] },
         { op: 'ratings.blob', namespace: 'ratings', owner: 'core', required_platforms: ['windows'] },
         { op: 'podcast.parse', namespace: 'podcast', owner: 'core', required_platforms: ['macos'] },
         { op: 'subtitle.parse', namespace: 'subtitle', owner: 'core', required_platforms: ['macos'] },
@@ -1015,11 +1016,13 @@ test('W5 (10): P00 regressions (C# Dispatch<T>/DispatchData, Swift do-block & do
       '      return DispatchData("ratings.blob");',
       '    }',
       '  }',
+      '  public string FetchExpr(string id, long? ts = null) =>',
+      '    Dispatch<string>("expr.fetch");',
       '}',
     ].join('\n'));
     wf(root, 'windows/Views/MainPage.cs', [
       'class MainPage {',
-      '  void Load(CoreKernelService k) { _ = k.FetchCatalog<string>(); _ = k.GetRatingsBlob(); }',
+      '  void Load(CoreKernelService k) { _ = k.FetchCatalog<string>(); _ = k.GetRatingsBlob(); _ = k.FetchExpr("x"); }',
       '}',
     ].join('\n'));
 
@@ -1065,7 +1068,7 @@ test('W5 (10): P00 regressions (C# Dispatch<T>/DispatchData, Swift do-block & do
     const cfg = loadSpinaConfig(root).config;
     const opsRes = checkDispatchOps(root, cfg, { mode: 'pr' });
     assert.equal(opsRes.ok, true, opsRes.errors.join('\n'));
-    assert.equal(opsRes.platforms.windows.called_ratio, '2/2');
+    assert.equal(opsRes.platforms.windows.called_ratio, '3/3');
     assert.equal(opsRes.platforms.macos.called_ratio, '2/2');
     assert.equal(opsRes.platforms.linux.called_ratio, '1/1');
 
