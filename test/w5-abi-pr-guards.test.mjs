@@ -253,6 +253,153 @@ test('W5 (2): contracts/dispatch_ops.json scans Swift/C#/Go wrappers vs prod cal
   }
 });
 
+test('W5 (2b): DISPATCH_CALL_RE matches C# Dispatch<T>(, DispatchData(, and sibling languages while rejecting comments/false positives', () => {
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, {
+      name: 'w5csgen',
+      platforms: ['windows', 'macos', 'linux', 'web', 'android'],
+    }).ok, true);
+    wf(root, 'contracts/dispatch_ops.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      ops: [
+        { op: 'cs.simple', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.nullable', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.nested', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.deep', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.tuple', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.expr', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.data', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'cs.unused_wrap', namespace: 'cs', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.comment', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.const', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.queue', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.helper', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.prefix', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.compare', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.ternary', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'neg.unclosed', namespace: 'neg', owner: 'core', required_platforms: ['windows'] },
+        { op: 'sib.swift', namespace: 'sib', owner: 'core', required_platforms: ['macos'] },
+        { op: 'sib.go', namespace: 'sib', owner: 'core', required_platforms: ['linux'] },
+        { op: 'sib.ts', namespace: 'sib', owner: 'core', required_platforms: ['web'] },
+        { op: 'sib.kt', namespace: 'sib', owner: 'core', required_platforms: ['android'] },
+      ],
+    }, null, 2));
+
+    // Non-bridge filename on purpose to verify DISPATCH_CALL_RE triggers bridge detection for Dispatch<T>( / DispatchData(.
+    wf(root, 'windows/Models/KernelAdapter.cs', [
+      'using System.Collections.Generic;',
+      'public class KernelAdapter {',
+      '  private const string InertConst = "neg.const";',
+      '  public Foo Simple() => Dispatch<NavigationDecisionResult>("cs.simple", new {});',
+      '  public Foo.Bar? NullableNs() {',
+      '    return Dispatch<global::My.Ns.Foo.Bar?>("cs.nullable", new {});',
+      '  }',
+      '  public Dictionary<string, List<Foo.Bar?>> Nested() {',
+      '    return Dispatch<Dictionary<string, List<Foo.Bar?>>>("cs.nested", new {});',
+      '  }',
+      '  public Result Deep() {',
+      '    return Dispatch<Result<Dictionary<string, List<int?>>, Err>>("cs.deep", new {});',
+      '  }',
+      '  public (string, int?) TupleAndArray() {',
+      '    _ = Dispatch<Foo[]?>("cs.tuple", new {});',
+      '    return Dispatch<(string Key, int? Value)>("cs.tuple", new {});',
+      '  }',
+      '  public ClearRes ExprBody(string id) =>',
+      '    Dispatch<ClearRes>("cs.expr", new { id });',
+      '  public void DataCall() {',
+      '    var d = DispatchData("cs.data", new {});',
+      '  }',
+      '  public void UnusedWrap() {',
+      '    _ = Dispatch<Foo.Bar?>("cs.unused_wrap", new {});',
+      '  }',
+      '  public void Negatives(int Dispatch, int a, int b, int c) {',
+      '    // Dispatch<Foo>("neg.comment", new {});',
+      '    /* DispatchData("neg.comment"); */',
+      '    string literal = "DispatchData(\\"neg.const\\")";',
+      '    DispatchQueue("neg.queue");',
+      '    DispatchData_Helper("neg.helper");',
+      '    MyDispatch<Foo>("neg.prefix");',
+      '    if (Dispatch < a && b > (c)) Foo("neg.compare");',
+      '    if (Dispatch < a ? b : c > (c)) Foo("neg.ternary");',
+      '    var x = Dispatch<aaaaaaaaaaaaaaaaaaaaaaaaaaaa<bbbbbbbbbbbbbbbbbbbbbbbbbbbb; Foo("neg.unclosed");',
+      '  }',
+      '}',
+    ].join('\n'));
+    wf(root, 'windows/Views/MainPage.cs', [
+      'class MainPage {',
+      '  void Run(KernelAdapter k) {',
+      '    k.Simple();',
+      '    k.NullableNs();',
+      '    k.Nested();',
+      '    k.Deep();',
+      '    k.TupleAndArray();',
+      '    k.ExprBody("1");',
+      '    k.DataCall();',
+      '  }',
+      '}',
+    ].join('\n'));
+
+    // Sibling languages: Swift, Go, TS, Kotlin
+    wf(root, 'apple/Sources/Bridge.swift', 'final class Bridge { func go() { _ = dispatch(op: "sib.swift") } }\nfunc main(b: Bridge) { b.go() }\n');
+    wf(root, 'linux/internal/app/call.go', 'package app\nfunc callOp() { CallDispatch("sib.go") }\nfunc run() { callOp() }\n');
+    wf(root, 'web/src/client.ts', 'export function callOp() { return dispatch<string | null>("sib.ts"); }\nexport function run() { return callOp(); }\n');
+    wf(root, 'android/src/Bridge.kt', 'fun callOp() { dispatch<String>("sib.kt") }\nfun main() { callOp() }\n');
+
+    const cfg = loadSpinaConfig(root).config;
+    const t0 = Date.now();
+    const res = checkDispatchOps(root, cfg, { mode: 'dev' });
+    const elapsedMs = Date.now() - t0;
+    assert.ok(elapsedMs < 2000, `expected fast scan without ReDoS, took ${elapsedMs}ms`);
+    assert.equal(res.ok, true);
+
+    const win = res.platforms.windows;
+    assert.deepEqual(win.wrapped_ops, [
+      'cs.data',
+      'cs.deep',
+      'cs.expr',
+      'cs.nested',
+      'cs.nullable',
+      'cs.simple',
+      'cs.tuple',
+      'cs.unused_wrap',
+    ]);
+    assert.deepEqual(win.called_ops, [
+      'cs.data',
+      'cs.deep',
+      'cs.expr',
+      'cs.nested',
+      'cs.nullable',
+      'cs.simple',
+      'cs.tuple',
+    ]);
+    assert.deepEqual(win.wrapped_unused, ['cs.unused_wrap']);
+    assert.deepEqual(win.unwrapped, [
+      'neg.comment',
+      'neg.compare',
+      'neg.const',
+      'neg.helper',
+      'neg.prefix',
+      'neg.queue',
+      'neg.ternary',
+      'neg.unclosed',
+    ]);
+
+    assert.equal(res.platforms.macos.called_ratio, '1/1');
+    assert.equal(res.platforms.linux.called_ratio, '1/1');
+    assert.equal(res.platforms.web.called_ratio, '1/1');
+    assert.equal(res.platforms.android.called_ratio, '1/1');
+
+    // Strict/PR mode fails closed on the negative controls + wrapped_unused
+    const prRes = checkDispatchOps(root, cfg, { mode: 'pr' });
+    assert.equal(prRes.ok, false);
+    assert.match(prRes.errors.join('\n'), /windows.*wrapped=8\/16, called=7\/16/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('W5 (3): contracts/capabilities.json wires cleanly into INV_EVIDENCE_COVERAGE and rejects duplicate IDs with coverage.json', () => {
   const root = mkTmp();
   try {

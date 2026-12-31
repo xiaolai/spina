@@ -21,10 +21,23 @@ const DISPATCH_TOP_KEYS = new Set(['schema_version', 'strict', 'ops']);
 const DISPATCH_OP_KEYS = new Set(['op', 'namespace', 'owner', 'required_platforms', 'description']);
 const DISPATCH_OP_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/;
 const BRIDGE_FILE_RE = /(?:bridge|service|kernel|client|abi|interop|core)\.[a-z0-9]+$/i;
-const DISPATCH_CALL_RE = /\b(?:spina_kernel_dispatch|CallDispatch|Dispatch|dispatch)\s*\(/;
+const DISPATCH_GEN_ATOM = '[A-Za-z0-9_.,?\\[\\]()\\s*]';
+const DISPATCH_GEN_TOK = `(?:${DISPATCH_GEN_ATOM}|::|\\|(?!\\|))`;
+const DISPATCH_GEN_D1 = `<${DISPATCH_GEN_TOK}+>`;
+const DISPATCH_GEN_D2 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D1})+>`;
+const DISPATCH_GEN_D3 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D2})+>`;
+const DISPATCH_GEN_D4 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D3})+>`;
+const DISPATCH_CALL_RE = new RegExp(
+  `\\b(?:spina_kernel_dispatch|CallDispatch|DispatchData|Dispatch|dispatch)\\s*(?:(?:::)?\\s*${DISPATCH_GEN_D4})?\\s*\\(`,
+);
 const CSHARP_NON_METHOD_KEYWORDS = new Set([
   'if', 'for', 'foreach', 'while', 'switch', 'return', 'new', 'catch', 'using', 'throw', 'await', 'typeof', 'nameof', 'lock', 'when', 'where',
+  'public', 'private', 'internal', 'protected', 'static', 'async', 'override', 'virtual', 'sealed', 'extern', 'partial', 'unsafe', 'readonly',
 ]);
+const PARAM_LIST_PATTERN = '\\((?:[^;{}()]|\\([^;{}()]*\\))*\\)';
+const EXPR_BODY_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_PATTERN}\\s*(?:where\\b[^{]*)?(?::[^{=]+)?$`);
+const CSHARP_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_PATTERN}\\s*(?:where\\b[^{]*)?$`);
+const FALLBACK_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_PATTERN}\\s*(?::[^{=]+)?$`);
 const DECL_PREV_KW_RE = /\b(?:func|fun|class|struct|interface|enum|protocol|type|new|override|virtual|static|public|private|internal|protected|async|extern|export|function)\s*$/;
 
 function findExpressionBodyMethod(src, offset, lang) {
@@ -34,7 +47,7 @@ function findExpressionBodyMethod(src, offset, lang) {
   const arrowIdx = before.lastIndexOf('=>');
   if (arrowIdx < 0) return null;
   const sig = before.slice(0, arrowIdx).replace(/\s+/g, ' ').trim();
-  const m = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*(?:where\b[^{]*)?(?::[^{=]+)?$/.exec(sig);
+  const m = EXPR_BODY_SIG_RE.exec(sig);
   if (!m || CSHARP_NON_METHOD_KEYWORDS.has(m[1])) return null;
   const localIdx = before.slice(0, arrowIdx).lastIndexOf(m[1]);
   return { name: m[1], defOffset: localIdx >= 0 ? stmtStart + localIdx : stmtStart };
@@ -91,11 +104,11 @@ function findEnclosingFunction(src, offset, lang) {
   } else if (lang === 'rust') {
     name = tryMatchLast(/\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/);
   } else if (lang === 'csharp' || lang === 'c') {
-    const m = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*(?:where\b[^{]*)?$/.exec(sig);
+    const m = CSHARP_SIG_RE.exec(sig);
     if (m && !CSHARP_NON_METHOD_KEYWORDS.has(m[1])) name = m[1];
   } else {
     name = tryMatchLast(/\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/)
-      ?? tryMatchLast(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*(?::[^{=]+)?$/);
+      ?? tryMatchLast(FALLBACK_SIG_RE);
     if (name && CSHARP_NON_METHOD_KEYWORDS.has(name)) name = null;
   }
   if (!name) return null;
@@ -229,7 +242,8 @@ export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = n
       try {
         const pfAbs = assertNoSymlinkEscape(repoRoot, path.join(repoRoot, pfRel));
         const raw = ctx ? ctx.readText(pfAbs) : fs.readFileSync(pfAbs, 'utf8');
-        const { lang, stripped } = stripFileComments(pfRel, raw);
+        const { lang: rawLang, stripped } = stripFileComments(pfRel, raw);
+        const lang = /\.cs$/i.test(pfRel) ? 'csharp' : rawLang;
         const literals = findStringLiterals(stripped);
         const codeOnly = maskLiteralsPreserveOffsets(stripped, literals);
         const isBridge = BRIDGE_FILE_RE.test(path.posix.basename(pfRel)) || DISPATCH_CALL_RE.test(codeOnly);
