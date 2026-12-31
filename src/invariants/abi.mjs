@@ -387,8 +387,14 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
         const cargoArgs = spec.builder === 'cargo-xwin'
           ? ['xwin', 'build', '--release', '--target', spec.triple, '--message-format=json']
           : ['build', '--release', '--target', spec.triple, '--message-format=json'];
+        const buildEnv = { ...envRes.env };
+        if (plat === 'windows' && spec.triple.endsWith('-msvc')) {
+          const rfKey = `CARGO_TARGET_${spec.triple.toUpperCase().replace(/-/g, '_')}_RUSTFLAGS`;
+          const cur = buildEnv[rfKey] ?? '';
+          if (!cur.includes('+crt-static')) buildEnv[rfKey] = `${cur} -C target-feature=+crt-static`.trim();
+        }
         const stdout = execFileSync('cargo', cargoArgs, {
-          cwd: coreDir, env: envRes.env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000,
+          cwd: coreDir, env: buildEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000,
         });
         fs.copyFileSync(selectCargoCdylibFromJson(stdout, cargoToml, spec.ext), stageAbs);
       } else {
