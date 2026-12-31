@@ -88,6 +88,7 @@ export const PROOFS_KEYS = new Set([
 export const ABI_KEYS = new Set([
   'index_file',
   'platform_modes',
+  'platform_features',
 ]);
 export const RUNTIME_FLOORS_KEYS = new Set([
   'enabled',
@@ -126,6 +127,10 @@ export const ALLOWED_TARGET_OS = new Set(['darwin', 'linux', 'win32']);
 export const ALLOWED_RESULT_MODES = new Set(['exit', 'json']);
 export const TARGET_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const I18N_HELPER_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+export const CARGO_FEATURE_RE = /^(?:dep:)?[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:\??\/[A-Za-z0-9_][A-Za-z0-9_.+-]*)?$/;
+export const isForbiddenWasmHostFeature = (f) => (
+  f === 'host' || f === 'dep:host' || f.startsWith('host/') || f.startsWith('host?/') || f.endsWith('/host')
+);
 export const TOOL_PROBE_RE = /^[a-zA-Z0-9._+-]{1,32}$/;
 export const DOC_ONLY_CMD_RE = /\.(?:md|markdown|rst|txt)$/i;
 export const PATH_KEYS_SET = new Set([...PATH_KEYS, ...EXTRA_PATH_KEYS]);
@@ -200,6 +205,16 @@ export function collectUnknownKeys(raw) {
     } else {
       for (const k of Object.keys(pm)) {
         if (!ALL_SURFACES.includes(k)) unknown.push(`abi.platform_modes.${k}`);
+      }
+    }
+  }
+  if (Object.hasOwn(raw, 'abi') && raw.abi && typeof raw.abi === 'object' && !Array.isArray(raw.abi) && Object.hasOwn(raw.abi, 'platform_features')) {
+    const pf = raw.abi.platform_features;
+    if (!pf || typeof pf !== 'object' || Array.isArray(pf)) {
+      unknown.push('abi.platform_features (must be table)');
+    } else {
+      for (const k of Object.keys(pf)) {
+        if (!ALL_SURFACES.includes(k)) unknown.push(`abi.platform_features.${k}`);
       }
     }
   }

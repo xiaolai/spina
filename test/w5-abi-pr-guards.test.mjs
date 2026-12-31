@@ -27,7 +27,7 @@ import { runCheck } from '../src/invariants/check.mjs';
 import { runImpact } from '../src/proofs/impact.mjs';
 import { runGate } from '../src/proofs/gate.mjs';
 import { buildGateReceipt } from '../src/kernel/lifecycle.mjs';
-import { buildAbi, verifyAbi } from '../src/invariants/abi.mjs';
+import { buildAbi, buildCargoArgs, verifyAbi } from '../src/invariants/abi.mjs';
 import { peExportsMatch } from '../src/invariants/cell-matrix.mjs';
 import { compareVersions, checkRuntimeFloors } from '../src/invariants/runtime-floors.mjs';
 import { checkArchBoundaries } from '../src/invariants/arch-boundaries.mjs';
@@ -1104,6 +1104,111 @@ test('W5 (10): P00 regressions (C# Dispatch<T>/DispatchData, Swift do-block & do
     assert.equal(entry.status, 'unavailable');
     assert.equal(entry.reason, `host OS "${process.platform}" not in target os=[${foreignOs}]`);
     assert.doesNotMatch(entry.reason, /pwsh|ENOTDIR|tool probe/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R-01: [abi.platform_features] parsing, round-trip, Cargo --features forwarding, and wasm32+host hard rejection', () => {
+  const root = mkTmp('spina-r01-');
+  try {
+    assert.equal(initProject(root, { name: 'r01feat', platforms: ['macos', 'ios', 'web'] }).ok, true);
+    const tomlPath = path.join(root, 'spina.toml');
+    const baseToml = fs.readFileSync(tomlPath, 'utf8');
+
+    // Valid per-platform features (including empty array for web) + formatSpinaToml round-trip
+    fs.writeFileSync(
+      tomlPath,
+      baseToml + '\n[abi.platform_features]\nmacos = ["host", "extra", "host"]\nios = ["host"]\nweb = []\n',
+    );
+    const validCfg = loadSpinaConfig(root);
+    assert.equal(validCfg.ok, true, validCfg.errors.join('; '));
+    assert.deepEqual(validCfg.config.abi.platform_features, {
+      macos: ['host', 'extra'],
+      ios: ['host'],
+      web: [],
+    });
+    const formatted = formatSpinaToml(validCfg.config);
+    assert.match(formatted, /\[abi\.platform_features\]/);
+    assert.match(formatted, /macos = \["host", "extra"\]/);
+    assert.match(formatted, /ios = \["host"\]/);
+    assert.match(formatted, /web = \[\]/);
+
+    // Direct buildCargoArgs checks (including wasm32+host hard rejection)
+    assert.deepEqual(
+      buildCargoArgs({ triple: 'aarch64-apple-darwin', builder: 'cargo' }, ['host', 'extra', 'host']),
+      ['build', '--release', '--target', 'aarch64-apple-darwin', '--message-format=json', '--features', 'host,extra'],
+    );
+    assert.deepEqual(
+      buildCargoArgs({ triple: 'aarch64-pc-windows-msvc', builder: 'cargo-xwin' }, ['host']),
+      ['xwin', 'build', '--release', '--target', 'aarch64-pc-windows-msvc', '--message-format=json', '--features', 'host'],
+    );
+    assert.deepEqual(
+      buildCargoArgs({ triple: 'wasm32-unknown-unknown', builder: 'cargo' }, ['extra']),
+      ['build', '--release', '--target', 'wasm32-unknown-unknown', '--message-format=json', '--features', 'extra'],
+    );
+    assert.deepEqual(
+      buildCargoArgs({ triple: 'wasm32-unknown-unknown', builder: 'cargo' }, []),
+      ['build', '--release', '--target', 'wasm32-unknown-unknown', '--message-format=json'],
+    );
+    for (const bad of [['host'], ['dep:host'], ['crate/host'], ['host/sub'], ['host?/sub']]) {
+      assert.throws(
+        () => buildCargoArgs({ triple: 'wasm32-unknown-unknown', builder: 'cargo' }, bad),
+        /forbids "host" feature on target wasm32-unknown-unknown/,
+      );
+    }
+
+    // Config validation rejects wasm32+host, invalid feature strings, non-array, disabled platform, unknown surface
+    for (const [snippet, pattern] of [
+      ['\n[abi.platform_features]\nweb = ["host"]\n', /web forbids feature "host"/],
+      ['\n[abi.platform_features]\nweb = ["dep:host"]\n', /web forbids feature "host"/],
+      ['\n[abi.platform_features]\nweb = ["sub/host"]\n', /web forbids feature "host"/],
+      ['\n[abi.platform_features]\nmacos = "host"\n', /must be an array/],
+      ['\n[abi.platform_features]\nmacos = ["host,extra"]\n', /valid Cargo feature/],
+      ['\n[abi.platform_features]\nmacos = ["--all-features"]\n', /valid Cargo feature/],
+      ['\n[abi.platform_features]\nandroid = ["host"]\n', /not enabled in platforms/],
+      ['\n[abi.platform_features]\nbogus = ["host"]\n', /abi\.platform_features\.bogus/],
+    ]) {
+      fs.writeFileSync(tomlPath, baseToml + snippet);
+      const badCfg = loadSpinaConfig(root);
+      assert.equal(badCfg.ok, false, `expected failure for ${snippet}`);
+      assert.match(badCfg.errors.join('\n'), pattern);
+    }
+
+    // buildAbi fails closed when features are set without Cargo.toml
+    fs.writeFileSync(tomlPath, baseToml + '\n[abi.platform_features]\nmacos = ["host"]\n');
+    const noCargo = buildAbi(root, { platforms: ['macos'] });
+    if (process.platform === 'darwin') {
+      assert.equal(noCargo.ok, false);
+      assert.match(noCargo.errors.join('\n'), /requires Cargo\.toml/);
+    }
+
+    // Real Cargo cdylib build proves --features host is forwarded on macos and absent on web
+    const hostPlat = process.platform === 'darwin' ? 'macos' : (process.platform === 'linux' ? 'linux' : null);
+    if (hostPlat) {
+      const cDir = path.join(root, 'featcargo');
+      assert.equal(initProject(cDir, { name: 'featcargo', platforms: [hostPlat, 'web'] }).ok, true);
+      const cToml = path.join(cDir, 'spina.toml');
+      fs.appendFileSync(cToml, `\n[abi.platform_features]\n${hostPlat} = ["host"]\nweb = ["extra"]\n`);
+      wf(
+        cDir,
+        'core/Cargo.toml',
+        '[package]\nname = "featcargo_core"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\ncrate-type = ["cdylib"]\n\n[features]\ndefault = []\nhost = []\nextra = []\n',
+      );
+      const libRsPath = path.join(cDir, 'core/src/lib.rs');
+      fs.appendFileSync(
+        libRsPath,
+        '\n#[cfg(feature = "host")]\n#[used]\nstatic SPINA_HOST_MARKER: [u8; 16] = *b"host.vm.snapshot";\n#[cfg(feature = "extra")]\n#[used]\nstatic SPINA_EXTRA_MARKER: [u8; 16] = *b"spina.extra.feat";\n',
+      );
+      const res = buildAbi(cDir, { platforms: [hostPlat, 'web'] });
+      assert.equal(res.ok, true, res.errors.join('\n'));
+      const hostExt = hostPlat === 'macos' ? 'dylib' : 'so';
+      const hostBuf = fs.readFileSync(path.join(cDir, `generated/artifacts/${hostPlat}.${hostExt}`));
+      const webBuf = fs.readFileSync(path.join(cDir, 'generated/artifacts/web.wasm'));
+      assert.equal(hostBuf.includes(Buffer.from('host.vm.snapshot')), true);
+      assert.equal(webBuf.includes(Buffer.from('host.vm.snapshot')), false);
+      assert.equal(webBuf.includes(Buffer.from('spina.extra.feat')), true);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

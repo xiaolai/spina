@@ -19,6 +19,7 @@ import {
   resolvePaths,
 } from '../kernel/constants.mjs';
 import { loadSpinaConfig } from '../kernel/config.mjs';
+import { isForbiddenWasmHostFeature } from '../kernel/config-keys.mjs';
 import { probeLocalRustTargets, verifyPlatformAbiRecord } from './cell-matrix.mjs';
 import { assertNoSymlinkEscape, checkAbiManifestFreshness, classifyContractDomain, hashContractsDir, inventoryRepo, sha256File } from '../kernel/hash.mjs';
 import { hashAbiSurface } from '../kernel/hash-abi.mjs';
@@ -311,6 +312,23 @@ function checkDestinationOwnership(plat, outRel, outAbs, prevManifest) {
   return { exists: true };
 }
 
+/** Build deterministic Cargo CLI args for a platform ABI build, hard-rejecting `host` on wasm32. */
+export function buildCargoArgs(spec, platFeatures = []) {
+  const feats = Array.isArray(platFeatures)
+    ? [...new Set(platFeatures.filter((f) => typeof f === 'string' && f.trim() !== ''))]
+    : [];
+  if (spec?.triple === 'wasm32-unknown-unknown' && feats.some(isForbiddenWasmHostFeature)) {
+    throw new Error('abi build forbids "host" feature on target wasm32-unknown-unknown');
+  }
+  const args = spec?.builder === 'cargo-xwin'
+    ? ['xwin', 'build', '--release', '--target', spec.triple, '--message-format=json']
+    : ['build', '--release', '--target', spec.triple, '--message-format=json'];
+  if (feats.length > 0) {
+    args.push('--features', feats.join(','));
+  }
+  return args;
+}
+
 export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexPath = null, configPath = null } = {}) {
   const cfgRes = loadSpinaConfig(repoRoot, { configPath });
   if (!cfgRes.ok) return { ok: false, errors: cfgRes.errors };
@@ -367,6 +385,15 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
     }
     const spec = targetSpecForPlatform(plat, installedTargets, hasBin);
     if (!spec || !spec.triple) { unprovisioned.push({ platform: plat, reason: `no local cdylib toolchain for ${plat} on ${process.platform}` }); continue; }
+    const platFeatures = Array.isArray(config?.abi?.platform_features?.[plat]) ? config.abi.platform_features[plat] : [];
+    if (spec.triple === 'wasm32-unknown-unknown' && platFeatures.some(isForbiddenWasmHostFeature)) {
+      errors.push(`abi build forbids "host" feature on target wasm32-unknown-unknown (${plat})`);
+      continue;
+    }
+    if (platFeatures.length > 0 && !useCargo) {
+      errors.push(`abi.platform_features.${plat} requires Cargo.toml`);
+      continue;
+    }
     if (spec.builder === 'cargo-xwin' && !useCargo) { unprovisioned.push({ platform: plat, reason: `cargo-xwin requires Cargo.toml for ${plat}` }); continue; }
     if (!hasRustc || ((useCargo || spec.builder === 'cargo-xwin') && !hasCargo)) { unprovisioned.push({ platform: plat, reason: useCargo ? 'cargo/rustc not installed' : 'rustc not installed' }); continue; }
     if (!rustProbe.ok) { errors.push(`abi target discovery failed for ${plat} (${spec.triple}): ${rustProbe.error}`); continue; }
@@ -384,9 +411,7 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
       if (own.error) { errors.push(own.error); continue; }
       fs.mkdirSync(path.dirname(stageAbs), { recursive: true });
       if (useCargo) {
-        const cargoArgs = spec.builder === 'cargo-xwin'
-          ? ['xwin', 'build', '--release', '--target', spec.triple, '--message-format=json']
-          : ['build', '--release', '--target', spec.triple, '--message-format=json'];
+        const cargoArgs = buildCargoArgs(spec, platFeatures);
         const buildEnv = { ...envRes.env };
         if (plat === 'windows' && spec.triple.endsWith('-msvc')) {
           const rfKey = `CARGO_TARGET_${spec.triple.toUpperCase().replace(/-/g, '_')}_RUSTFLAGS`;

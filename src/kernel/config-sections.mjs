@@ -25,7 +25,7 @@ import {
   SLA_TIER_DEFAULTS,
 } from './constants.mjs';
 import { classifyContractDomain } from './hash.mjs';
-import { DOC_ONLY_CMD_RE, TARGET_ID_RE } from './config-keys.mjs';
+import { CARGO_FEATURE_RE, DOC_ONLY_CMD_RE, TARGET_ID_RE, isForbiddenWasmHostFeature } from './config-keys.mjs';
 import { enumIdx, expandDefaultBridge, expandDefaultMacosTcc, validateConfigModel } from './config.mjs';
 
 export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw, archetype, archetypeStr, cLow, contracts, contractsDir, core, errors, governanceRaw, guards, hasAbiSec, hasContractsPath, hasGovernanceSec, hasJournalSec, hasLockFilePath, hasModalitySec, hasOwnershipSec, hasPrSec, hasProofsSec, hasRuntimeFloorsSec, hasSlaSec, hasUiSpecSec, isSafeRepoRelPath, journalRaw, lockFile, modalityRaw, ownershipRaw, platforms, prRaw, proofsRaw, raw, resolvedPaths, runtimeFloorsRaw, slaRaw, uiSpecRaw, unknownKeys, validateSafePathList }) {
@@ -204,6 +204,7 @@ export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw,
   const resolvedAbi = {
     index_file: null,
     platform_modes: {},
+    platform_features: {},
   };
   if (hasAbiSec) {
     if (Object.hasOwn(abiRaw, 'index_file')) {
@@ -237,6 +238,25 @@ export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw,
           continue;
         }
         resolvedAbi.platform_modes[plat] = modeVal;
+      }
+    }
+    if (Object.hasOwn(abiRaw, 'platform_features') && abiRaw.platform_features && typeof abiRaw.platform_features === 'object' && !Array.isArray(abiRaw.platform_features)) {
+      for (const [plat, featVal] of Object.entries(abiRaw.platform_features)) {
+        if (!ALL_SURFACES.includes(plat)) continue;
+        if (!platforms.includes(plat)) {
+          errors.push(`abi.platform_features.${plat} targets platform "${plat}" which is not enabled in platforms`);
+          continue;
+        }
+        if (!Array.isArray(featVal) || !featVal.every((f) => typeof f === 'string' && CARGO_FEATURE_RE.test(f))) {
+          errors.push(`Invalid abi.platform_features.${plat}: must be an array of valid Cargo feature names`);
+          continue;
+        }
+        const feats = [...new Set(featVal)];
+        if (plat === 'web' && feats.some(isForbiddenWasmHostFeature)) {
+          errors.push('abi.platform_features.web forbids feature "host" (not allowed on wasm32-unknown-unknown)');
+          continue;
+        }
+        resolvedAbi.platform_features[plat] = feats;
       }
     }
   }

@@ -610,7 +610,7 @@ export function formatSpinaToml(config) {
     if (typeof pf.max_file_bytes === 'number' && pf.max_file_bytes !== 32768) lines.push(`max_file_bytes = ${pf.max_file_bytes}`);
     if (pf.receipts_file && pf.receipts_file !== defReceipts) lines.push(`receipts_file = ${JSON.stringify(pf.receipts_file)}`);
   }
-  if ((config._hasAbiSec || config.abi?.index_file || Object.keys(config.abi?.platform_modes ?? {}).length > 0) && config.abi && typeof config.abi === 'object') {
+  if ((config._hasAbiSec || config.abi?.index_file || Object.keys(config.abi?.platform_modes ?? {}).length > 0 || Object.keys(config.abi?.platform_features ?? {}).length > 0) && config.abi && typeof config.abi === 'object') {
     lines.push('');
     lines.push('[abi]');
     if (config.abi.index_file) lines.push(`index_file = ${JSON.stringify(config.abi.index_file)}`);
@@ -619,6 +619,12 @@ export function formatSpinaToml(config) {
       lines.push('');
       lines.push('[abi.platform_modes]');
       for (const pl of pmKeys) lines.push(`${pl} = ${JSON.stringify(config.abi.platform_modes[pl])}`);
+    }
+    const pfKeys = ALL_SURFACES.filter((pl) => Object.hasOwn(config.abi.platform_features ?? {}, pl));
+    if (pfKeys.length > 0) {
+      lines.push('');
+      lines.push('[abi.platform_features]');
+      for (const pl of pfKeys) lines.push(`${pl} = [${config.abi.platform_features[pl].map((f) => JSON.stringify(f)).join(', ')}]`);
     }
   }
   if ((config._hasRuntimeFloorsSec || typeof config.runtime_floors?.enabled === 'boolean') && config.runtime_floors && typeof config.runtime_floors === 'object') {
