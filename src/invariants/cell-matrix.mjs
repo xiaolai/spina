@@ -314,6 +314,60 @@ export function wasmExportsMatch(buf, expectedSyms) {
   });
 }
 
+export function peExportsMatch(buf, expectedSyms) {
+  if (!buf || buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
+  const peOff = buf.readUInt32LE(60);
+  if (peOff + 24 > buf.length || buf.readUInt32BE(peOff) !== 0x50450000) return false;
+  const numSections = buf.readUInt16LE(peOff + 6);
+  const sizeOfOpt = buf.readUInt16LE(peOff + 20);
+  const optOff = peOff + 24;
+  if (sizeOfOpt < 2 || optOff + sizeOfOpt > buf.length) return false;
+  const optMagic = buf.readUInt16LE(optOff);
+  const ddRel = optMagic === 0x10b ? 96 : optMagic === 0x20b ? 112 : -1;
+  if (ddRel < 0 || sizeOfOpt < ddRel + 8) return false;
+  const ddOff = optOff + ddRel;
+  if (buf.readUInt32LE(ddOff - 4) < 1) return false;
+  const exportRva = buf.readUInt32LE(ddOff);
+  const exportSize = buf.readUInt32LE(ddOff + 4);
+  if (exportRva === 0 || exportSize < 40) return false;
+  const secOff = optOff + sizeOfOpt;
+  if (secOff + numSections * 40 > buf.length) return false;
+  const rvaToOff = (rva) => {
+    for (let i = 0; i < numSections; i++) {
+      const s = secOff + i * 40;
+      const vSize = buf.readUInt32LE(s + 8);
+      const vAddr = buf.readUInt32LE(s + 12);
+      const rawSize = buf.readUInt32LE(s + 16);
+      const rawPtr = buf.readUInt32LE(s + 20);
+      if (rawPtr > buf.length || rawSize > buf.length - rawPtr) continue;
+      const limit = vSize > 0 ? Math.min(vSize, rawSize) : rawSize;
+      if (rva >= vAddr && rva - vAddr < limit) return rawPtr + (rva - vAddr);
+    }
+    return null;
+  };
+  const expDirOff = rvaToOff(exportRva);
+  if (expDirOff === null || expDirOff + 40 > buf.length) return false;
+  const numNames = buf.readUInt32LE(expDirOff + 24);
+  const namesRva = buf.readUInt32LE(expDirOff + 32);
+  if (expectedSyms.length === 0) return true;
+  if (numNames === 0 || numNames > Math.floor(buf.length / 4)) return false;
+  const namesOff = rvaToOff(namesRva);
+  if (namesOff === null || namesOff + numNames * 4 > buf.length) return false;
+  const names = new Set();
+  for (let i = 0; i < numNames; i++) {
+    const nameOff = rvaToOff(buf.readUInt32LE(namesOff + i * 4));
+    if (nameOff === null) return false;
+    let end = nameOff;
+    while (end < buf.length && buf[end] !== 0) {
+      if (buf[end] > 0x7f) return false;
+      end++;
+    }
+    if (end >= buf.length) return false;
+    names.add(buf.subarray(nameOff, end).toString('ascii'));
+  }
+  return expectedSyms.every((s) => names.has(s));
+}
+
 function parseDefinedNmSymbols(out) {
   const syms = new Set();
   for (const line of out.split(/\r?\n/)) {
@@ -352,7 +406,7 @@ export function verifyPlatformAbiRecord(repoRoot, platform, rec, seenDigests, { 
   const buf = fs.readFileSync(safe);
   if (!matchesPlatformFormat(platform, buf)) return null;
   const isWasm = platform === 'web';
-  const okSyms = isWasm ? wasmExportsMatch(buf, CABI_BYTES_SYMBOLS) : exportedSymbolsMatch(safe, CABI_BYTES_SYMBOLS);
+  const okSyms = isWasm ? wasmExportsMatch(buf, CABI_BYTES_SYMBOLS) : platform === 'windows' ? peExportsMatch(buf, CABI_BYTES_SYMBOLS) : exportedSymbolsMatch(safe, CABI_BYTES_SYMBOLS);
   if (!okSyms) return null;
   seenDigests.add(rec.artifact_sha256);
   return [...CABI_BYTES_SYMBOLS];

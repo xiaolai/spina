@@ -361,6 +361,12 @@ export function runEvidence(repoRoot, config, {
       continue;
     }
 
+    // Skip foreign-OS tool probes (e.g., pwsh on macOS) when no imported receipt is being checked.
+    if (!hasImportedFile && Array.isArray(tCfg.os) && tCfg.os.length > 0 && !tCfg.os.includes(process.platform)) {
+      recordEntry('unavailable', `host OS "${process.platform}" not in target os=[${tCfg.os.join(',')}]`, { abiDigest: abiState.digest });
+      continue;
+    }
+
     const probeRes = probeToolVersions(tCfg.tool_probes);
     const targetEnv = probeRes.ok
       ? {

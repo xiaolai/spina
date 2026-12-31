@@ -28,7 +28,7 @@ const DISPATCH_GEN_D2 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D1})+>`;
 const DISPATCH_GEN_D3 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D2})+>`;
 const DISPATCH_GEN_D4 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D3})+>`;
 const DISPATCH_CALL_RE = new RegExp(
-  `\\b(?:spina_kernel_dispatch|CallDispatch|DispatchData|Dispatch|dispatch)\\s*(?:(?:::)?\\s*${DISPATCH_GEN_D4})?\\s*\\(`,
+  `\\b(?:spina_kernel_dispatch|CallDispatch|Dispatch(?:Data|EnvelopeJson)?|dispatch)\\s*(?:(?:::)?\\s*${DISPATCH_GEN_D4})?\\s*\\(`,
 );
 const CSHARP_NON_METHOD_KEYWORDS = new Set([
   'if', 'for', 'foreach', 'while', 'switch', 'return', 'new', 'catch', 'using', 'throw', 'await', 'typeof', 'nameof', 'lock', 'when', 'where',
@@ -36,7 +36,7 @@ const CSHARP_NON_METHOD_KEYWORDS = new Set([
 ]);
 const PARAM_LIST_PATTERN = '\\((?:[^;{}()]|\\([^;{}()]*\\))*\\)';
 const EXPR_BODY_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_PATTERN}\\s*(?:where\\b[^{]*)?(?::[^{=]+)?$`);
-const CSHARP_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_PATTERN}\\s*(?:where\\b[^{]*)?$`);
+const CSHARP_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>()]+>)?\\s*${PARAM_LIST_PATTERN}\\s*(?:where\\b[^{]*)?$`);
 const FALLBACK_SIG_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*${PARAM_LIST_PATTERN}\\s*(?::[^{=]+)?$`);
 const DECL_PREV_KW_RE = /\b(?:func|fun|class|struct|interface|enum|protocol|type|new|override|virtual|static|public|private|internal|protected|async|extern|export|function)\s*$/;
 
@@ -60,23 +60,7 @@ function literalInDispatchCall(codeOnly, lit) {
   return DISPATCH_CALL_RE.test(callPrefix);
 }
 
-/** Find the nearest enclosing named function/method definition around `offset` using brace depth. */
-function findEnclosingFunction(src, offset, lang) {
-  const exprFn = findExpressionBodyMethod(src, offset, lang);
-  if (exprFn) return exprFn;
-  const before = src.slice(0, offset);
-  let depth = 0;
-  let openBraceIdx = -1;
-  // Walk backward to locate the innermost unmatched '{'.
-  for (let i = before.length - 1; i >= 0; i--) {
-    const c = before[i];
-    if (c === '}') depth++;
-    else if (c === '{') {
-      if (depth === 0) { openBraceIdx = i; break; }
-      depth--;
-    }
-  }
-  if (openBraceIdx < 0) return null;
+function matchBraceHeader(before, openBraceIdx, lang) {
   let headerStart = Math.max(0, openBraceIdx - 600);
   // Stop at the end of any prior statement/block so previous methods never bleed into this signature.
   const prevClose = Math.max(before.lastIndexOf('}', openBraceIdx - 1), before.lastIndexOf(';', openBraceIdx - 1), before.lastIndexOf('{', openBraceIdx - 1));
@@ -118,8 +102,31 @@ function findEnclosingFunction(src, offset, lang) {
   return { name, defOffset: absIdx };
 }
 
+/** Find the nearest enclosing named function/method definition around `offset` using brace depth. */
+function findEnclosingFunction(src, offset, lang) {
+  const exprFn = findExpressionBodyMethod(src, offset, lang);
+  if (exprFn) return exprFn;
+  const before = src.slice(0, offset);
+  let depth = 0;
+  // Walk outward through all unmatched enclosing '{' blocks (e.g., Swift `do`, C# `lock`, Go `if`).
+  for (let i = before.length - 1; i >= 0; i--) {
+    const c = before[i];
+    if (c === '}') depth++;
+    else if (c === '{') {
+      if (depth === 0) {
+        const fn = matchBraceHeader(before, i, lang);
+        if (fn) return fn;
+      } else {
+        depth--;
+      }
+    }
+  }
+  return null;
+}
+
 function hasExternalCallToMethod(methodName, defFile, defOffset, parsedFiles) {
-  const rx = new RegExp(`\\b${escapeRe(methodName)}\\s*\\(`, 'g');
+  const esc = escapeRe(methodName);
+  const rx = new RegExp(`(?:\\b${esc}\\s*(?:<[^>()]+>)?\\s*\\(|\\.${esc}\\b)`, 'g');
   for (const pf of parsedFiles) {
     rx.lastIndex = 0;
     let m;
@@ -246,7 +253,7 @@ export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = n
         const lang = /\.cs$/i.test(pfRel) ? 'csharp' : rawLang;
         const literals = findStringLiterals(stripped);
         const codeOnly = maskLiteralsPreserveOffsets(stripped, literals);
-        const isBridge = BRIDGE_FILE_RE.test(path.posix.basename(pfRel)) || DISPATCH_CALL_RE.test(codeOnly);
+        const isBridge = BRIDGE_FILE_RE.test(path.posix.basename(pfRel)) || /\bspina_kernel_dispatch\s*\(/.test(codeOnly);
         parsedFiles.push({ rel: pfRel, lang, stripped, codeOnly, literals, isBridge });
       } catch (err) {
         errors.push(`INV_DISPATCH_OPS_PARITY: failed reading "${pfRel}": ${err.message}`);

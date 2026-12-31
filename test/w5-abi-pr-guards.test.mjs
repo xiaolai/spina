@@ -28,9 +28,11 @@ import { runImpact } from '../src/proofs/impact.mjs';
 import { runGate } from '../src/proofs/gate.mjs';
 import { buildGateReceipt } from '../src/kernel/lifecycle.mjs';
 import { buildAbi, verifyAbi } from '../src/invariants/abi.mjs';
+import { peExportsMatch } from '../src/invariants/cell-matrix.mjs';
 import { compareVersions, checkRuntimeFloors } from '../src/invariants/runtime-floors.mjs';
 import { checkArchBoundaries } from '../src/invariants/arch-boundaries.mjs';
 import { checkDispatchOps } from '../src/invariants/dispatch-ops.mjs';
+import { runEvidence } from '../src/proofs/evidence.mjs';
 
 
 function mkTmp(prefix = 'spina-w5-') {
@@ -918,6 +920,187 @@ test('W5 (9): Round 2 audit regressions (case-insensitive abi.json, matrix stric
     const c2 = commitAll(root, 'daemon edit');
     const impDaemon = runImpact(root, { base: c1, head: c2 });
     assert.ok(impDaemon.required_invariants.includes('INV_ARCH_BOUNDARIES'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function buildSyntheticPe32Plus(exportNames) {
+  const peOff = 0x40;
+  const optOff = peOff + 24;
+  const sizeOfOpt = 0xf0;
+  const secOff = optOff + sizeOfOpt;
+  const edataRva = 0x1000;
+  const edataOff = 0x200;
+  const expDirSize = 40;
+  const namesTableOff = edataOff + expDirSize;
+  const stringsOff = namesTableOff + exportNames.length * 4;
+  let totalStrBytes = 0;
+  const encoded = exportNames.map((name) => {
+    const b = Buffer.from(`${name}\0`, 'ascii');
+    totalStrBytes += b.length;
+    return b;
+  });
+  const edataSize = expDirSize + exportNames.length * 4 + totalStrBytes;
+  const buf = Buffer.alloc(edataOff + edataSize, 0);
+  // DOS header
+  buf[0] = 0x4d;
+  buf[1] = 0x5a;
+  buf.writeUInt32LE(peOff, 60);
+  // PE signature + COFF header
+  buf.writeUInt32BE(0x50450000, peOff);
+  buf.writeUInt16LE(0x8664, peOff + 4); // AMD64
+  buf.writeUInt16LE(1, peOff + 6); // NumberOfSections
+  buf.writeUInt16LE(sizeOfOpt, peOff + 20);
+  buf.writeUInt16LE(0x2022, peOff + 22); // IMAGE_FILE_DLL | IMAGE_FILE_EXECUTABLE_IMAGE
+  // Optional Header PE32+
+  buf.writeUInt16LE(0x20b, optOff);
+  buf.writeUInt32LE(16, optOff + 108); // NumberOfRvaAndSizes
+  buf.writeUInt32LE(edataRva, optOff + 112); // Export Table RVA
+  buf.writeUInt32LE(edataSize, optOff + 116); // Export Table Size
+  // .edata section header
+  buf.write('.edata', secOff, 'ascii');
+  buf.writeUInt32LE(edataSize, secOff + 8); // VirtualSize
+  buf.writeUInt32LE(edataRva, secOff + 12); // VirtualAddress
+  buf.writeUInt32LE(edataSize, secOff + 16); // SizeOfRawData
+  buf.writeUInt32LE(edataOff, secOff + 20); // PointerToRawData
+  // IMAGE_EXPORT_DIRECTORY
+  buf.writeUInt32LE(exportNames.length, edataOff + 20); // NumberOfFunctions
+  buf.writeUInt32LE(exportNames.length, edataOff + 24); // NumberOfNames
+  buf.writeUInt32LE(edataRva + (namesTableOff - edataOff), edataOff + 32); // AddressOfNames
+  // AddressOfNames RVAs + null-terminated ASCII strings
+  let cursor = stringsOff;
+  for (let i = 0; i < encoded.length; i++) {
+    buf.writeUInt32LE(edataRva + (cursor - edataOff), namesTableOff + i * 4);
+    encoded[i].copy(buf, cursor);
+    cursor += encoded[i].length;
+  }
+  return buf;
+}
+
+test('W5 (10): P00 regressions (C# Dispatch<T>/DispatchData, Swift do-block & domain caller, Go method value, peExportsMatch, foreign-OS tool_probes)', () => {
+  // (d) Synthetic PE32+ export table parsing (positive + missing-symbol/malformed negative controls)
+  const peFull = buildSyntheticPe32Plus(CABI_BYTES_SYMBOLS);
+  assert.equal(peExportsMatch(peFull, CABI_BYTES_SYMBOLS), true);
+  const peMissingOne = buildSyntheticPe32Plus(CABI_BYTES_SYMBOLS.slice(0, -1));
+  assert.equal(peExportsMatch(peMissingOne, CABI_BYTES_SYMBOLS), false);
+  assert.equal(peExportsMatch(Buffer.alloc(32), CABI_BYTES_SYMBOLS), false);
+
+  const root = mkTmp();
+  try {
+    assert.equal(initProject(root, { name: 'w5p00', platforms: ['macos', 'windows', 'linux'] }).ok, true);
+    wf(root, 'contracts/dispatch_ops.json', JSON.stringify({
+      schema_version: 1,
+      strict: true,
+      ops: [
+        { op: 'catalog.fetch', namespace: 'catalog', owner: 'core', required_platforms: ['windows'] },
+        { op: 'ratings.blob', namespace: 'ratings', owner: 'core', required_platforms: ['windows'] },
+        { op: 'podcast.parse', namespace: 'podcast', owner: 'core', required_platforms: ['macos'] },
+        { op: 'subtitle.parse', namespace: 'subtitle', owner: 'core', required_platforms: ['macos'] },
+        { op: 'podcast.parse_xiaoyuzhou_html', namespace: 'podcast', owner: 'core', required_platforms: ['linux'] },
+      ],
+    }, null, 2));
+
+    // (a) C# generic Dispatch<T>( and DispatchData( inside lock (...) { ... }
+    wf(root, 'windows/Services/CoreKernelService.cs', [
+      'public class CoreKernelService {',
+      '  private readonly object _gate = new();',
+      '  public T FetchCatalog<T>() {',
+      '    lock (_gate) {',
+      '      return Dispatch<T>("catalog.fetch");',
+      '    }',
+      '  }',
+      '  public byte[] GetRatingsBlob() {',
+      '    lock (_gate) {',
+      '      return DispatchData("ratings.blob");',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'));
+    wf(root, 'windows/Views/MainPage.cs', [
+      'class MainPage {',
+      '  void Load(CoreKernelService k) { _ = k.FetchCatalog<string>(); _ = k.GetRatingsBlob(); }',
+      '}',
+    ].join('\n'));
+
+    // (b) Swift `do { try bridge.dispatch(...) }` inside a func in both bridge & non-bridge domain caller
+    wf(root, 'apple/Sources/CoreBridge.swift', [
+      'public final class CoreBridge {',
+      '  public func parseSubtitle(_ s: String) throws -> String {',
+      '    do {',
+      '      return try spina_kernel_dispatch("subtitle.parse")',
+      '    } catch {',
+      '      throw error',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'));
+    wf(root, 'apple/Sources/PodcastFeedParser.swift', [
+      'final class PodcastFeedParser {',
+      '  func parse(_ bridge: CoreBridge) throws {',
+      '    do {',
+      '      _ = try bridge.dispatch("podcast.parse")',
+      '    } catch {}',
+      '    _ = try bridge.parseSubtitle("srt")',
+      '  }',
+      '}',
+    ].join('\n'));
+
+    // (c) Go method-value reference `s.kernel.ParseXiaoyuzhouHTML` with `if` block around Dispatch
+    wf(root, 'linux/internal/coreabi/kernel.go', [
+      'package coreabi',
+      'func (k *Kernel) ParseXiaoyuzhouHTML() {',
+      '  if k != nil {',
+      '    k.Dispatch("podcast.parse_xiaoyuzhou_html")',
+      '  }',
+      '}',
+    ].join('\n'));
+    wf(root, 'linux/internal/podcasts/handler.go', [
+      'package podcasts',
+      'func Handler(s *Server) any {',
+      '  return s.kernel.ParseXiaoyuzhouHTML',
+      '}',
+    ].join('\n'));
+
+    const cfg = loadSpinaConfig(root).config;
+    const opsRes = checkDispatchOps(root, cfg, { mode: 'pr' });
+    assert.equal(opsRes.ok, true, opsRes.errors.join('\n'));
+    assert.equal(opsRes.platforms.windows.called_ratio, '2/2');
+    assert.equal(opsRes.platforms.macos.called_ratio, '2/2');
+    assert.equal(opsRes.platforms.linux.called_ratio, '1/1');
+
+    // (e) Foreign-OS evidence target returns clean host OS unavailable reason without running foreign tool_probes
+    const foreignOs = process.platform === 'win32' ? 'darwin' : 'win32';
+    const tomlPath = path.join(root, 'spina.toml');
+    fs.appendFileSync(tomlPath, [
+      '',
+      '[evidence_targets.win-ps-smoke]',
+      'command = "pwsh -NoProfile -Command exit 0"',
+      'platform = "windows"',
+      'scope = "fixture"',
+      `os = ["${foreignOs}"]`,
+      'tool_probes = ["pwsh"]',
+      '',
+    ].join('\n'));
+    wf(root, 'contracts/coverage.json', JSON.stringify({
+      schema_version: 1,
+      strict: false,
+      capabilities: [{
+        id: 'cap.win.smoke',
+        required: true,
+        implemented: true,
+        evidence_level: 'fixture',
+        scopes: [{ platform: 'windows', supported: true, targets: ['win-ps-smoke'] }],
+      }],
+    }, null, 2));
+    assert.equal(runGen(root).ok, true);
+    const evCfg = loadSpinaConfig(root).config;
+    const evRes = runEvidence(root, evCfg, { mode: 'dev', execute: false });
+    const entry = evRes.entries.find((e) => e.target_id === 'win-ps-smoke');
+    assert.ok(entry);
+    assert.equal(entry.status, 'unavailable');
+    assert.equal(entry.reason, `host OS "${process.platform}" not in target os=[${foreignOs}]`);
+    assert.doesNotMatch(entry.reason, /pwsh|ENOTDIR|tool probe/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -202,14 +202,25 @@ export function loadAndVerifyAbiIndex(repoRoot, config, indexRel) {
 function hostRustTarget() {
   if (process.platform === 'darwin') return process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
   if (process.platform === 'linux') return process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu';
+  if (process.platform === 'win32') return process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
   return null;
 }
 
-function targetSpecForPlatform(platform) {
-  if (platform === 'macos' && process.platform === 'darwin') return { triple: hostRustTarget(), ext: 'dylib', sdk: 'macosx' };
-  if (platform === 'ios' && process.platform === 'darwin') return { triple: 'aarch64-apple-ios', ext: 'dylib', sdk: 'iphoneos' };
-  if (platform === 'web') return { triple: 'wasm32-unknown-unknown', ext: 'wasm', sdk: null };
-  if (platform === 'linux' && process.platform === 'linux') return { triple: hostRustTarget(), ext: 'so', sdk: null };
+function targetSpecForPlatform(platform, installedTargets = new Set(), hasBin = () => false) {
+  if (platform === 'macos' && process.platform === 'darwin') return { triple: hostRustTarget(), ext: 'dylib', sdk: 'macosx', builder: 'cargo' };
+  if (platform === 'ios' && process.platform === 'darwin') return { triple: 'aarch64-apple-ios', ext: 'dylib', sdk: 'iphoneos', builder: 'cargo' };
+  if (platform === 'web') return { triple: 'wasm32-unknown-unknown', ext: 'wasm', sdk: null, builder: 'cargo' };
+  if (platform === 'linux' && process.platform === 'linux') return { triple: hostRustTarget(), ext: 'so', sdk: null, builder: 'cargo' };
+  if (platform === 'windows') {
+    if (process.platform === 'win32') return { triple: hostRustTarget(), ext: 'dll', sdk: null, builder: 'cargo' };
+    if ((process.platform === 'darwin' || process.platform === 'linux') && hasBin('cargo-xwin')) {
+      const preferred = process.arch === 'arm64'
+        ? ['aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc']
+        : ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc'];
+      const triple = preferred.find((t) => installedTargets.has(t));
+      if (triple) return { triple, ext: 'dll', sdk: null, builder: 'cargo-xwin' };
+    }
+  }
   return null;
 }
 
@@ -354,9 +365,10 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
       unprovisioned.push({ platform: plat, reason: `cross-compile linux cdylib not provisioned on ${process.platform}` });
       continue;
     }
-    const spec = targetSpecForPlatform(plat);
+    const spec = targetSpecForPlatform(plat, installedTargets, hasBin);
     if (!spec || !spec.triple) { unprovisioned.push({ platform: plat, reason: `no local cdylib toolchain for ${plat} on ${process.platform}` }); continue; }
-    if (!hasRustc || (useCargo && !hasCargo)) { unprovisioned.push({ platform: plat, reason: useCargo ? 'cargo/rustc not installed' : 'rustc not installed' }); continue; }
+    if (spec.builder === 'cargo-xwin' && !useCargo) { unprovisioned.push({ platform: plat, reason: `cargo-xwin requires Cargo.toml for ${plat}` }); continue; }
+    if (!hasRustc || ((useCargo || spec.builder === 'cargo-xwin') && !hasCargo)) { unprovisioned.push({ platform: plat, reason: useCargo ? 'cargo/rustc not installed' : 'rustc not installed' }); continue; }
     if (!rustProbe.ok) { errors.push(`abi target discovery failed for ${plat} (${spec.triple}): ${rustProbe.error}`); continue; }
     if (!installedTargets.has(spec.triple)) { unprovisioned.push({ platform: plat, reason: `rust target ${spec.triple} not installed` }); continue; }
     const envRes = sdkEnv(spec.sdk);
@@ -372,7 +384,10 @@ export function buildAbi(repoRoot, { platforms = null, emitIndex = false, indexP
       if (own.error) { errors.push(own.error); continue; }
       fs.mkdirSync(path.dirname(stageAbs), { recursive: true });
       if (useCargo) {
-        const stdout = execFileSync('cargo', ['build', '--release', '--target', spec.triple, '--message-format=json'], {
+        const cargoArgs = spec.builder === 'cargo-xwin'
+          ? ['xwin', 'build', '--release', '--target', spec.triple, '--message-format=json']
+          : ['build', '--release', '--target', spec.triple, '--message-format=json'];
+        const stdout = execFileSync('cargo', cargoArgs, {
           cwd: coreDir, env: envRes.env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000,
         });
         fs.copyFileSync(selectCargoCdylibFromJson(stdout, cargoToml, spec.ext), stageAbs);
