@@ -421,7 +421,15 @@ function loadCanonicalTokenKeys(repoRoot, invFiles, errors = [], contractsDir = 
   const keys = new Set();
   for (const abs of invFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (rel === `${contractsDir}/tokens.json` || (rel.startsWith(`${contractsDir}/tokens/`) && !rel.startsWith(`${contractsDir}/tokens/themes/`) && rel.endsWith('.json'))) {
+    if (
+      rel === `${contractsDir}/tokens.json`
+      || (
+        rel.startsWith(`${contractsDir}/tokens/`)
+        && !rel.startsWith(`${contractsDir}/tokens/themes/`)
+        && rel !== `${contractsDir}/tokens/contrast-pairs.json`
+        && rel.endsWith('.json')
+      )
+    ) {
       const loaded = readJsonSafe(abs, rel);
       if (!loaded.ok) {
         errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`);

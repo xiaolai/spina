@@ -18,6 +18,7 @@ import { runGen } from '../src/emitters/gen.mjs';
 import { exportFaberTokens } from '../src/emitters/export.mjs';
 import { parseCornerRadius, parseOpacity, parseThickness, validateExtendedTokensDoc } from '../src/emitters/gen-tokens-extended.mjs';
 import { checkConsumption } from '../src/invariants/consumption.mjs';
+import { checkOwnership } from '../src/invariants/ownership.mjs';
 import { checkSingleTokenSot } from '../src/invariants/token-sot.mjs';
 import { loadSpinaConfig, validateAndExpandConfig } from '../src/kernel/config.mjs';
 import { formatSpinaToml } from '../src/kernel/hash.mjs';
@@ -329,9 +330,21 @@ test('R12 (2): consumption.mjs counts distinct keys across expanded XAML/CSS/Go 
     const fail = checkConsumption(root, cfg, { mode: 'dev' });
     assert.equal(fail.ok, false);
     const errText = fail.errors.join('\n');
-    assert.match(errText, /SpinaTokens\.generated\.xaml.*distinct_keys=3, min_token_keys=4/);
-    assert.match(errText, /spina-tokens\.generated\.css.*distinct_keys=2, min_token_keys=3/);
-    assert.match(errText, /spina_tokens\.go.*distinct_keys=2, min_token_keys=3/);
+    assert.match(errText, /\[windows\/enforce\]:.*platform token union.*distinct_keys=3, min_token_keys=4/);
+    assert.match(errText, /\[web\/enforce\]:.*platform token union.*distinct_keys=2, min_token_keys=3/);
+    assert.match(errText, /\[linux\/enforce\]:.*platform token union.*distinct_keys=2, min_token_keys=3/);
+    const failWinUnion = fail.checks.find((c) => c.platform === 'windows' && c.artifact === '<platform-union>');
+    const failWebUnion = fail.checks.find((c) => c.platform === 'web' && c.artifact === '<platform-union>');
+    const failLinuxUnion = fail.checks.find((c) => c.platform === 'linux' && c.artifact === '<platform-union>');
+    assert.equal(failWinUnion?.verdict, 'FAIL');
+    assert.equal(failWinUnion?.distinct_keys, 3);
+    assert.equal(failWinUnion?.min_token_keys, 4);
+    assert.equal(failWebUnion?.verdict, 'FAIL');
+    assert.equal(failWebUnion?.distinct_keys, 2);
+    assert.equal(failWebUnion?.min_token_keys, 3);
+    assert.equal(failLinuxUnion?.verdict, 'FAIL');
+    assert.equal(failLinuxUnion?.distinct_keys, 2);
+    assert.equal(failLinuxUnion?.min_token_keys, 3);
 
     // Satisfy floors with additional distinct extended tokens (border/easing/cornerRadius/breakpoint).
     wf(root, 'windows/MainPage.xaml', [
@@ -367,6 +380,140 @@ test('R12 (2): consumption.mjs counts distinct keys across expanded XAML/CSS/Go 
     assert.equal(webChk?.distinct_keys, 3);
     assert.equal(goChk?.verdict, 'PASS');
     assert.equal(goChk?.distinct_keys, 4);
+    assert.equal(pass.checks.find((c) => c.platform === 'windows' && c.artifact === '<platform-union>')?.verdict, 'PASS');
+    assert.equal(pass.checks.find((c) => c.platform === 'web' && c.artifact === '<platform-union>')?.verdict, 'PASS');
+    assert.equal(pass.checks.find((c) => c.platform === 'linux' && c.artifact === '<platform-union>')?.verdict, 'PASS');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Wave 6A (1): consumption.mjs ratchets min_token_keys on per-platform union across multi-artifact Linux outputs', () => {
+  const root = mkTmp();
+  try {
+    writeProject(root, {
+      appName: 'unionapp',
+      platforms: ['linux'],
+      linuxTarget: 'go',
+      extraToml: [
+        '[renderers.linux]',
+        'consumption_check = "enforce"',
+        'min_token_keys = 3',
+      ].join('\n'),
+    });
+    wf(root, 'contracts/schema_v1.json', JSON.stringify({
+      schema_version: 1,
+      settings: { theme: { type: 'string', owner: 'shell', default: 'system' } },
+    }, null, 2) + '\n');
+    wf(root, 'contracts/tokens.json', JSON.stringify(baseExtendedTokens({
+      opacity: { $type: 'number', muted: { $value: 0.5 } },
+      thickness: { $type: 'thickness', card: { $value: '8px' } },
+    }), null, 2) + '\n');
+    assert.equal(runGen(root).ok, true);
+
+    // CSS uses 1 distinct token key (@unionapp_surface); Go uses 2 distinct token keys (Opacity["muted"], Thickness["card"]).
+    // Neither individual artifact meets min_token_keys = 3, but the Linux platform union is 3.
+    wf(root, 'linux/style.css', 'window { background: @unionapp_surface; }\n');
+    wf(root, 'linux/main.go', [
+      'package main',
+      'import gen "example.com/unionapp/linux/generated"',
+      'func main() {',
+      '\t_ = gen.DefaultTheme',
+      '\t_ = gen.SpinaKernelABIVersion',
+      '\t_ = gen.Opacity["muted"]',
+      '\t_ = gen.Thickness["card"]',
+      '}',
+      '',
+    ].join('\n'));
+
+    const cfg3 = loadSpinaConfig(root).config;
+    const pass = checkConsumption(root, cfg3, { mode: 'dev' });
+    assert.equal(pass.ok, true, pass.errors.join('\n'));
+    const cssChk = pass.checks.find((c) => c.artifact === 'linux/generated/spina-tokens.generated.css');
+    const goChk = pass.checks.find((c) => c.artifact === 'linux/generated/spina_tokens.go');
+    const unionChk = pass.checks.find((c) => c.platform === 'linux' && c.artifact === '<platform-union>');
+    assert.equal(cssChk?.distinct_keys, 1);
+    assert.equal(cssChk?.verdict, 'PASS');
+    assert.equal(goChk?.distinct_keys, 2);
+    assert.equal(goChk?.verdict, 'PASS');
+    assert.equal(unionChk?.distinct_keys, 3);
+    assert.equal(unionChk?.min_token_keys, 3);
+    assert.equal(unionChk?.verdict, 'PASS');
+
+    // Raising floor to 4 fails with exact union count message.
+    const cfg4 = { ...cfg3, renderers: { linux: { ...cfg3.renderers.linux, min_token_keys: 4 } } };
+    const fail = checkConsumption(root, cfg4, { mode: 'dev' });
+    assert.equal(fail.ok, false);
+    assert.equal(fail.verdict, 'FAIL');
+    const failUnion = fail.checks.find((c) => c.platform === 'linux' && c.artifact === '<platform-union>');
+    assert.equal(failUnion?.distinct_keys, 3);
+    assert.equal(failUnion?.min_token_keys, 4);
+    assert.equal(failUnion?.verdict, 'FAIL');
+    assert.match(fail.errors.join('\n'), /\[linux\/enforce\]:.*platform token union.*3 distinct token key\(s\).*distinct_keys=3, min_token_keys=4/);
+
+    // Removing CSS reference still fails per-artifact refCount >= 1 even when Go alone hits floor.
+    fs.rmSync(path.join(root, 'linux/style.css'));
+    wf(root, 'linux/main.go', [
+      'package main',
+      'import gen "example.com/unionapp/linux/generated"',
+      'func main() {',
+      '\t_ = gen.DefaultTheme',
+      '\t_ = gen.SpinaKernelABIVersion',
+      '\t_ = gen.Opacity["muted"]',
+      '\t_ = gen.Thickness["card"]',
+      '\t_ = gen.SpacePx["sm"]',
+      '}',
+      '',
+    ].join('\n'));
+    const refFail = checkConsumption(root, cfg3, { mode: 'dev' });
+    assert.equal(refFail.ok, false);
+    assert.equal(refFail.checks.find((c) => c.artifact === 'linux/generated/spina-tokens.generated.css')?.verdict, 'FAIL');
+    assert.equal(refFail.checks.find((c) => c.platform === 'linux' && c.artifact === '<platform-union>')?.verdict, 'PASS');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Wave 6A (2): ownership.mjs excludes contracts/tokens/contrast-pairs.json from token counts and ownership', () => {
+  const root = mkTmp();
+  try {
+    writeProject(root, {
+      appName: 'ownapp',
+      platforms: ['web'],
+      linuxTarget: null,
+      extraToml: [
+        '[ownership]',
+        'enabled = true',
+      ].join('\n'),
+    });
+    wf(root, 'contracts/tokens.json', JSON.stringify(baseExtendedTokens(), null, 2) + '\n');
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({
+      schema_version: 1,
+      pairs: [
+        { id: 'ink_on_surface', fg: 'color.ink', bg: 'color.surface', min_ratio: 4.5 },
+      ],
+    }, null, 2) + '\n');
+    wf(root, 'contracts/capabilities/CORE.json', JSON.stringify({
+      schema_version: 1,
+      id: 'CORE',
+      title: 'Core Shell',
+      scope: 'platform_specific',
+      applicable_platforms: ['web'],
+      files: { web: ['web/index.ts'] },
+      token_groups: ['space', 'radius', 'fontSize', 'motion', 'border', 'density', 'zIndex', 'breakpoints', 'color'],
+      i18n_prefixes: [],
+      routes: [],
+    }, null, 2) + '\n');
+    wf(root, 'web/index.ts', 'export const ok = true;\n');
+
+    const cfg = loadSpinaConfig(root).config;
+    const res = checkOwnership(root, cfg, { mode: 'dev' });
+    assert.equal(res.ok, true, res.errors.join('\n'));
+    assert.equal(res.verdict, 'PASS');
+    assert.equal(res.counts.tokens, 14);
+    assert.deepEqual(res.unmapped_tokens, []);
+    assert.ok(!res.unmapped_tokens.includes('pairs'));
+    assert.ok(!res.unmapped_tokens.includes('schema_version'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

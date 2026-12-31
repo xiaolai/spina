@@ -752,6 +752,8 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
   const errors = [];
   const unprovisionedChecks = [];
   const coveredPlatforms = new Set();
+  const platformTokenKeys = new Map();
+  const platformTokenRefs = new Map();
   let sawFail = false;
   let sawUnprov = false;
   let sawWarn = false;
@@ -774,23 +776,20 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
         refCount += countArtifactRefsInFile(rec, rel, artKeys, config, pl, { ownLocalizedNamespaces, matchedKeys });
       }
       const distinctKeys = matchedKeys ? matchedKeys.size : 0;
-      const minTokenKeys = Number.isInteger(config.renderers[pl].min_token_keys) && config.renderers[pl].min_token_keys > 0
-        ? config.renderers[pl].min_token_keys
-        : 0;
+      if (isTokenArt) {
+        if (!platformTokenKeys.has(pl)) platformTokenKeys.set(pl, new Set());
+        const union = platformTokenKeys.get(pl);
+        for (const k of matchedKeys) union.add(k);
+        platformTokenRefs.set(pl, (platformTokenRefs.get(pl) ?? 0) + refCount);
+      }
       const policyName = config.renderers[pl].consumption_check;
       const policyNum = POLICY_MAP[policyName];
       const vCode = consumptionVerdict(modeNum, policyNum, refCount);
-      let vName = CONSUMPTION_VERDICT_NAMES[vCode];
-      const failsMinKeys = isTokenArt && minTokenKeys > 0 && distinctKeys < minTokenKeys;
-      if (failsMinKeys) vName = 'FAIL';
+      const vName = CONSUMPTION_VERDICT_NAMES[vCode];
       const entry = { platform: pl, artifact: rel, policy: policyName, ref_count: refCount, verdict: vName };
       if (isTokenArt) entry.distinct_keys = distinctKeys;
-      if (isTokenArt && minTokenKeys > 0) entry.min_token_keys = minTokenKeys;
       checks.push(entry);
-      if (failsMinKeys) {
-        sawFail = true;
-        errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: "${rel}" references ${distinctKeys} distinct token key(s) below floor (distinct_keys=${distinctKeys}, min_token_keys=${minTokenKeys}, mode=${mode})`);
-      } else if (vCode === 1) {
+      if (vCode === 1) {
         sawFail = true;
         errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: "${rel}" has ${refCount} runtime reference(s) (mode=${mode})`);
       } else if (vCode === 2) {
@@ -805,33 +804,67 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
   }
 
   for (const pl of configured) {
-    if (coveredPlatforms.has(pl)) continue;
     const minTokenKeys = Number.isInteger(config.renderers[pl].min_token_keys) && config.renderers[pl].min_token_keys > 0
       ? config.renderers[pl].min_token_keys
       : 0;
     const policyName = config.renderers[pl].consumption_check;
-    const policyNum = POLICY_MAP[policyName];
-    const vCode = consumptionVerdict(modeNum, policyNum, 0);
-    const vName = minTokenKeys > 0 ? 'FAIL' : CONSUMPTION_VERDICT_NAMES[vCode];
-    const entry = { platform: pl, artifact: null, policy: policyName, ref_count: 0, verdict: vName };
-    if (minTokenKeys > 0) {
-      entry.distinct_keys = 0;
-      entry.min_token_keys = minTokenKeys;
+    if (!coveredPlatforms.has(pl)) {
+      const policyNum = POLICY_MAP[policyName];
+      const vCode = consumptionVerdict(modeNum, policyNum, 0);
+      const vName = minTokenKeys > 0 ? 'FAIL' : CONSUMPTION_VERDICT_NAMES[vCode];
+      const entry = { platform: pl, artifact: null, policy: policyName, ref_count: 0, verdict: vName };
+      if (minTokenKeys > 0) {
+        entry.distinct_keys = 0;
+        entry.min_token_keys = minTokenKeys;
+      }
+      checks.push(entry);
+      if (minTokenKeys > 0) {
+        sawFail = true;
+        errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated token artifact present (distinct_keys=0, min_token_keys=${minTokenKeys}, mode=${mode})`);
+      } else if (vCode === 1) {
+        sawFail = true;
+        errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated artifacts present for configured renderer (mode=${mode})`);
+      } else if (vCode === 2) {
+        sawUnprov = true;
+        warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/unprovisioned]: renderer consumption check unprovisioned`);
+        unprovisionedChecks.push({ axis: 'consumption', row: pl, col: '(no-artifacts)', missing_toolchain: 'renderer-consumption-unprovisioned' });
+      } else if (vCode === 3) {
+        sawWarn = true;
+        warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/warn]: no generated artifacts present for renderer (dev warning)`);
+      }
+      continue;
     }
-    checks.push(entry);
     if (minTokenKeys > 0) {
-      sawFail = true;
-      errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated token artifact present (distinct_keys=0, min_token_keys=${minTokenKeys}, mode=${mode})`);
-    } else if (vCode === 1) {
-      sawFail = true;
-      errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated artifacts present for configured renderer (mode=${mode})`);
-    } else if (vCode === 2) {
-      sawUnprov = true;
-      warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/unprovisioned]: renderer consumption check unprovisioned`);
-      unprovisionedChecks.push({ axis: 'consumption', row: pl, col: '(no-artifacts)', missing_toolchain: 'renderer-consumption-unprovisioned' });
-    } else if (vCode === 3) {
-      sawWarn = true;
-      warnings.push(`INV_CONTRACT_CONSUMPTION [${pl}/warn]: no generated artifacts present for renderer (dev warning)`);
+      if (!platformTokenKeys.has(pl)) {
+        sawFail = true;
+        checks.push({
+          platform: pl,
+          artifact: null,
+          policy: policyName,
+          ref_count: 0,
+          distinct_keys: 0,
+          min_token_keys: minTokenKeys,
+          verdict: 'FAIL',
+        });
+        errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated token artifact present (distinct_keys=0, min_token_keys=${minTokenKeys}, mode=${mode})`);
+      } else {
+        const unionDistinctKeys = platformTokenKeys.get(pl).size;
+        const unionRefCount = platformTokenRefs.get(pl) ?? 0;
+        const failsMinKeys = unionDistinctKeys < minTokenKeys;
+        checks.push({
+          platform: pl,
+          artifact: '<platform-union>',
+          policy: policyName,
+          ref_count: unionRefCount,
+          distinct_keys: unionDistinctKeys,
+          min_token_keys: minTokenKeys,
+          verdict: failsMinKeys ? 'FAIL' : 'PASS',
+        });
+        if (failsMinKeys) {
+          sawFail = true;
+          errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: platform token union references ${unionDistinctKeys} distinct token key(s) below floor (distinct_keys=${unionDistinctKeys}, min_token_keys=${minTokenKeys}, mode=${mode})`);
+        }
+      }
     }
   }
 
