@@ -417,24 +417,44 @@ function loadRouteIds(repoRoot, config, errors) {
   return { routesRel, ids: [...new Set(ids)].sort(cmpCodeUnit), exists: true };
 }
 
+function hasDtcgTokenLeaf(node) {
+  if (!isPlainObject(node)) return false;
+  if (Object.hasOwn(node, '$value')) return true;
+  return Object.entries(node).some(([k, v]) => !k.startsWith('$') && isPlainObject(v) && hasDtcgTokenLeaf(v));
+}
+
+function isNonTokenTokenSubdirDoc(rel, doc) {
+  const base = path.posix.basename(rel).toLowerCase();
+  if (base === 'contrast-pairs.json' || base === 'contrast.json' || base.endsWith('.schema.json')) return true;
+  if (!isPlainObject(doc)) return false;
+  if (typeof doc.$schema === 'string' && /json-schema\.org/i.test(doc.$schema)) return true;
+  const hasColors = Object.hasOwn(doc, 'color') || Object.hasOwn(doc, 'colors');
+  if (!hasColors && !hasDtcgTokenLeaf(doc)) {
+    if (typeof doc.schema === 'string' && /contrast/i.test(doc.schema)) return true;
+    if (Array.isArray(doc.pairs)) return true;
+    if (/^contrast(?:[-_.].*)?\.json$/i.test(base)) return true;
+  }
+  return false;
+}
+
 function loadCanonicalTokenKeys(repoRoot, invFiles, errors = [], contractsDir = 'contracts') {
   const keys = new Set();
   for (const abs of invFiles) {
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (
-      rel === `${contractsDir}/tokens.json`
-      || (
-        rel.startsWith(`${contractsDir}/tokens/`)
-        && !rel.startsWith(`${contractsDir}/tokens/themes/`)
-        && rel !== `${contractsDir}/tokens/contrast-pairs.json`
-        && rel.endsWith('.json')
-      )
-    ) {
+    const base = path.posix.basename(rel).toLowerCase();
+    const isSubdirToken = rel.startsWith(`${contractsDir}/tokens/`)
+      && !rel.startsWith(`${contractsDir}/tokens/themes/`)
+      && !rel.startsWith(`${contractsDir}/tokens/palettes/`)
+      && !base.endsWith('.schema.json')
+      && base !== 'contrast-pairs.json'
+      && rel.endsWith('.json');
+    if (rel === `${contractsDir}/tokens.json` || isSubdirToken) {
       const loaded = readJsonSafe(abs, rel);
       if (!loaded.ok) {
         errors.push(`INV_UI_OWNERSHIP_COMPLETE: ${loaded.error}`);
         continue;
       }
+      if (isSubdirToken && isNonTokenTokenSubdirDoc(rel, loaded.value)) continue;
       for (const k of flattenTokenLeafKeys(loaded.value)) keys.add(k);
     }
   }

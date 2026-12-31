@@ -890,3 +890,51 @@ test('check: non-opted-in repo stays backward-compatible (Phase 1 invariants rep
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('ownership: excludes contrast-pairs.json, palettes/, and non-token contrast metadata from counts.tokens', () => {
+  const root = minimalPhase1Repo();
+  try {
+    const cfg = loadSpinaConfig(root).config;
+    const baseGraph = buildOwnershipGraph(root, cfg, { mode: 'dev' });
+    assert.equal(baseGraph.ok, true, baseGraph.errors.join('\n'));
+    const baseTokenCount = baseGraph.counts.tokens;
+    assert.equal(baseTokenCount, 6);
+
+    wf(root, 'contracts/tokens/contrast-pairs.json', JSON.stringify({
+      $meta: { standard: 'WCAG-2.1' },
+      summary: 'Contrast verification pairs',
+      schema_version: 1,
+      pairs: [
+        { id: 'bg-contrast', fg: 'bg', bg: 'bg', kind: 'text', level: 'AA' },
+      ],
+    }, null, 2) + '\n');
+    wf(root, 'contracts/tokens/contrast.json', JSON.stringify({
+      schema: 'contrast-v1',
+      pairs: [{ id: 'p1', fg: 'bg', bg: 'bg' }],
+    }, null, 2) + '\n');
+    wf(root, 'contracts/tokens/tokens.schema.json', JSON.stringify({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      title: 'Tokens',
+      type: 'object',
+    }, null, 2) + '\n');
+    wf(root, 'contracts/tokens/palettes/alabaster.json', JSON.stringify({
+      summary: 'Alabaster palette override',
+      color: { bg: { $value: '#FAF6F0' } },
+    }, null, 2) + '\n');
+
+    const res = checkOwnership(root, cfg, { mode: 'dev' });
+    assert.equal(res.ok, true, res.errors.join('\n'));
+    assert.equal(res.counts.tokens, baseTokenCount);
+    assert.deepEqual(res.unmapped_tokens, []);
+
+    // Real sharded token files under contracts/tokens/ must still be counted & checked.
+    wf(root, 'contracts/tokens/extra.json', JSON.stringify({
+      space: { $type: 'dimension', lg: { $value: '24px' } },
+    }, null, 2) + '\n');
+    const withShard = checkOwnership(root, cfg, { mode: 'dev' });
+    assert.equal(withShard.ok, true, withShard.errors.join('\n'));
+    assert.equal(withShard.counts.tokens, baseTokenCount + 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
