@@ -20,8 +20,71 @@ import path from 'node:path';
 import { FORBIDDEN_LOCAL_GENERATORS, contractsDirRel, isManagedOutputPath, lockFileRel } from '../kernel/constants.mjs';
 import { assertNoSymlinkEscape, cmpCodeUnit, inventoryRepo, sha256File } from '../kernel/hash.mjs';
 import { EXACT_BANNER_LINE_RE, EXACT_JSON_GENERATED_RE } from '../kernel/lifecycle.mjs';
+import { stripComments } from '../kernel/lexer.mjs';
+import { GENERATED_DIR_RE, TEST_DIR_RE, TEST_FILE_RE } from './consumption-scan.mjs';
 import { checkOptionalLiteralPolicy } from './literal-policy.mjs';
 import { isPlainObject, readJsonSafe } from '../kernel/utils.mjs';
+
+const PARALLEL_SKIP_DIR_RE = /(?:^|\/)(?:bin|obj|node_modules)\//i;
+const XAML_PARALLEL_FILE_RE = /tokens.*\.xaml$/i;
+const XAML_PARALLEL_DEF_RE = /<(?:Color|SolidColorBrush|Thickness|CornerRadius|x:Double)\s+[^>]*\bx:Key\s*=/;
+const GO_RAW_CONST_LINE_RE = /^(?:const\s+)?((?:Space|Window|Radius|FontSize)[A-Za-z0-9_]*)(?:\s+[A-Za-z0-9_.*[\]]+)?\s*=\s*-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*;|\s*$)/;
+const GO_SINGLE_CONST_RE = /\bconst\s+((?:Space|Window|Radius|FontSize)[A-Za-z0-9_]*)(?:\s+[A-Za-z0-9_.*[\]]+)?\s*=\s*-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?\b/g;
+
+function findGoRawTokenConsts(raw) {
+  const stripped = stripComments(raw, { lang: 'go' });
+  const hits = new Set();
+  for (const m of stripped.matchAll(GO_SINGLE_CONST_RE)) {
+    hits.add(m[1]);
+  }
+  for (const bm of stripped.matchAll(/\bconst\s*\(([\s\S]*?)\)/g)) {
+    for (const line of bm[1].split(/[\r\n;]+/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const lm = GO_RAW_CONST_LINE_RE.exec(trimmed);
+      if (lm) hits.add(lm[1]);
+    }
+  }
+  return [...hits].sort(cmpCodeUnit);
+}
+
+function scanParallelTokenFiles(repoRoot, config, inv, verifiedCompilerOutputs) {
+  const found = [];
+  const errors = [];
+  const cDir = contractsDirRel(config);
+  for (const abs of [...inv.files].sort((a, b) => cmpCodeUnit(a, b))) {
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (isManagedOutputPath(rel, config) || verifiedCompilerOutputs.has(rel)) continue;
+    if (rel === cDir || rel.startsWith(`${cDir}/`)) continue;
+    if (GENERATED_DIR_RE.test(rel) || PARALLEL_SKIP_DIR_RE.test(rel) || TEST_DIR_RE.test(rel) || TEST_FILE_RE.test(rel)) continue;
+    const base = path.posix.basename(rel);
+    const isXamlTokens = XAML_PARALLEL_FILE_RE.test(base);
+    const isGoTokens = base === 'tokens.go';
+    if (!isXamlTokens && !isGoTokens) continue;
+    let raw;
+    try {
+      assertNoSymlinkEscape(repoRoot, abs);
+      raw = fs.readFileSync(abs, 'utf8');
+    } catch (err) {
+      errors.push(`INV_SINGLE_TOKEN_SOT: failed reading "${rel}": ${err.message}`);
+      continue;
+    }
+    if (isXamlTokens) {
+      const cleaned = raw.replace(/<!--[\s\S]*?-->/g, ' ');
+      if (XAML_PARALLEL_DEF_RE.test(cleaned)) {
+        found.push({ kind: 'xaml', file: rel });
+        errors.push(`INV_SINGLE_TOKEN_SOT: parallel WinUI token dictionary "${rel}" is forbidden (contracts.forbid_parallel_token_files = true); move tokens to contracts/tokens.json and reference Generated/SpinaTokens.generated.xaml`);
+      }
+    } else if (isGoTokens) {
+      const consts = findGoRawTokenConsts(raw);
+      if (consts.length > 0) {
+        found.push({ kind: 'go', file: rel, constants: consts });
+        errors.push(`INV_SINGLE_TOKEN_SOT: parallel Go token file "${rel}" declares raw numeric constant(s) (${consts.join(', ')}) (contracts.forbid_parallel_token_files = true); move tokens to contracts/tokens.json and read from generated.*`);
+      }
+    }
+  }
+  return { found, errors };
+}
 
 const ROOT_META_KEYS = new Set(['schema', 'sources', 'version', 'name', 'summary', 'description', 'license', 'private']);
 const PACKAGE_SKIP_RE = /(?:^|\/)(?:package(?:-lock)?|tsconfig(?:\.[^/]*)?|jsconfig(?:\.[^/]*)?|npm-shrinkwrap)\.json$|\.schema\.json$/i;
@@ -283,6 +346,9 @@ const GROUP_ALIASES = Object.freeze({
   fontsize: 'fontsize',
   border: 'border',
   borders: 'border',
+  opacity: 'opacity',
+  thickness: 'thickness',
+  cornerradius: 'cornerradius',
   shadow: 'shadow',
   shadows: 'shadow',
   elevation: 'shadow',
@@ -340,6 +406,9 @@ const KNOWN_CANONICAL_GROUPS = new Set([
   'letterspacing',
   'measure',
   'border',
+  'opacity',
+  'thickness',
+  'cornerradius',
   'shadow',
   'shadows',
   'motion',
@@ -473,9 +542,11 @@ function validateThemeFiles(repoRoot, themeRels, errors) {
  */
 export function checkSingleTokenSot(repoRoot, config, { inventory = null, existingLock = null, precomputedCompCheck = null } = {}) {
   const litPolicyCheck = checkOptionalLiteralPolicy(repoRoot, config);
+  const forbidParallel = config?.contracts?.forbid_parallel_token_files === true;
   // Strict opt-in gate: when contracts.tokens = "none" and [ui_spec] is not configured,
-  // INV_SINGLE_TOKEN_SOT stays NOT_APPLICABLE unless an explicit literal-policy.json exists.
-  if (config?.contracts?.tokens === 'none' && !config?._hasUiSpecSec) {
+  // INV_SINGLE_TOKEN_SOT stays NOT_APPLICABLE unless an explicit literal-policy.json
+  // or contracts.forbid_parallel_token_files = true is enabled.
+  if (config?.contracts?.tokens === 'none' && !config?._hasUiSpecSec && !forbidParallel) {
     if (!litPolicyCheck.rel) {
       return {
         invariant: 'INV_SINGLE_TOKEN_SOT',
@@ -486,6 +557,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
         theme_files: [],
         duplicates: [],
         undeclared_forks: [],
+        parallel_token_files: [],
         errors: [],
       };
     }
@@ -497,6 +569,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
       theme_files: [],
       duplicates: [],
       undeclared_forks: [],
+      parallel_token_files: [],
       literal_policy: litPolicyCheck.rel,
       errors: litPolicyCheck.errors.map((e) => `INV_SINGLE_TOKEN_SOT: ${e}`),
     };
@@ -521,6 +594,10 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
   }
   errors.push(...compCheck.errors);
   const verifiedCompilerOutputs = compCheck.verifiedOutputs;
+  const parallelCheck = forbidParallel
+    ? scanParallelTokenFiles(repoRoot, config, inv, verifiedCompilerOutputs)
+    : { found: [], errors: [] };
+  errors.push(...parallelCheck.errors);
 
   // 2. Detect undeclared local generator forks (honoring [ui_spec.compilers.<id>].entry).
   for (const abs of [...inv.files, ...inv.symlinks]) {
@@ -580,7 +657,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
 
   validateThemeFiles(repoRoot, themeRels, errors);
 
-  const optedIn = config?.contracts?.tokens === 'dtcg-extended' || Boolean(config?._hasUiSpecSec);
+  const optedIn = config?.contracts?.tokens === 'dtcg-extended' || Boolean(config?._hasUiSpecSec) || forbidParallel;
   if (!optedIn && tokenFiles.length <= 1 && themeRels.length === 0 && errors.length === 0) {
     return {
       invariant: 'INV_SINGLE_TOKEN_SOT',
@@ -590,6 +667,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
       token_files: tokenFiles,
       duplicates: [],
       undeclared_forks: [],
+      parallel_token_files: [],
       errors: [],
     };
   }
@@ -677,6 +755,7 @@ export function checkSingleTokenSot(repoRoot, config, { inventory = null, existi
     theme_files: themeRels.sort(cmpCodeUnit),
     duplicates,
     undeclared_forks: undeclaredForks,
+    parallel_token_files: parallelCheck.found,
     errors,
   };
 }

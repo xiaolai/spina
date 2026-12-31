@@ -387,6 +387,14 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       }
     }
   }
+  let forbidParallelTokenFiles = false;
+  if (Object.hasOwn(contracts, 'forbid_parallel_token_files')) {
+    if (typeof contracts.forbid_parallel_token_files !== 'boolean') {
+      errors.push('contracts.forbid_parallel_token_files must be a boolean');
+    } else {
+      forbidParallelTokenFiles = contracts.forbid_parallel_token_files;
+    }
+  }
 
   let adaptiveEnabled = false;
   let adaptiveContract = defaultAdaptivePath;
@@ -552,6 +560,13 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
           if (validHelpers && helpers.length > 0) norm.i18n_helpers = helpers;
         }
       }
+      if (Object.hasOwn(entry, 'min_token_keys')) {
+        if (typeof entry.min_token_keys !== 'number' || !Number.isInteger(entry.min_token_keys) || entry.min_token_keys < 0) {
+          errors.push(`renderers.${plat}.min_token_keys must be a non-negative integer`);
+        } else if (entry.min_token_keys > 0) {
+          norm.min_token_keys = entry.min_token_keys;
+        }
+      }
       if (Object.keys(norm).length > 0) renderers[plat] = norm;
     }
   }
@@ -714,6 +729,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
       i18n: contracts.i18n ?? 'json',
       schema: contracts.schema ?? 'json-lossless',
       include: contractsInclude,
+      forbid_parallel_token_files: forbidParallelTokenFiles,
     },
     guards: {
       ratchet_file: typeof guards.ratchet_file === 'string' && guards.ratchet_file.trim() !== '' ? guards.ratchet_file : null,

@@ -243,20 +243,62 @@ function filterOwnGoGeneratedImports(goImports, config, ownKey) {
   });
 }
 
-function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe) {
+const TOKEN_ARTIFACTS = new Set([
+  'SpinaTokens.generated.swift',
+  'SpinaTokens.generated.kt',
+  'SpinaTokens.generated.ets',
+  'SpinaTokens.generated.xaml',
+  'spina-tokens.generated.css',
+  'spina_tokens.go',
+  'spina_tokens.rs',
+]);
+const XAML_TOKEN_GROUPS = 'SolidColorBrush|Brush|Color|Space|Radius|ShadowsLight|ShadowsDark|Shadow|TypographyFontSize|Typography|FontSize|FontFamily|FontWeight|LineHeight|LetterSpacing|Measure|MotionMs|Border|Opacity|Thickness|Corner|Easing|Density|ZIndex|Breakpoint';
+const CSS_TOKEN_GROUPS = 'space|radius|corner-radius|thickness|opacity|shadow|shadows|font-size|border|motion|easing|font|text|weight|leading|tracking|measure|density|z|bp|color';
+
+function countAndCollectRegex(text, rx, matchedKeys = null) {
+  const globalRx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
+  let count = 0;
+  for (const m of text.matchAll(globalRx)) {
+    count++;
+    if (matchedKeys && m[1]) matchedKeys.add(m[1]);
+  }
+  return count;
+}
+
+function countGoPkgRefs(goImports, codeOnly, pkgPathRe, memberRe, { lits = null, matchedKeys = null } = {}) {
   if (!codeOnly || !goImports?.length) return 0;
   let total = 0;
+  const subscriptedMembers = matchedKeys && lits ? new Set() : null;
   for (const { alias, path: impPath } of goImports) {
     if (!pkgPathRe.test(impPath)) continue;
+    if (matchedKeys && lits) {
+      const subBeforeRe = alias === '.'
+        ? /(?<!\.)\b([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*$/
+        : new RegExp(`\\b${escapeRe(alias)}\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\[\\s*$`);
+      for (const h of lits) {
+        if (!/^\s*\]/.test(h.after)) continue;
+        const sm = subBeforeRe.exec(h.before);
+        if (!sm || !memberRe.test(sm[1])) continue;
+        if (alias === '.' && h.before.slice(0, sm.index).trimEnd().endsWith('.')) continue;
+        subscriptedMembers.add(sm[1]);
+        matchedKeys.add(`${sm[1]}[${JSON.stringify(h.value)}]`);
+      }
+    }
     if (alias === '.') {
       for (const m of codeOnly.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
         if (codeOnly.slice(0, m.index).trimEnd().endsWith('.')) continue;
-        if (memberRe.test(m[1])) total++;
+        if (memberRe.test(m[1])) {
+          total++;
+          if (matchedKeys && !subscriptedMembers?.has(m[1])) matchedKeys.add(m[1]);
+        }
       }
     } else {
       const rx = new RegExp(`\\b${escapeRe(alias)}\\.([A-Za-z_][A-Za-z0-9_]*)\\b`, 'g');
       for (const m of codeOnly.matchAll(rx)) {
-        if (memberRe.test(m[1])) total++;
+        if (memberRe.test(m[1])) {
+          total++;
+          if (matchedKeys && !subscriptedMembers?.has(m[1])) matchedKeys.add(m[1]);
+        }
       }
     }
   }
@@ -335,7 +377,7 @@ function isLocalizedStringsShadowed(codeOnly, ownLocalizedNamespaces, hasUsingSp
   return false;
 }
 
-function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform = null, { ownLocalizedNamespaces = null } = {}) {
+function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform = null, { ownLocalizedNamespaces = null, matchedKeys = null } = {}) {
   const { rel, stripped, codeOnly, lang, lits, ast = null, goEmbeds = [], goImports = [] } = fileRec;
   const base = path.posix.basename(relArtifact);
   const typeName = escapeRe(safeTypeName(config.app_name));
@@ -346,32 +388,41 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   const isXml = XML_EXT_RE.test(rel);
 
   if (base === 'SpinaTokens.generated.swift' || base === 'SpinaTokens.generated.kt') {
-    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`)) : 0;
+    if (!codeOnly) return 0;
+    if (matchedKeys) {
+      countAndCollectRegex(codeOnly, new RegExp(`\\b(${typeName}Tokens(?:\\.[A-Za-z_][A-Za-z0-9_]*)+)\\b`), matchedKeys);
+    }
+    return countRegex(codeOnly, new RegExp(`\\b${typeName}Tokens\\b`));
   }
   if (base === 'SpinaTokens.generated.ets') {
     if (!ast) return 0;
     const rawType = safeTypeName(config.app_name);
     const tokenExports = [
-      ...['Color', 'Space', 'Radius', 'Shadow', 'Font', 'Motion', 'Layout', 'DensityCompact', 'DensityBalanced', 'DensityComfortable'].map((s) => `${rawType}${s}Tokens`),
+      ...['Color', 'Space', 'Radius', 'Border', 'Shadow', 'Font', 'Motion', 'Layout', 'Opacity', 'Thickness', 'CornerRadius', 'DensityCompact', 'DensityBalanced', 'DensityComfortable'].map((s) => `${rawType}${s}Tokens`),
       `${rawType}DensityTier`,
     ];
+    if (matchedKeys) {
+      for (const nm of tokenExports) {
+        if ((ast.runtimeIdentifiers.get(nm) ?? 0) > 0) matchedKeys.add(nm);
+      }
+    }
     return countAstIdentifiers(ast, tokenExports)
       + countAstModuleImports(ast, /(?:^|\/)SpinaTokens\.generated(?:\.[cm]?[jt]s|\.ets)?$/, { runtimeExports: new Set(tokenExports) });
   }
   if (base === 'SpinaTokens.generated.xaml') {
     if (isXml) {
       return countRegex(stripped, /Source\s*=\s*["'][^"']*SpinaTokens\.generated\.xaml["']/)
-        + countRegex(stripped, new RegExp(`\\{(?:StaticResource|ThemeResource)\\s+${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs)[A-Za-z0-9_]*\\}`));
+        + countAndCollectRegex(stripped, new RegExp(`\\{(?:StaticResource|ThemeResource)\\s+(${typeName}(?:${XAML_TOKEN_GROUPS})[A-Za-z0-9_]*)\\}`), matchedKeys);
     }
-    return codeOnly ? countRegex(codeOnly, new RegExp(`\\b${typeName}(?:Color|Space|Radius|Shadow|FontSize|MotionMs)[A-Za-z0-9_]*\\b`)) : 0;
+    return codeOnly ? countAndCollectRegex(codeOnly, new RegExp(`\\b(${typeName}(?:${XAML_TOKEN_GROUPS})[A-Za-z0-9_]*)\\b`), matchedKeys) : 0;
   }
   if (base === 'spina-tokens.generated.css') {
     if (isHtml) return countRegex(stripped, /<link\b[^>]*\bhref\s*=\s*["'][^"']*spina-tokens\.generated\.css["']/i);
     if (isCss) {
       return countRegex(stripped, /@import\s+(?:url\s*\(\s*)?["']?[^"')]*spina-tokens\.generated\.css["']?/i)
         + countRegex(stripped, /url\s*\(\s*["']?[^"')]*spina-tokens\.generated\.css["']?/i)
-        + countRegex(codeOnly, new RegExp(`var\\s*\\(\\s*--${appPrefix}-(?:space|radius|shadow|font-size|motion|color)-`))
-        + countRegex(codeOnly, new RegExp(`@${gtkPrefix}_[a-z0-9_]+`));
+        + countAndCollectRegex(codeOnly, new RegExp(`var\\s*\\(\\s*(--${appPrefix}-(?:${CSS_TOKEN_GROUPS})-[a-zA-Z0-9_-]+)`), matchedKeys)
+        + countAndCollectRegex(codeOnly, new RegExp(`(@${gtkPrefix}_[a-z0-9_]+)`), matchedKeys);
     }
     if (ast) return countAstModuleImports(ast, /(?:^|\/)spina-tokens\.generated\.css$/);
     if (rel.endsWith('.rs')) return lits.filter((h) => /include_str!\s*\(\s*$/.test(h.before) && /(?:^|\/)spina-tokens\.generated\.css$/.test(h.value)).length;
@@ -546,7 +597,13 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
   if (base === 'SpinaAdaptive.generated.swift' || base === 'SpinaAdaptive.generated.kt' || base === 'SpinaAdaptive.generated.cs') {
     return codeOnly ? countRegex(codeOnly, /\bSpinaAdaptive\b|\bclassifyAdaptive\b/) : 0;
   }
-  if (base === 'spina_tokens.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_tokens\b/) : 0;
+  if (base === 'spina_tokens.rs') {
+    if (!codeOnly || !rel.endsWith('.rs')) return 0;
+    if (matchedKeys) {
+      countAndCollectRegex(codeOnly, /\bspina_tokens::([a-z0-9_]+(?:::[A-Za-z0-9_]+)*)/, matchedKeys);
+    }
+    return countRegex(codeOnly, /\bspina_tokens\b/);
+  }
   if (base === 'spina_tokens.go') {
     if (!rel.endsWith('.go')) return 0;
     const p = resolvePaths(config);
@@ -554,8 +611,8 @@ function countArtifactRefsInFile(fileRec, relArtifact, artKeys, config, platform
     const ownImports = filterOwnGoGeneratedImports(goImports, config, isTui ? 'tui' : 'linux');
     const memberRe = isTui
       ? /^(?:LightColors|DarkColors|HighContrastColors|Theme[A-Z][A-Za-z0-9_]*Colors|SpacePx|FontWeight|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|ZIndex|BreakpointsPx)$/
-      : /^(?:SpacePx|RadiusPx|FontSizePx|MotionMs|ZIndex|BreakpointsPx|BorderPx|ShadowPx|TypographyFontSizePx|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|DensityRadiusPx|DensityFontSizePx)$/;
-    return countGoPkgRefs(ownImports, codeOnly, /(?:^|\/)generated$/, memberRe);
+      : /^(?:SpacePx|RadiusPx|FontSizePx|MotionMs|Easing|Opacity|Thickness|CornerRadius|ZIndex|BreakpointsPx|BorderPx|ShadowPx|TypographyFontSizePx|Density|DensityTier|DensityCompact|DensityBalanced|DensityComfortable|DensityScale|DensitySpacePx|DensityRadiusPx|DensityFontSizePx)$/;
+    return countGoPkgRefs(ownImports, codeOnly, /(?:^|\/)generated$/, memberRe, { lits, matchedKeys });
   }
   if (base === 'spina_adaptive.rs') return codeOnly && rel.endsWith('.rs') ? countRegex(codeOnly, /\bspina_adaptive\b/) : 0;
   if (base === 'spina_adaptive.go') {
@@ -710,16 +767,30 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
       coveredPlatforms.add(pl);
       const records = getPlatformFiles(target.rootKey, pl);
       const ownLocalizedNamespaces = pl === 'windows' ? collectOwnLocalizedNamespaces(records) : null;
+      const isTokenArt = TOKEN_ARTIFACTS.has(path.posix.basename(rel));
+      const matchedKeys = isTokenArt ? new Set() : null;
       let refCount = 0;
       for (const rec of records) {
-        refCount += countArtifactRefsInFile(rec, rel, artKeys, config, pl, { ownLocalizedNamespaces });
+        refCount += countArtifactRefsInFile(rec, rel, artKeys, config, pl, { ownLocalizedNamespaces, matchedKeys });
       }
+      const distinctKeys = matchedKeys ? matchedKeys.size : 0;
+      const minTokenKeys = Number.isInteger(config.renderers[pl].min_token_keys) && config.renderers[pl].min_token_keys > 0
+        ? config.renderers[pl].min_token_keys
+        : 0;
       const policyName = config.renderers[pl].consumption_check;
       const policyNum = POLICY_MAP[policyName];
       const vCode = consumptionVerdict(modeNum, policyNum, refCount);
-      const vName = CONSUMPTION_VERDICT_NAMES[vCode];
-      checks.push({ platform: pl, artifact: rel, policy: policyName, ref_count: refCount, verdict: vName });
-      if (vCode === 1) {
+      let vName = CONSUMPTION_VERDICT_NAMES[vCode];
+      const failsMinKeys = isTokenArt && minTokenKeys > 0 && distinctKeys < minTokenKeys;
+      if (failsMinKeys) vName = 'FAIL';
+      const entry = { platform: pl, artifact: rel, policy: policyName, ref_count: refCount, verdict: vName };
+      if (isTokenArt) entry.distinct_keys = distinctKeys;
+      if (isTokenArt && minTokenKeys > 0) entry.min_token_keys = minTokenKeys;
+      checks.push(entry);
+      if (failsMinKeys) {
+        sawFail = true;
+        errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: "${rel}" references ${distinctKeys} distinct token key(s) below floor (distinct_keys=${distinctKeys}, min_token_keys=${minTokenKeys}, mode=${mode})`);
+      } else if (vCode === 1) {
         sawFail = true;
         errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: "${rel}" has ${refCount} runtime reference(s) (mode=${mode})`);
       } else if (vCode === 2) {
@@ -735,12 +806,23 @@ export function checkConsumption(repoRoot, config, { mode = 'dev', inventory = n
 
   for (const pl of configured) {
     if (coveredPlatforms.has(pl)) continue;
+    const minTokenKeys = Number.isInteger(config.renderers[pl].min_token_keys) && config.renderers[pl].min_token_keys > 0
+      ? config.renderers[pl].min_token_keys
+      : 0;
     const policyName = config.renderers[pl].consumption_check;
     const policyNum = POLICY_MAP[policyName];
     const vCode = consumptionVerdict(modeNum, policyNum, 0);
-    const vName = CONSUMPTION_VERDICT_NAMES[vCode];
-    checks.push({ platform: pl, artifact: null, policy: policyName, ref_count: 0, verdict: vName });
-    if (vCode === 1) {
+    const vName = minTokenKeys > 0 ? 'FAIL' : CONSUMPTION_VERDICT_NAMES[vCode];
+    const entry = { platform: pl, artifact: null, policy: policyName, ref_count: 0, verdict: vName };
+    if (minTokenKeys > 0) {
+      entry.distinct_keys = 0;
+      entry.min_token_keys = minTokenKeys;
+    }
+    checks.push(entry);
+    if (minTokenKeys > 0) {
+      sawFail = true;
+      errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated token artifact present (distinct_keys=0, min_token_keys=${minTokenKeys}, mode=${mode})`);
+    } else if (vCode === 1) {
       sawFail = true;
       errors.push(`INV_CONTRACT_CONSUMPTION [${pl}/${policyName}]: no generated artifacts present for configured renderer (mode=${mode})`);
     } else if (vCode === 2) {

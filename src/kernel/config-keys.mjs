@@ -44,10 +44,10 @@ export const CORE_KEYS = new Set([
   'timeline_diff',
 ]);
 
-export const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema', 'include']);
+export const CONTRACT_KEYS = new Set(['tokens', 'i18n', 'schema', 'include', 'forbid_parallel_token_files']);
 export const GUARD_KEYS = new Set(['ratchet_file', 'ratchet_mode', 'leak_patterns_ref']);
 export const ADAPTIVE_KEYS = new Set(['enabled', 'contract', 'compact_height_max']);
-export const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd', 'i18n_helpers']);
+export const RENDERER_KEYS = new Set(['consumption_check', 'test_cmd', 'i18n_helpers', 'min_token_keys']);
 export const TARGET_KEYS = new Set(['linux']);
 export const I18N_KEYS = new Set(['go_embed', 'placeholder_style', 'win_helper', 'untranslated_allowlist', 'bundle_check']);
 export const EVIDENCE_KEYS = new Set(['strict']);

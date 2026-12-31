@@ -51,6 +51,9 @@ function renderExtendedCssVars(parsed, prefix, { darkWindowSelector = null, colo
     ...parsed.typography.measure.map(([k, d]) => `  --${prefix}-measure-${camelToKebab(k)}: ${d.css};`),
     ...parsed.shadowsLight.map(([k, s]) => `  --${prefix}-shadows-${camelToKebab(k)}: ${s.css};`),
     ...parsed.density.map(([k, n]) => `  --${prefix}-density-${camelToKebab(k)}: ${n};`),
+    ...(parsed.opacity ?? []).map(([k, n]) => `  --${prefix}-opacity-${camelToKebab(k)}: ${n};`),
+    ...(parsed.thickness ?? []).map(([k, t]) => `  --${prefix}-thickness-${camelToKebab(k)}: ${t.css};`),
+    ...(parsed.cornerRadius ?? []).map(([k, c]) => `  --${prefix}-corner-radius-${camelToKebab(k)}: ${c.css};`),
     ...parsed.zIndex.map(([k, z]) => `  --${prefix}-z-${camelToKebab(k)}: ${z};`),
     ...parsed.breakpoints.map(([k, d]) => `  --${prefix}-bp-${camelToKebab(k)}: ${d.css};`),
     ...parsed.lightColors.map(([k, c]) => `  --${prefix}-color-${camelToKebab(k)}: ${c.css};`),
@@ -105,6 +108,9 @@ function renderExtendedSwift(parsed, typeName, banner) {
     '    public enum MotionMs {', ...parsed.motion.map(([k, ms]) => `        public static let ${extIdent(k)}: Int = ${ms}`), '    }',
     '    public enum Easing {', ...parsed.easing.map(([k, e]) => `        public static let ${extIdent(k)}: (CGFloat, CGFloat, CGFloat, CGFloat) = (${e.x1}, ${e.y1}, ${e.x2}, ${e.y2})`), '    }',
     '    public enum Density {', ...parsed.density.map(([k, n]) => `        public static let ${extIdent(k)}: CGFloat = ${n}`), '    }',
+    ...((parsed.opacity?.length ?? 0) > 0 ? ['    public enum Opacity {', ...parsed.opacity.map(([k, n]) => `        public static let ${extIdent(k)}: CGFloat = ${n}`), '    }'] : []),
+    ...((parsed.thickness?.length ?? 0) > 0 ? ['    public enum Thickness {', ...parsed.thickness.map(([k, t]) => `        public static let ${extIdent(k)}: (top: CGFloat, leading: CGFloat, bottom: CGFloat, trailing: CGFloat) = (${t.top}, ${t.left}, ${t.bottom}, ${t.right})`), '    }'] : []),
+    ...((parsed.cornerRadius?.length ?? 0) > 0 ? ['    public enum CornerRadius {', ...parsed.cornerRadius.map(([k, c]) => `        public static let ${extIdent(k)}: (topLeft: CGFloat, topRight: CGFloat, bottomRight: CGFloat, bottomLeft: CGFloat) = (${c.topLeft}, ${c.topRight}, ${c.bottomRight}, ${c.bottomLeft})`), '    }'] : []),
     ...(parsed.densityTiers.length > 0 ? [
       '    public enum DensityTier: String, Sendable, CaseIterable {',
       ...parsed.densityTiers.map((t) => `        case ${t.id} = "${t.id}"`),
@@ -151,6 +157,19 @@ function renderExtendedKotlin(parsed, typeName, pkgSlug, banner) {
     '    object MotionMs {', ...parsed.motion.map(([k, ms]) => `        const val ${extIdent(k)}: Long = ${ms}L`), '    }',
     '    object Easing {', ...parsed.easing.map(([k, e]) => `        const val ${extIdent(k)}: String = ${escapeTargetString(e.css, 'kotlin')}`), '    }',
     '    object Density {', ...parsed.density.map(([k, n]) => `        const val ${extIdent(k)}: Float = ${n}f`), '    }',
+    ...((parsed.opacity?.length ?? 0) > 0 ? ['    object Opacity {', ...parsed.opacity.map(([k, n]) => `        const val ${extIdent(k)}: Float = ${n}f`), '    }'] : []),
+    ...((parsed.thickness?.length ?? 0) > 0 ? [
+      '    data class ThicknessValue(val top: Float, val right: Float, val bottom: Float, val left: Float)',
+      '    object Thickness {',
+      ...parsed.thickness.map(([k, t]) => `        val ${extIdent(k)}: ThicknessValue = ThicknessValue(${t.top}f, ${t.right}f, ${t.bottom}f, ${t.left}f)`),
+      '    }',
+    ] : []),
+    ...((parsed.cornerRadius?.length ?? 0) > 0 ? [
+      '    data class CornerRadiusValue(val topLeft: Float, val topRight: Float, val bottomRight: Float, val bottomLeft: Float)',
+      '    object CornerRadius {',
+      ...parsed.cornerRadius.map(([k, c]) => `        val ${extIdent(k)}: CornerRadiusValue = CornerRadiusValue(${c.topLeft}f, ${c.topRight}f, ${c.bottomRight}f, ${c.bottomLeft}f)`),
+      '    }',
+    ] : []),
     ...(parsed.densityTiers.length > 0 ? [
       `    enum class DensityTier { ${parsed.densityTiers.map((t) => t.id.toUpperCase()).join(', ')} }`,
       ...parsed.densityTiers.flatMap((t) => [
@@ -207,6 +226,23 @@ function renderExtendedHarmony(parsed, typeName, banner) {
     ...parsed.zIndex.map(([k, z]) => `  static readonly z_${extIdent(k)}: number = ${z};`),
     ...parsed.breakpoints.map(([k, d]) => numLine(`bp_${k}`, d)),
     '}',
+    ...((parsed.opacity?.length ?? 0) > 0 ? [
+      `export class ${typeName}OpacityTokens {`,
+      ...parsed.opacity.map(([k, n]) => `  static readonly ${extIdent(k)}: number = ${n};`),
+      '}',
+    ] : []),
+    ...((parsed.thickness?.length ?? 0) > 0 ? [
+      `export interface ${typeName}Thickness { top: number; right: number; bottom: number; left: number; }`,
+      `export class ${typeName}ThicknessTokens {`,
+      ...parsed.thickness.map(([k, t]) => `  static readonly ${extIdent(k)}: ${typeName}Thickness = { top: ${t.top}, right: ${t.right}, bottom: ${t.bottom}, left: ${t.left} };`),
+      '}',
+    ] : []),
+    ...((parsed.cornerRadius?.length ?? 0) > 0 ? [
+      `export interface ${typeName}CornerRadius { topLeft: number; topRight: number; bottomRight: number; bottomLeft: number; }`,
+      `export class ${typeName}CornerRadiusTokens {`,
+      ...parsed.cornerRadius.map(([k, c]) => `  static readonly ${extIdent(k)}: ${typeName}CornerRadius = { topLeft: ${c.topLeft}, topRight: ${c.topRight}, bottomRight: ${c.bottomRight}, bottomLeft: ${c.bottomLeft} };`),
+      '}',
+    ] : []),
     ...(parsed.densityTiers.length > 0 ? [
       `export enum ${typeName}DensityTier { ${parsed.densityTiers.map((t) => `${t.id.toUpperCase()} = '${t.id}'`).join(', ')} }`,
       ...parsed.densityTiers.flatMap((t) => [
@@ -283,6 +319,9 @@ function renderExtendedWinUIXaml(parsed, typeName, banner) {
     ...parsed.motion.map(([k, ms]) => `    <x:Int32 x:Key="${typeName}MotionMs${extPascal(k)}">${ms}</x:Int32>`),
     ...parsed.easing.map(([k, e]) => `    <x:String x:Key="${typeName}Easing${extPascal(k)}">${xmlEsc(e.css)}</x:String>`),
     ...parsed.density.map(([k, n]) => `    <x:Double x:Key="${typeName}Density${extPascal(k)}">${n}</x:Double>`),
+    ...(parsed.opacity ?? []).map(([k, n]) => `    <x:Double x:Key="${typeName}Opacity${extPascal(k)}">${n}</x:Double>`),
+    ...(parsed.thickness ?? []).map(([k, t]) => `    <Thickness x:Key="${typeName}Thickness${extPascal(k)}">${t.left},${t.top},${t.right},${t.bottom}</Thickness>`),
+    ...(parsed.cornerRadius ?? []).map(([k, c]) => `    <CornerRadius x:Key="${typeName}Corner${extPascal(k)}">${c.topLeft},${c.topRight},${c.bottomRight},${c.bottomLeft}</CornerRadius>`),
     ...parsed.densityTiers.flatMap((t) => [
       ...(t.hasScale ? [`    <x:Double x:Key="${typeName}Density${extPascal(t.id)}Scale">${t.scale}</x:Double>`] : []),
       ...t.space.map(([k, d]) => dimLine(`Density${extPascal(t.id)}Space`, k, d)),
@@ -393,6 +432,10 @@ export function renderGoLinuxScalars(parsed, banner) {
     ...(parsed.shadow.length > 0 ? ['', fmtDimMap('ShadowPx', parsed.shadow)] : []),
     ...(parsed.typography?.fontSize?.length > 0 ? ['', fmtDimMap('TypographyFontSizePx', parsed.typography.fontSize)] : []),
     ...(parsed.density.length > 0 ? ['', 'var Density = map[string]float64{', ...parsed.density.map(([k, n]) => `\t${escapeTargetString(k, 'go')}: ${n},`), '}'] : []),
+    ...((parsed.opacity?.length ?? 0) > 0 ? ['', 'var Opacity = map[string]float64{', ...parsed.opacity.map(([k, n]) => `\t${escapeTargetString(k, 'go')}: ${n},`), '}'] : []),
+    ...((parsed.easing?.length ?? 0) > 0 ? ['', 'var Easing = map[string]string{', ...parsed.easing.map(([k, e]) => `\t${escapeTargetString(k, 'go')}: ${escapeTargetString(e.css, 'go')},`), '}'] : []),
+    ...((parsed.thickness?.length ?? 0) > 0 ? ['', '// [4]float64 order: {top, right, bottom, left}.', 'var Thickness = map[string][4]float64{', ...parsed.thickness.map(([k, t]) => `\t${escapeTargetString(k, 'go')}: {${t.top}, ${t.right}, ${t.bottom}, ${t.left}},`), '}'] : []),
+    ...((parsed.cornerRadius?.length ?? 0) > 0 ? ['', '// [4]float64 order: {topLeft, topRight, bottomRight, bottomLeft}.', 'var CornerRadius = map[string][4]float64{', ...parsed.cornerRadius.map(([k, c]) => `\t${escapeTargetString(k, 'go')}: {${c.topLeft}, ${c.topRight}, ${c.bottomRight}, ${c.bottomLeft}},`), '}'] : []),
     ...renderGoDensityTiers(parsed.densityTiers, { includePixelGroups: true }),
     '',
   ];
@@ -432,6 +475,26 @@ export function renderRustLinuxScalars(parsed, banner) {
       '',
       'pub mod density {',
       ...parsed.density.map(([k, n]) => `    pub const ${toSnakeUpper(k)}: f64 = ${fmtRustFloat(n)};`),
+      '}',
+    ] : []),
+    ...((parsed.opacity?.length ?? 0) > 0 ? [
+      '',
+      'pub mod opacity {',
+      ...parsed.opacity.map(([k, n]) => `    pub const ${toSnakeUpper(k)}: f64 = ${fmtRustFloat(n)};`),
+      '}',
+    ] : []),
+    ...((parsed.thickness?.length ?? 0) > 0 ? [
+      '',
+      '// [f64; 4] order: [top, right, bottom, left].',
+      'pub mod thickness {',
+      ...parsed.thickness.map(([k, t]) => `    pub const ${toSnakeUpper(k)}: [f64; 4] = [${fmtRustFloat(t.top)}, ${fmtRustFloat(t.right)}, ${fmtRustFloat(t.bottom)}, ${fmtRustFloat(t.left)}];`),
+      '}',
+    ] : []),
+    ...((parsed.cornerRadius?.length ?? 0) > 0 ? [
+      '',
+      '// [f64; 4] order: [topLeft, topRight, bottomRight, bottomLeft].',
+      'pub mod corner_radius {',
+      ...parsed.cornerRadius.map(([k, c]) => `    pub const ${toSnakeUpper(k)}: [f64; 4] = [${fmtRustFloat(c.topLeft)}, ${fmtRustFloat(c.topRight)}, ${fmtRustFloat(c.bottomRight)}, ${fmtRustFloat(c.bottomLeft)}];`),
       '}',
     ] : []),
     ...(parsed.densityTiers.length > 0 ? [
@@ -529,7 +592,7 @@ export function generateExtendedTokens(config, tokensDoc, tokensSha256, options 
 }
 
 function extractXamlKeys(xaml) {
-  return [...new Set([...xaml.matchAll(/<(?:Color|SolidColorBrush|x:Double|x:Int32|x:String)\s+x:Key="([^"]+)"/g)].map((m) => m[1]))]
+  return [...new Set([...xaml.matchAll(/<(?:Color|SolidColorBrush|x:Double|x:Int32|x:String|Thickness|CornerRadius)\s+x:Key="([^"]+)"/g)].map((m) => m[1]))]
     .sort(cmpCodeUnit);
 }
 
@@ -646,6 +709,7 @@ export function compileFaberTokenExport(config, tokensDoc, tokensSha256, options
       `${typeName}FontSize`, `${typeName}TypographyFontSize`, `${typeName}FontFamily`,
       `${typeName}FontWeight`, `${typeName}LineHeight`, `${typeName}LetterSpacing`,
       `${typeName}Measure`, `${typeName}MotionMs`, `${typeName}Easing`, `${typeName}Density`,
+      `${typeName}Opacity`, `${typeName}Thickness`, `${typeName}Corner`,
       `${typeName}ZIndex`, `${typeName}Breakpoint`,
     ]);
     return {
@@ -682,6 +746,9 @@ export function compileFaberTokenExport(config, tokensDoc, tokensSha256, options
           measure: dimMap(parsed.typography.measure),
         },
         density: Object.fromEntries(parsed.density),
+        ...((parsed.opacity?.length ?? 0) > 0 ? { opacity: Object.fromEntries(parsed.opacity) } : {}),
+        ...((parsed.thickness?.length ?? 0) > 0 ? { thickness: Object.fromEntries(parsed.thickness.map(([k, t]) => [k, { top: t.top, right: t.right, bottom: t.bottom, left: t.left }])) } : {}),
+        ...((parsed.cornerRadius?.length ?? 0) > 0 ? { cornerRadius: Object.fromEntries(parsed.cornerRadius.map(([k, c]) => [k, { topLeft: c.topLeft, topRight: c.topRight, bottomRight: c.bottomRight, bottomLeft: c.bottomLeft }])) } : {}),
         density_tiers: parsed.densityTiers.map((t) => ({
           id: t.id,
           ...(t.hasScale ? { scale: t.scale } : {}),

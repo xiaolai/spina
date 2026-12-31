@@ -55,6 +55,9 @@ export const EXTENDED_GROUP_EXPECTED_TYPES = Object.freeze({
   'typography.letterSpacing': new Set(['dimension']),
   'typography.measure': new Set(['dimension']),
   density: new Set(['number']),
+  opacity: new Set(['number']),
+  thickness: new Set(['thickness']),
+  cornerRadius: new Set(['cornerRadius']),
   zIndex: new Set(['number']),
   motion: new Set(['duration']),
   'color.light': new Set(['color']),
@@ -309,6 +312,114 @@ export function parseShadowLayers(val, name) {
   return { layers, css: layers.map((l) => l.css).join(', ') };
 }
 
+export function parseOpacity(val, name) {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 1) {
+    throw new Error(`Invalid opacity for ${name}: ${JSON.stringify(val)} (expected finite number in 0..1)`);
+  }
+  return val === 0 ? 0 : val;
+}
+
+const THICKNESS_KEYS = Object.freeze(['top', 'right', 'bottom', 'left']);
+const CORNER_RADIUS_KEYS = Object.freeze(['topLeft', 'topRight', 'bottomRight', 'bottomLeft']);
+
+function parsePxOrZero(val, name) {
+  const normalized = typeof val === 'string' && val.trim() === '0' ? 0 : (typeof val === 'string' ? val.trim() : val);
+  return parsePxNumber(normalized, name);
+}
+
+export function parseThickness(val, name) {
+  let top;
+  let right;
+  let bottom;
+  let left;
+  if (typeof val === 'number') {
+    const n = parsePxNumber(val, name);
+    top = n; right = n; bottom = n; left = n;
+  } else if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) throw new Error(`Invalid empty thickness for ${name}`);
+    const parts = trimmed.split(/\s+/);
+    if (parts.length === 1) {
+      const n = parsePxOrZero(parts[0], name);
+      top = n; right = n; bottom = n; left = n;
+    } else if (parts.length === 2) {
+      const vert = parsePxOrZero(parts[0], `${name}[vertical]`);
+      const horiz = parsePxOrZero(parts[1], `${name}[horizontal]`);
+      top = vert; right = horiz; bottom = vert; left = horiz;
+    } else if (parts.length === 4) {
+      top = parsePxOrZero(parts[0], `${name}.top`);
+      right = parsePxOrZero(parts[1], `${name}.right`);
+      bottom = parsePxOrZero(parts[2], `${name}.bottom`);
+      left = parsePxOrZero(parts[3], `${name}.left`);
+    } else {
+      throw new Error(`Invalid thickness shorthand for ${name}: ${JSON.stringify(val)} (expected "Npx", "Vpx Hpx", or "Tpx Rpx Bpx Lpx")`);
+    }
+  } else if (isPlainObject(val)) {
+    if (Object.hasOwn(val, 'value') && Object.hasOwn(val, 'unit')) {
+      const n = parsePxNumber(val, name);
+      top = n; right = n; bottom = n; left = n;
+    } else {
+      for (const k of Object.keys(val)) {
+        if (!THICKNESS_KEYS.includes(k)) {
+          throw new Error(`Unknown key "${k}" in thickness "${name}" (expected top, right, bottom, left)`);
+        }
+      }
+      for (const k of THICKNESS_KEYS) {
+        if (!Object.hasOwn(val, k)) {
+          throw new Error(`Missing key "${k}" in thickness "${name}" (expected top, right, bottom, left)`);
+        }
+      }
+      top = parsePxOrZero(val.top, `${name}.top`);
+      right = parsePxOrZero(val.right, `${name}.right`);
+      bottom = parsePxOrZero(val.bottom, `${name}.bottom`);
+      left = parsePxOrZero(val.left, `${name}.left`);
+    }
+  } else {
+    throw new Error(`Invalid thickness for ${name}: ${JSON.stringify(val)}`);
+  }
+  const css = top === right && right === bottom && bottom === left
+    ? `${top}px`
+    : (top === bottom && left === right ? `${top}px ${right}px` : `${top}px ${right}px ${bottom}px ${left}px`);
+  return { top, right, bottom, left, css };
+}
+
+export function parseCornerRadius(val, name) {
+  let topLeft;
+  let topRight;
+  let bottomRight;
+  let bottomLeft;
+  if (typeof val === 'number' || typeof val === 'string') {
+    const n = parsePxOrZero(val, name);
+    topLeft = n; topRight = n; bottomRight = n; bottomLeft = n;
+  } else if (isPlainObject(val)) {
+    if (Object.hasOwn(val, 'value') && Object.hasOwn(val, 'unit')) {
+      const n = parsePxNumber(val, name);
+      topLeft = n; topRight = n; bottomRight = n; bottomLeft = n;
+    } else {
+      for (const k of Object.keys(val)) {
+        if (!CORNER_RADIUS_KEYS.includes(k)) {
+          throw new Error(`Unknown key "${k}" in cornerRadius "${name}" (expected topLeft, topRight, bottomRight, bottomLeft)`);
+        }
+      }
+      for (const k of CORNER_RADIUS_KEYS) {
+        if (!Object.hasOwn(val, k)) {
+          throw new Error(`Missing key "${k}" in cornerRadius "${name}" (expected topLeft, topRight, bottomRight, bottomLeft)`);
+        }
+      }
+      topLeft = parsePxOrZero(val.topLeft, `${name}.topLeft`);
+      topRight = parsePxOrZero(val.topRight, `${name}.topRight`);
+      bottomRight = parsePxOrZero(val.bottomRight, `${name}.bottomRight`);
+      bottomLeft = parsePxOrZero(val.bottomLeft, `${name}.bottomLeft`);
+    }
+  } else {
+    throw new Error(`Invalid cornerRadius for ${name}: ${JSON.stringify(val)}`);
+  }
+  const css = topLeft === topRight && topRight === bottomRight && bottomRight === bottomLeft
+    ? `${topLeft}px`
+    : `${topLeft}px ${topRight}px ${bottomRight}px ${bottomLeft}px`;
+  return { topLeft, topRight, bottomRight, bottomLeft, css };
+}
+
 export function assertKeyParity(baseEntries, otherEntries, label) {
   const baseSet = new Set(baseEntries.map(([k]) => k));
   const otherSet = new Set(otherEntries.map(([k]) => k));
@@ -405,6 +516,15 @@ export function validateExtendedTokensDoc(tokens, themesMap = {}) {
     if (!Number.isFinite(num) || num <= 0) throw new Error(`Invalid density multiplier for density.${k}: ${JSON.stringify(v)}`);
     return [k, num];
   }) : [];
+  const opacity = tokens.opacity
+    ? extractExtendedGroup(tokens, tokens.opacity, 'opacity').map(([k, v]) => [k, parseOpacity(v, `opacity.${k}`)])
+    : [];
+  const thickness = tokens.thickness
+    ? extractExtendedGroup(tokens, tokens.thickness, 'thickness').map(([k, v]) => [k, parseThickness(v, `thickness.${k}`)])
+    : [];
+  const cornerRadius = tokens.cornerRadius
+    ? extractExtendedGroup(tokens, tokens.cornerRadius, 'cornerRadius').map(([k, v]) => [k, parseCornerRadius(v, `cornerRadius.${k}`)])
+    : [];
   const zIndex = tokens.zIndex ? extractExtendedGroup(tokens, tokens.zIndex, 'zIndex').map(([k, v]) => {
     if (!Number.isInteger(v)) throw new Error(`Invalid integer zIndex for zIndex.${k}: ${JSON.stringify(v)}`);
     return [k, v];
@@ -425,6 +545,9 @@ export function validateExtendedTokensDoc(tokens, themesMap = {}) {
     shadowsDark,
     density,
     densityTiers,
+    opacity,
+    thickness,
+    cornerRadius,
     zIndex,
     breakpoints,
     lightColors,

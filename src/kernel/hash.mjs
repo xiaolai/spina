@@ -482,6 +482,9 @@ export function formatSpinaToml(config) {
   if (Array.isArray(config.contracts.include) && config.contracts.include.length > 0) {
     lines.push(`include = [${config.contracts.include.map((s) => JSON.stringify(s)).join(', ')}]`);
   }
+  if (config.contracts.forbid_parallel_token_files === true) {
+    lines.push('forbid_parallel_token_files = true');
+  }
   const hasAllowlist = config._hasUntranslatedAllowlist === true
     || (Array.isArray(config.i18n?.untranslated_allowlist) && config.i18n.untranslated_allowlist.length > 0);
   const hasNonDefaultI18n = config.i18n?.go_embed === true
@@ -547,12 +550,14 @@ export function formatSpinaToml(config) {
       const hasCc = typeof entry.consumption_check === 'string';
       const hasTc = typeof entry.test_cmd === 'string';
       const hasIh = Array.isArray(entry.i18n_helpers) && entry.i18n_helpers.length > 0;
-      if (!hasCc && !hasTc && !hasIh) continue;
+      const hasMtk = Number.isInteger(entry.min_token_keys) && entry.min_token_keys > 0;
+      if (!hasCc && !hasTc && !hasIh && !hasMtk) continue;
       lines.push('');
       lines.push(`[renderers.${pl}]`);
       if (hasCc) lines.push(`consumption_check = ${JSON.stringify(entry.consumption_check)}`);
       if (hasTc) lines.push(`test_cmd = ${JSON.stringify(entry.test_cmd)}`);
       if (hasIh) lines.push(`i18n_helpers = [${entry.i18n_helpers.map((s) => JSON.stringify(s)).join(', ')}]`);
+      if (hasMtk) lines.push(`min_token_keys = ${entry.min_token_keys}`);
     }
   }
   if (config._hasEvidenceSec || (config.evidence && typeof config.evidence.strict === 'boolean')) {
