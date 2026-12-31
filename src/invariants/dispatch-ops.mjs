@@ -30,6 +30,9 @@ const DISPATCH_GEN_D4 = `<(?:${DISPATCH_GEN_TOK}|${DISPATCH_GEN_D3})+>`;
 const DISPATCH_CALL_RE = new RegExp(
   `\\b(?:spina_kernel_dispatch|CallDispatch|Dispatch(?:Data|EnvelopeJson)?|dispatch)\\s*(?:(?:::)?\\s*${DISPATCH_GEN_D4})?\\s*\\(`,
 );
+const UNQUALIFIED_DISPATCH_CALL_RE = new RegExp(
+  `(?<![.\\w])(?:spina_kernel_dispatch|CallDispatch|Dispatch(?:Data|EnvelopeJson)?|dispatch)\\s*(?:(?:::)?\\s*${DISPATCH_GEN_D4})?\\s*\\(`,
+);
 const CSHARP_NON_METHOD_KEYWORDS = new Set([
   'if', 'for', 'foreach', 'while', 'switch', 'return', 'new', 'catch', 'using', 'throw', 'await', 'typeof', 'nameof', 'lock', 'when', 'where',
   'public', 'private', 'internal', 'protected', 'static', 'async', 'override', 'virtual', 'sealed', 'extern', 'partial', 'unsafe', 'readonly',
@@ -253,7 +256,7 @@ export function checkDispatchOps(repoRoot, config, { mode = 'dev', inventory = n
         const lang = /\.cs$/i.test(pfRel) ? 'csharp' : rawLang;
         const literals = findStringLiterals(stripped);
         const codeOnly = maskLiteralsPreserveOffsets(stripped, literals);
-        const isBridge = BRIDGE_FILE_RE.test(path.posix.basename(pfRel)) || /\bspina_kernel_dispatch\s*\(/.test(codeOnly);
+        const isBridge = BRIDGE_FILE_RE.test(path.posix.basename(pfRel)) || UNQUALIFIED_DISPATCH_CALL_RE.test(codeOnly);
         parsedFiles.push({ rel: pfRel, lang, stripped, codeOnly, literals, isBridge });
       } catch (err) {
         errors.push(`INV_DISPATCH_OPS_PARITY: failed reading "${pfRel}": ${err.message}`);
