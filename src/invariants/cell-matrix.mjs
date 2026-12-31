@@ -483,6 +483,8 @@ export function evaluateCellMatrix(repoRoot, config, { mode = 'dev', invariantRe
     'INV_DISPATCH_OPS_PARITY',
     'INV_RUNTIME_FLOORS',
     'INV_ARCH_BOUNDARIES',
+    'INV_HIG_CONFORMANCE',
+    'INV_UX_PARITY',
     'INV_UI_OWNERSHIP_COMPLETE',
     'INV_JOURNAL_APPEND_ONLY',
     'INV_UI_CHANGE_ACCOUNTED',

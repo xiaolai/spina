@@ -509,6 +509,9 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
     if (rel === capDir || rel.startsWith(`${capDir}/`) || rel === infraFile || rel === routesFile) {
       changedDomains.add('ownership');
       requiredInvariants.add('INV_ARCH_BOUNDARIES');
+      if (rel === capDir || rel.startsWith(`${capDir}/`)) {
+        requiredInvariants.add('INV_UX_PARITY');
+      }
       addPhase1Ownership();
       if (config.journal?.enabled) {
         requiredInvariants.add('INV_UI_CHANGE_ACCOUNTED');
@@ -543,6 +546,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
       requiredInvariants.add('INV_RT_AND_WIRING_ISOLATION');
       requiredInvariants.add('INV_PLATFORM_BOUNDARY_AND_FAST_LOOP');
       if (config.adaptive?.enabled) requiredInvariants.add('INV_ADAPTIVE_NO_DEVICE_HARDCODE');
+      if (config.faber?.enabled) requiredInvariants.add('INV_HIG_CONFORMANCE');
       requiredInvariants.add('INV_VARIANCE_HONESTY');
       if (hasConsumptionPolicies) requiredInvariants.add('INV_CONTRACT_CONSUMPTION');
       if (config.contracts?.i18n !== 'none') requiredInvariants.add('INV_I18N_PARITY');
@@ -632,6 +636,7 @@ export function runImpact(repoRoot, { base, head = 'HEAD', includeWorkingTree = 
         requiredInvariants.add('INV_SPINA_CLEAN_GEN');
         if (domain === 'variances') {
           requiredInvariants.add('INV_VARIANCE_HONESTY');
+          requiredInvariants.add('INV_UX_PARITY');
           addAllPlatforms();
         } else {
           addAllPlatforms();

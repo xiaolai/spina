@@ -26,6 +26,7 @@ export const TOP_LEVEL_KEYS = new Set([
   'proofs',
   'abi',
   'runtime_floors',
+  'faber',
   'pr',
   'ui_spec',
   'sla',
@@ -94,6 +95,12 @@ export const RUNTIME_FLOORS_KEYS = new Set([
   'enabled',
   'contract',
 ]);
+export const FABER_KEYS = new Set([
+  'enabled',
+  'audit_cmd',
+  'max_suppressions',
+  'require_full',
+]);
 export const PR_KEYS = new Set([
   'allow_unprovisioned',
 ]);
@@ -159,6 +166,7 @@ export function collectUnknownKeys(raw) {
     ['proofs', PROOFS_KEYS],
     ['abi', ABI_KEYS],
     ['runtime_floors', RUNTIME_FLOORS_KEYS],
+    ['faber', FABER_KEYS],
     ['pr', PR_KEYS],
     ['ui_spec', UI_SPEC_KEYS],
     ['sla', SLA_KEYS],

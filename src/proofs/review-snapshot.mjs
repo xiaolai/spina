@@ -63,6 +63,8 @@ export const CHECK_EXPLAIN = Object.freeze({
   INV_DISPATCH_OPS_PARITY: 'Wire unwrapped or unused dispatch ops declared in contracts/dispatch_ops.json into non-test platform callers.',
   INV_RUNTIME_FLOORS: 'Bump platform manifest minimum versions to satisfy active API floors declared in contracts/runtime-floors.json.',
   INV_ARCH_BOUNDARIES: 'Enforce authoritative_layer (core/kernel/shell) ownership and register every declared route in all required_registry_targets.',
+  INV_HIG_CONFORMANCE: 'Resolve error-level Faber HIG findings, keep suppressions within [faber].max_suppressions, and achieve coverageStatus="FULL" when [faber].require_full is true.',
+  INV_UX_PARITY: 'Fix actions/states/shortcuts schemas in contracts/capabilities/*.json, ensure non-waived shortcut bindings exist on all applicable platforms, and cite valid contracts/variances.json IDs.',
   INV_EVIDENCE_COVERAGE: 'Define [evidence_targets.<id>] in spina.toml and contracts/coverage.json or contracts/capabilities.json, then run "spina gate run --mode release" (or supply exact-input --evidence-receipts).',
   INV_NO_SILENT_SKIP: 'Install missing SDKs or run "spina abi build" for cabi-bytes; release mode forbids UNPROVISIONED cells.',
 });

@@ -192,6 +192,8 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   const abiRaw = hasAbiSec ? raw.abi : {};
   const hasRuntimeFloorsSec = Object.hasOwn(raw, 'runtime_floors') && raw.runtime_floors && typeof raw.runtime_floors === 'object' && !Array.isArray(raw.runtime_floors);
   const runtimeFloorsRaw = hasRuntimeFloorsSec ? raw.runtime_floors : {};
+  const hasFaberSec = Object.hasOwn(raw, 'faber') && raw.faber && typeof raw.faber === 'object' && !Array.isArray(raw.faber);
+  const faberRaw = hasFaberSec ? raw.faber : {};
   const hasPrSec = Object.hasOwn(raw, 'pr') && raw.pr && typeof raw.pr === 'object' && !Array.isArray(raw.pr);
   const prRaw = hasPrSec ? raw.pr : {};
   const hasUiSpecSec = Object.hasOwn(raw, 'ui_spec') && raw.ui_spec && typeof raw.ui_spec === 'object' && !Array.isArray(raw.ui_spec);
@@ -709,7 +711,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     return [...new Set(out)];
   };
 
-  const { resolvedModality, resolvedOwnership, resolvedJournal, resolvedProofs, resolvedAbi, resolvedRuntimeFloors, resolvedPr, resolvedUiSpec, resolvedSla, resolvedGovernance, ratchetMode, shapeCode, hasMacosTcc, archCode, expandedBridgeIdx, expandedMacosTcc } = validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw, archetype, archetypeStr, cLow, contracts, contractsDir, core, errors, governanceRaw, guards, hasAbiSec, hasContractsPath, hasGovernanceSec, hasJournalSec, hasLockFilePath, hasModalitySec, hasOwnershipSec, hasPrSec, hasProofsSec, hasRuntimeFloorsSec, hasSlaSec, hasUiSpecSec, isSafeRepoRelPath, journalRaw, lockFile, modalityRaw, ownershipRaw, platforms, prRaw, proofsRaw, raw, resolvedPaths, runtimeFloorsRaw, slaRaw, uiSpecRaw, unknownKeys, validateSafePathList });
+  const { resolvedModality, resolvedOwnership, resolvedJournal, resolvedProofs, resolvedAbi, resolvedRuntimeFloors, resolvedFaber, resolvedPr, resolvedUiSpec, resolvedSla, resolvedGovernance, ratchetMode, shapeCode, hasMacosTcc, archCode, expandedBridgeIdx, expandedMacosTcc } = validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw, archetype, archetypeStr, cLow, contracts, contractsDir, core, errors, faberRaw, governanceRaw, guards, hasAbiSec, hasContractsPath, hasFaberSec, hasGovernanceSec, hasJournalSec, hasLockFilePath, hasModalitySec, hasOwnershipSec, hasPrSec, hasProofsSec, hasRuntimeFloorsSec, hasSlaSec, hasUiSpecSec, isSafeRepoRelPath, journalRaw, lockFile, modalityRaw, ownershipRaw, platforms, prRaw, proofsRaw, raw, resolvedPaths, runtimeFloorsRaw, slaRaw, uiSpecRaw, unknownKeys, validateSafePathList });
 
   const expanded = {
     schema_version: SPINA_SCHEMA_VERSION,
@@ -754,6 +756,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
     proofs: resolvedProofs,
     abi: resolvedAbi,
     runtime_floors: resolvedRuntimeFloors,
+    faber: resolvedFaber,
     pr: resolvedPr,
     ui_spec: resolvedUiSpec,
     sla: resolvedSla,
@@ -774,6 +777,7 @@ export function validateAndExpandConfig(raw, { macosTccLinkedNonMacos = false } 
   Object.defineProperty(expanded, '_hasProofsSec', { value: hasProofsSec });
   Object.defineProperty(expanded, '_hasAbiSec', { value: hasAbiSec });
   Object.defineProperty(expanded, '_hasRuntimeFloorsSec', { value: hasRuntimeFloorsSec });
+  Object.defineProperty(expanded, '_hasFaberSec', { value: hasFaberSec });
   Object.defineProperty(expanded, '_hasPrSec', { value: hasPrSec });
   Object.defineProperty(expanded, '_hasUiSpecSec', { value: hasUiSpecSec });
   Object.defineProperty(expanded, '_hasSlaSec', { value: hasSlaSec });
@@ -802,6 +806,7 @@ const CONFIG_FLAG_KEYS = Object.freeze([
   '_hasProofsSec',
   '_hasAbiSec',
   '_hasRuntimeFloorsSec',
+  '_hasFaberSec',
   '_hasPrSec',
   '_hasUiSpecSec',
   '_hasSlaSec',

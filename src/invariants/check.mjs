@@ -26,6 +26,8 @@ import { checkHermeticGate } from '../proofs/proof-hermetic.mjs';
 import { checkArchBoundaries } from './arch-boundaries.mjs';
 import { checkDispatchOps } from './dispatch-ops.mjs';
 import { checkRuntimeFloors } from './runtime-floors.mjs';
+import { checkFaberHig } from './faber-hig.mjs';
+import { checkUxParity } from './ux-parity.mjs';
 import { runClassify } from './classify.mjs';
 
 export const ALL_INVARIANT_IDS = Object.freeze([
@@ -41,6 +43,8 @@ export const ALL_INVARIANT_IDS = Object.freeze([
   'INV_DISPATCH_OPS_PARITY',
   'INV_RUNTIME_FLOORS',
   'INV_ARCH_BOUNDARIES',
+  'INV_HIG_CONFORMANCE',
+  'INV_UX_PARITY',
   'INV_UI_OWNERSHIP_COMPLETE',
   'INV_JOURNAL_APPEND_ONLY',
   'INV_UI_CHANGE_ACCOUNTED',
@@ -66,6 +70,8 @@ export function runCheck(repoRoot, {
   evidenceReceiptsPath = null,
   receiptsPath = null,
   faberEvidencePath = null,
+  faberReport = null,
+  faberRunner = null,
   skipEvidence = false,
   configPath = null,
   useCache = true,
@@ -190,6 +196,8 @@ export function runCheck(repoRoot, {
   const dispatchOps = need('INV_DISPATCH_OPS_PARITY') ? checkDispatchOps(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_DISPATCH_OPS_PARITY');
   const runtimeFloors = need('INV_RUNTIME_FLOORS') ? checkRuntimeFloors(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_RUNTIME_FLOORS');
   const archBoundaries = need('INV_ARCH_BOUNDARIES') ? checkArchBoundaries(repoRoot, config, { mode, inventory, ctx: fileCtx }) : skipResult('INV_ARCH_BOUNDARIES');
+  const higConformance = need('INV_HIG_CONFORMANCE') ? checkFaberHig(repoRoot, config, { report: faberReport, runner: faberRunner }) : skipResult('INV_HIG_CONFORMANCE');
+  const uxParity = need('INV_UX_PARITY') ? checkUxParity(repoRoot, config) : skipResult('INV_UX_PARITY');
 
   // Phase 1 UI/UX bookkeeping invariants (strictly opt-in via [ownership] / [journal]).
   const needOwnInv = need('INV_UI_OWNERSHIP_COMPLETE');
@@ -286,6 +294,8 @@ export function runCheck(repoRoot, {
     INV_DISPATCH_OPS_PARITY: dispatchOps,
     INV_RUNTIME_FLOORS: runtimeFloors,
     INV_ARCH_BOUNDARIES: archBoundaries,
+    INV_HIG_CONFORMANCE: higConformance,
+    INV_UX_PARITY: uxParity,
   };
 
   let evidenceRes = null;

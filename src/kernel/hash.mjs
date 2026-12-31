@@ -636,6 +636,25 @@ export function formatSpinaToml(config) {
       lines.push(`contract = ${JSON.stringify(config.runtime_floors.contract)}`);
     }
   }
+  const hasNonDefaultFaber = config.faber?.enabled === true
+    || config.faber?.require_full === true
+    || (typeof config.faber?.audit_cmd === 'string' && config.faber.audit_cmd !== 'faber audit --static --json')
+    || Number.isInteger(config.faber?.max_suppressions);
+  if ((config._hasFaberSec || hasNonDefaultFaber) && config.faber && typeof config.faber === 'object') {
+    const fb = config.faber;
+    lines.push('');
+    lines.push('[faber]');
+    lines.push(`enabled = ${fb.enabled === true ? 'true' : 'false'}`);
+    if (typeof fb.audit_cmd === 'string' && fb.audit_cmd !== 'faber audit --static --json') {
+      lines.push(`audit_cmd = ${JSON.stringify(fb.audit_cmd)}`);
+    }
+    if (Number.isInteger(fb.max_suppressions)) {
+      lines.push(`max_suppressions = ${fb.max_suppressions}`);
+    }
+    if (fb.require_full === true) {
+      lines.push('require_full = true');
+    }
+  }
   if ((config._hasPrSec || (Array.isArray(config.pr?.allow_unprovisioned) && config.pr.allow_unprovisioned.length > 0)) && config.pr && typeof config.pr === 'object') {
     lines.push('');
     lines.push('[pr]');

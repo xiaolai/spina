@@ -1,6 +1,6 @@
 /**
  * Extended `spina.toml` section validators (`[modality]`, `[ownership]`, `[journal]`,
- * `[proofs]`, `[abi]`, `[runtime_floors]`, `[pr]`, `[ui_spec]`, `[sla]`, `[governance]`,
+ * `[proofs]`, `[abi]`, `[runtime_floors]`, `[faber]`, `[pr]`, `[ui_spec]`, `[sla]`, `[governance]`,
  * `[paths]`, `[targets]`, `[i18n]`).
  */
 
@@ -28,7 +28,7 @@ import { classifyContractDomain } from './hash.mjs';
 import { CARGO_FEATURE_RE, DOC_ONLY_CMD_RE, TARGET_ID_RE, isForbiddenWasmHostFeature } from './config-keys.mjs';
 import { enumIdx, expandDefaultBridge, expandDefaultMacosTcc, validateConfigModel } from './config.mjs';
 
-export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw, archetype, archetypeStr, cLow, contracts, contractsDir, core, errors, governanceRaw, guards, hasAbiSec, hasContractsPath, hasGovernanceSec, hasJournalSec, hasLockFilePath, hasModalitySec, hasOwnershipSec, hasPrSec, hasProofsSec, hasRuntimeFloorsSec, hasSlaSec, hasUiSpecSec, isSafeRepoRelPath, journalRaw, lockFile, modalityRaw, ownershipRaw, platforms, prRaw, proofsRaw, raw, resolvedPaths, runtimeFloorsRaw, slaRaw, uiSpecRaw, unknownKeys, validateSafePathList }) {
+export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw, archetype, archetypeStr, cLow, contracts, contractsDir, core, errors, faberRaw, governanceRaw, guards, hasAbiSec, hasContractsPath, hasFaberSec, hasGovernanceSec, hasJournalSec, hasLockFilePath, hasModalitySec, hasOwnershipSec, hasPrSec, hasProofsSec, hasRuntimeFloorsSec, hasSlaSec, hasUiSpecSec, isSafeRepoRelPath, journalRaw, lockFile, modalityRaw, ownershipRaw, platforms, prRaw, proofsRaw, raw, resolvedPaths, runtimeFloorsRaw, slaRaw, uiSpecRaw, unknownKeys, validateSafePathList }) {
   // [modality] — built-in default per platform, overridable ONLY to "headless".
   const resolvedModality = {};
   for (const plat of ALL_SURFACES) {
@@ -283,6 +283,41 @@ export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw,
     }
   }
 
+  // [faber] — opt-in Faber HIG conformance audit bridge (Book 3 / INV_HIG_CONFORMANCE).
+  const resolvedFaber = {
+    enabled: false,
+    audit_cmd: 'faber audit --static --json',
+    require_full: false,
+  };
+  if (hasFaberSec) {
+    if (Object.hasOwn(faberRaw, 'enabled')) {
+      if (typeof faberRaw.enabled !== 'boolean') errors.push('faber.enabled must be a boolean');
+      else resolvedFaber.enabled = faberRaw.enabled;
+    }
+    if (Object.hasOwn(faberRaw, 'audit_cmd')) {
+      const cmd = faberRaw.audit_cmd;
+      if (typeof cmd !== 'string' || cmd.trim() === '' || cmd.includes('\0')) {
+        errors.push('faber.audit_cmd must be a non-empty string with no NUL bytes');
+      } else if (!/\s/.test(cmd.trim()) && DOC_ONLY_CMD_RE.test(cmd.trim())) {
+        errors.push(`faber.audit_cmd cannot be a bare documentation file (${JSON.stringify(cmd)})`);
+      } else {
+        resolvedFaber.audit_cmd = cmd.trim();
+      }
+    }
+    if (Object.hasOwn(faberRaw, 'max_suppressions')) {
+      const ms = faberRaw.max_suppressions;
+      if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 0) {
+        errors.push(`faber.max_suppressions must be a non-negative integer (got ${JSON.stringify(ms)})`);
+      } else {
+        resolvedFaber.max_suppressions = ms;
+      }
+    }
+    if (Object.hasOwn(faberRaw, 'require_full')) {
+      if (typeof faberRaw.require_full !== 'boolean') errors.push('faber.require_full must be a boolean');
+      else resolvedFaber.require_full = faberRaw.require_full;
+    }
+  }
+
   // [pr] — opt-in PR-mode expected-unprovisioned allowlist (never honored in --mode release).
   const resolvedPr = {
     allow_unprovisioned: [],
@@ -507,5 +542,5 @@ export function validateExtendedConfigSections({ macosTccLinkedNonMacos, abiRaw,
   if (hasContractsPath) resolvedPaths.contracts = contractsDir;
   if (hasLockFilePath) resolvedPaths.lock_file = lockFile;
 
-  return { resolvedModality, resolvedOwnership, resolvedJournal, resolvedProofs, resolvedAbi, resolvedRuntimeFloors, resolvedPr, resolvedUiSpec, resolvedSla, resolvedGovernance, ratchetMode, shapeCode, hasMacosTcc, archCode, expandedBridgeIdx, expandedMacosTcc };
+  return { resolvedModality, resolvedOwnership, resolvedJournal, resolvedProofs, resolvedAbi, resolvedRuntimeFloors, resolvedFaber, resolvedPr, resolvedUiSpec, resolvedSla, resolvedGovernance, ratchetMode, shapeCode, hasMacosTcc, archCode, expandedBridgeIdx, expandedMacosTcc };
 }
